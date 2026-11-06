@@ -104,20 +104,38 @@ def _k2s_hash_copy_wait_seconds() -> int:
     HASH_COPY_WAIT_MIN_SEC..HASH_COPY_WAIT_MAX_SEC. Missing or unparseable
     values give HASH_COPY_WAIT_DEFAULT_SEC.
     """
+    raw = _advanced_setting("k2s_family/hash_copy_wait_seconds")
+    try:
+        value = int(raw) if raw is not None else HASH_COPY_WAIT_DEFAULT_SEC
+    except ValueError:
+        return HASH_COPY_WAIT_DEFAULT_SEC
+    return max(HASH_COPY_WAIT_MIN_SEC, min(HASH_COPY_WAIT_MAX_SEC, value))
+
+
+def _k2s_delete_empty_hash_copies() -> bool:
+    """Return whether to delete a hash copy that never materialized.
+
+    Reads ``[Advanced] k2s_family/delete_empty_hash_copies``. Only an
+    explicit false value turns it off; missing or unparseable means on.
+    """
+    raw = _advanced_setting("k2s_family/delete_empty_hash_copies")
+    return (raw or "").strip().lower() not in ("false", "0", "no", "off")
+
+
+def _advanced_setting(key: str) -> Optional[str]:
+    """Return the raw ``[Advanced]`` INI value for ``key``, or None."""
     import configparser
     from src.utils.paths import get_config_path
 
-    cfg = configparser.ConfigParser()
     config_file = get_config_path()
     if not os.path.exists(config_file):
-        return HASH_COPY_WAIT_DEFAULT_SEC
+        return None
+    cfg = configparser.ConfigParser()
     try:
         cfg.read(config_file, encoding="utf-8")
-        raw = cfg.get("Advanced", "k2s_family/hash_copy_wait_seconds", fallback=None)
-        value = int(raw) if raw is not None else HASH_COPY_WAIT_DEFAULT_SEC
-    except (configparser.Error, ValueError):
-        return HASH_COPY_WAIT_DEFAULT_SEC
-    return max(HASH_COPY_WAIT_MIN_SEC, min(HASH_COPY_WAIT_MAX_SEC, value))
+        return cfg.get("Advanced", key, fallback=None)
+    except configparser.Error:
+        return None
 
 
 def canonical_file_id_from_url(download_url: Optional[str]) -> Optional[str]:
@@ -1466,6 +1484,12 @@ class FileHostClient:
     def _discard_hash_stub(self, file_id: str) -> None:
         """Best-effort delete of a hash copy that never materialized."""
         if not file_id:
+            return
+        if not _k2s_delete_empty_hash_copies():
+            if self._log_callback:
+                self._log_callback(
+                    f"Empty hash copy {file_id} kept on {self.config.name} "
+                    f"(deleting is off in Advanced settings)", "info")
             return
         try:
             self.delete_file(file_id)

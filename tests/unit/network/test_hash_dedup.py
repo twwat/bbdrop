@@ -498,6 +498,37 @@ class TestHashCopyVerification:
         assert result is None
 
 
+class TestDeleteEmptyHashCopySetting:
+    """[Advanced] k2s_family/delete_empty_hash_copies: on by default."""
+
+    def _read(self, tmp_path, ini_text=None):
+        from src.network.file_host_client import _k2s_delete_empty_hash_copies
+        ini = tmp_path / "bbdrop.ini"
+        if ini_text is not None:
+            ini.write_text(ini_text, encoding="utf-8")
+        with patch("src.utils.paths.get_config_path", return_value=str(ini)):
+            return _k2s_delete_empty_hash_copies()
+
+    def test_on_when_unset(self, tmp_path):
+        assert self._read(tmp_path) is True
+        assert self._read(tmp_path, "[Advanced]\n") is True
+
+    def test_off_as_saved_by_the_advanced_tab(self, tmp_path):
+        # The Advanced tab writes str(False).
+        assert self._read(
+            tmp_path, "[Advanced]\nk2s_family/delete_empty_hash_copies = False\n") is False
+
+    def test_garbage_means_on(self, tmp_path):
+        assert self._read(
+            tmp_path, "[Advanced]\nk2s_family/delete_empty_hash_copies = maybe\n") is True
+
+    def test_setting_is_in_advanced_tab(self):
+        from src.gui.settings.advanced_tab import ADVANCED_SETTINGS
+        row = next(s for s in ADVANCED_SETTINGS
+                   if s["key"] == "k2s_family/delete_empty_hash_copies")
+        assert (row["type"], row["default"]) == ("bool", True)
+
+
 class TestHashCopyWaitSetting:
     """How long to wait for a hash copy is [Advanced]
     k2s_family/hash_copy_wait_seconds, not a hardcoded number."""
@@ -560,6 +591,27 @@ class TestHashCopyWaitSetting:
         assert row["type"] == "int"
         assert (row["default"], row["min"], row["max"]) == (
             HASH_COPY_WAIT_DEFAULT_SEC, HASH_COPY_WAIT_MIN_SEC, HASH_COPY_WAIT_MAX_SEC)
+
+    def test_empty_copy_is_kept_when_deleting_is_off(
+            self, k2s_config, bandwidth_counter, no_sleep):
+        client = _make_client(k2s_config, bandwidth_counter, auth_token="tok")
+        logs = []
+        client._log_callback = lambda msg, level: logs.append((msg, level))
+        factory, _ = _curl_factory({
+            "createFileByHash": [ACCEPTED],
+            "getFilesInfo": [STUB],
+        })
+
+        with patch("pycurl.Curl", side_effect=factory), \
+                patch("src.network.file_host_client._k2s_hash_copy_wait_seconds",
+                      return_value=3), \
+                patch("src.network.file_host_client._k2s_delete_empty_hash_copies",
+                      return_value=False), \
+                patch.object(client, "delete_file") as mock_delete:
+            assert client.try_create_by_hash("aabbccdd", "g.zip") is None
+
+        mock_delete.assert_not_called()
+        assert any("9b29053e83d75" in m and "kept" in m for m, _ in logs)
 
     def test_stop_ends_the_wait(self, k2s_config, bandwidth_counter, no_sleep):
         client = _make_client(k2s_config, bandwidth_counter, auth_token="tok")

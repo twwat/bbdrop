@@ -190,6 +190,16 @@ ADVANCED_SETTINGS = [
         "min": HASH_COPY_WAIT_MIN_SEC,
         "max": HASH_COPY_WAIT_MAX_SEC,
     },
+    {
+        "key": "k2s_family/delete_empty_hash_copies",
+        "description": (
+            "Delete a K2S / FileBoom / TezFiles hash copy that never "
+            "appeared (an empty file left in your account). Turn off to "
+            "keep it, e.g. for testing."
+        ),
+        "default": True,
+        "type": "bool",
+    },
 ]
 
 
