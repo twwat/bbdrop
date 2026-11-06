@@ -182,5 +182,5 @@ exe_cli = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets/bbdrop.ico'],
+    icon=['assets/bbdrop-cli.ico'],
 )

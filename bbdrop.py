@@ -192,6 +192,11 @@ def main():
             debug_print("Creating QApplication...")
             app = QApplication(sys.argv)
             app.setApplicationName("BBDrop")
+            # App-wide icon before the splash shows, so the splash's taskbar
+            # button and every dialog use the drop, not the exe's icon.
+            from PyQt6.QtGui import QIcon
+            app.setWindowIcon(QIcon(os.path.join(
+                get_project_root(), 'assets', 'bbdrop-main-icon.png')))
             #debug_print("Setting Fusion style...")
             app.setStyle("Fusion")
             #debug_print("Setting setQuitOnLastWindowClosed to True...")
