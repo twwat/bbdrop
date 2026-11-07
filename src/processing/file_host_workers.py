@@ -21,7 +21,7 @@ from src.core.file_host_config import (
     HostConfig,
     get_file_host_setting,
     get_host_family,
-    is_family_dedup_enabled,
+    is_hash_copy_enabled,
 )
 from src.network.file_host_client import FileHostClient, get_clean_filename
 from src.processing.file_host_coordinator import get_coordinator
@@ -796,9 +796,9 @@ class FileHostWorker(QThread):
             host_config = self.config_manager.get_host(host_name)
 
         # --- Family mirror pre-upload branch ---
-        # Use caller-supplied client (tests) or build one now if family dedup
-        # is enabled and this host belongs to a family.
-        family = get_host_family(host_name) if is_family_dedup_enabled() else None
+        # Use caller-supplied client (tests) or build one now if hash copies
+        # to this host are switched on (family member, master and host switch).
+        family = get_host_family(host_name) if is_hash_copy_enabled(host_name) else None
         mirror_client = client  # may be None
         if family and mirror_client is None and host_config is not None:
             try:
@@ -829,7 +829,11 @@ class FileHostWorker(QThread):
             # This row exists solely to leverage a sibling's md5.  If the
             # mirror missed it means the backend doesn't have the file yet
             # — no fallback to a full upload.
-            error_msg = "family dedup retry could not mirror sibling md5"
+            if family is None:
+                name = getattr(host_config, "name", None) or host_name
+                error_msg = f"Hash copies to {name} are off"
+            else:
+                error_msg = "family dedup retry could not mirror sibling md5"
             self.queue_store.update_file_host_upload(
                 upload_id,
                 status="failed",
@@ -1096,7 +1100,7 @@ class FileHostWorker(QThread):
             # value is present (or the coordinator gave up and we'll get an empty
             # lookup — harmless, we just upload normally).
             sibling_md5_by_part: Dict[int, str] = {}
-            family = get_host_family(host_name) if is_family_dedup_enabled() else None
+            family = get_host_family(host_name) if is_hash_copy_enabled(host_name) else None
             if family:
                 try:
                     sibling_md5_by_part = self._sibling_md5s_by_part(

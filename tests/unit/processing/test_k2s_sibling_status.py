@@ -164,7 +164,7 @@ def test_emits_hash_created_after_mirror_success(tmp_path):
         "dedup_only": 0,
     }
 
-    with patch.object(fhw_mod, "is_family_dedup_enabled", return_value=True), \
+    with patch.object(fhw_mod, "is_hash_copy_enabled", return_value=True), \
          patch.object(fhw_mod, "get_host_family", return_value="k2s"):
         worker._process_single_pending_row(row)
 

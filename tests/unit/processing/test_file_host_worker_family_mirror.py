@@ -209,6 +209,13 @@ class TestWorkerUploadLoopFamilyBranch:
     control try_create_by_hash responses without running the full QThread loop.
     """
 
+    @pytest.fixture(autouse=True)
+    def _hash_copies_on(self, monkeypatch):
+        """These tests cover hosts that try hash copies (the old all-on rule)."""
+        monkeypatch.setattr(
+            "src.processing.file_host_workers.is_hash_copy_enabled", lambda host: True
+        )
+
     def test_pre_upload_branch_short_circuits_on_mirror_success(
         self, worker, store, client, monkeypatch
     ):
@@ -331,7 +338,7 @@ class TestWorkerUploadLoopFamilyBranch:
         # Non-family context: disable feature, so we skip the mirror branch
         # and go straight to the full-upload path (where we'll raise).
         import src.processing.file_host_workers as fhw
-        monkeypatch.setattr(fhw, "is_family_dedup_enabled", lambda: False)
+        monkeypatch.setattr(fhw, "is_hash_copy_enabled", lambda host: False)
 
         def boom(*a, **kw):
             raise RuntimeError("simulated upload crash")
@@ -345,3 +352,92 @@ class TestWorkerUploadLoopFamilyBranch:
             worker._process_single_pending_row(row, client=None, host_config=MagicMock())
 
         assert settled == [(row["gallery_fk"], "fileboom", False)]
+
+
+class TestHashCopySwitchedOff:
+    """A host whose hash copy switch is off uploads normally."""
+
+    @pytest.fixture(autouse=True)
+    def _fileboom_off(self, monkeypatch):
+        monkeypatch.setattr(
+            "src.processing.file_host_workers.is_hash_copy_enabled",
+            lambda host: host != "fileboom",
+        )
+
+    def test_off_host_skips_mirror(self, worker, store, client, monkeypatch):
+        path = _np("/tmp/off1")
+        _seed_primary_parts(store, path, "keep2share", [(0, "m0", "g.zip")])
+        store.add_file_host_upload(path, "fileboom", status="pending", part_number=0)
+        row = store.get_pending_file_host_uploads(host_name="fileboom")[0]
+
+        mirror = MagicMock(return_value=True)
+        monkeypatch.setattr(worker, "_try_family_mirror", mirror)
+        upload_kwargs = {}
+        monkeypatch.setattr(worker, "_process_upload",
+                            lambda **kw: upload_kwargs.update(kw))
+
+        worker._process_single_pending_row(row, client)
+
+        mirror.assert_not_called()
+        client.try_create_by_hash.assert_not_called()
+        assert upload_kwargs["skip_hash_md5s"] == set()
+
+    def test_off_host_unblocked_row_uploads_without_hash(
+        self, worker, store, client, tmp_path
+    ):
+        """Review Focus 1: queued blocked while ON, unblocked after being switched OFF."""
+        gallery = tmp_path / "off2"
+        gallery.mkdir()
+        (gallery / "a.jpg").write_bytes(b"img")
+        path = str(gallery)
+        k2s_ids = _seed_primary_parts(store, path, "keep2share", [(0, "m0", "g.zip")])
+        fb_id = store.add_file_host_upload(
+            path, "fileboom", status="blocked", part_number=0,
+            blocked_by_upload_id=k2s_ids[0],
+        )
+        store.update_file_host_upload(fb_id, status="pending", blocked_by_upload_id=None)
+        row = store.get_pending_file_host_uploads(host_name="fileboom")[0]
+
+        archive = tmp_path / "g.zip"
+        archive.write_bytes(b"zip")
+        worker._create_client = MagicMock(return_value=client)
+        worker._get_or_create_archive = MagicMock(return_value=[archive])
+        client.upload_file = MagicMock(return_value={
+            "status": "success", "url": "https://fileboom.me/file/x/g.zip",
+            "upload_id": "x", "file_id": "x",
+        })
+
+        host_config = MagicMock()
+        host_config.require_file_hash = False  # K2S family: md5 only from siblings
+        worker._process_single_pending_row(row, client=None, host_config=host_config)
+
+        client.try_create_by_hash.assert_not_called()
+        assert client.upload_file.called
+        for call in client.upload_file.call_args_list:
+            assert not call.kwargs.get("md5_hash")
+
+    def test_off_host_leftover_dedup_only_fails_with_clear_message(
+        self, worker, store, client
+    ):
+        path = _np("/tmp/off3")
+        _seed_primary_parts(store, path, "tezfiles", [(0, "m0", "g.zip")])
+        store.add_file_host_upload(
+            path, "fileboom", status="pending", part_number=0, dedup_only=1
+        )
+        row = store.get_pending_file_host_uploads(host_name="fileboom")[0]
+
+        settled, failed = [], []
+        worker.host_gallery_settled.connect(lambda g, h, ok: settled.append(ok))
+        worker.upload_failed.connect(lambda g, h, err, p: failed.append(err))
+        host_config = MagicMock()
+        host_config.name = "FileBoom"
+
+        worker._process_single_pending_row(row, client, host_config=host_config)
+
+        client.try_create_by_hash.assert_not_called()
+        final = next(r for r in store.get_file_host_uploads(path)
+                     if r["host_name"] == "fileboom")
+        assert final["status"] == "failed"
+        assert final["error_message"] == "Hash copies to FileBoom are off"
+        assert failed == ["Hash copies to FileBoom are off"]
+        assert settled == [False]
