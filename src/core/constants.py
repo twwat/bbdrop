@@ -202,6 +202,15 @@ HOST_FAMILY_PRIORITY: dict[str, list[str]] = {
     "k2s": ["keep2share", "fileboom", "tezfiles"],
 }
 
+# Per-host "try a hash copy when uploading to this host" defaults
+# ([Advanced] k2s_family/hash_copy_to_<host>). Live tests (Oct 2026): copies
+# only ever appeared on TezFiles, never on Keep2Share or FileBoom.
+HASH_COPY_TO_DEFAULTS: dict[str, bool] = {
+    "keep2share": False,
+    "fileboom": False,
+    "tezfiles": True,
+}
+
 # Worker Thread Settings
 WORKER_THREAD_POOL_SIZE = 4
 WORKER_THREAD_TIMEOUT = 300  # 5 minutes

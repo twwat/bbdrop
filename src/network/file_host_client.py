@@ -23,6 +23,7 @@ from src.proxy.pycurl_adapter import PyCurlProxyAdapter
 from src.proxy.models import ProxyEntry
 from src.core.constants import CHROME_UA as _CHROME_UA
 from src.utils.format_utils import format_binary_size
+from src.utils.paths import read_advanced_setting
 
 
 _K2S_ACCESS_VALUES = ("public", "premium", "private")
@@ -67,19 +68,7 @@ def _k2s_default_upload_access() -> str:
     sets ``[Advanced] k2s_family/upload_access`` to something else.
     Values other than public/premium/private are ignored (return public).
     """
-    import configparser
-    import os
-    from src.utils.paths import get_config_path
-
-    cfg = configparser.ConfigParser()
-    config_file = get_config_path()
-    if not os.path.exists(config_file):
-        return "public"
-    try:
-        cfg.read(config_file, encoding="utf-8")
-        raw = cfg.get("Advanced", "k2s_family/upload_access", fallback=None)
-    except configparser.Error:
-        return "public"
+    raw = read_advanced_setting("k2s_family/upload_access")
     if raw is None:
         return "public"
     value = raw.strip().lower()
@@ -104,7 +93,7 @@ def _k2s_hash_copy_wait_seconds() -> int:
     HASH_COPY_WAIT_MIN_SEC..HASH_COPY_WAIT_MAX_SEC. Missing or unparseable
     values give HASH_COPY_WAIT_DEFAULT_SEC.
     """
-    raw = _advanced_setting("k2s_family/hash_copy_wait_seconds")
+    raw = read_advanced_setting("k2s_family/hash_copy_wait_seconds")
     try:
         value = int(raw) if raw is not None else HASH_COPY_WAIT_DEFAULT_SEC
     except ValueError:
@@ -118,24 +107,8 @@ def _k2s_delete_empty_hash_copies() -> bool:
     Reads ``[Advanced] k2s_family/delete_empty_hash_copies``. Only an
     explicit false value turns it off; missing or unparseable means on.
     """
-    raw = _advanced_setting("k2s_family/delete_empty_hash_copies")
+    raw = read_advanced_setting("k2s_family/delete_empty_hash_copies")
     return (raw or "").strip().lower() not in ("false", "0", "no", "off")
-
-
-def _advanced_setting(key: str) -> Optional[str]:
-    """Return the raw ``[Advanced]`` INI value for ``key``, or None."""
-    import configparser
-    from src.utils.paths import get_config_path
-
-    config_file = get_config_path()
-    if not os.path.exists(config_file):
-        return None
-    cfg = configparser.ConfigParser()
-    try:
-        cfg.read(config_file, encoding="utf-8")
-        return cfg.get("Advanced", key, fallback=None)
-    except configparser.Error:
-        return None
 
 
 def canonical_file_id_from_url(download_url: Optional[str]) -> Optional[str]:

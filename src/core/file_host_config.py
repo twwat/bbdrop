@@ -613,6 +613,34 @@ def is_family_dedup_enabled() -> bool:
             return True
 
 
+def hash_copy_setting_key(host_id: str) -> str:
+    """Return the ``[Advanced]`` key of a host's hash copy switch."""
+    return f"k2s_family/hash_copy_to_{host_id}"
+
+
+def is_hash_copy_enabled(host_id: str) -> bool:
+    """Return whether uploads to ``host_id`` should try a hash copy first.
+
+    True only when the host is in a family, the family master switch
+    (``is_family_dedup_enabled``) is on, and the host's own switch
+    (``[Advanced] k2s_family/hash_copy_to_<host>``) is on. A missing or
+    unparseable value uses ``HASH_COPY_TO_DEFAULTS``. This is about the host
+    as a destination only: a host switched off still uploads and its upload
+    is still a valid hash source for the others.
+    """
+    import configparser
+    from src.core.constants import HASH_COPY_TO_DEFAULTS
+    from src.utils.paths import read_advanced_setting
+
+    if get_host_family(host_id) is None or not is_family_dedup_enabled():
+        return False
+    default = HASH_COPY_TO_DEFAULTS.get(host_id, True)
+    raw = read_advanced_setting(hash_copy_setting_key(host_id))
+    if raw is None:
+        return default
+    return configparser.ConfigParser.BOOLEAN_STATES.get(raw.strip().lower(), default)
+
+
 DEFAULT_GLOBAL_LIMIT = 3
 DEFAULT_PER_HOST_LIMIT = 2
 MAX_GLOBAL_LIMIT = 10
