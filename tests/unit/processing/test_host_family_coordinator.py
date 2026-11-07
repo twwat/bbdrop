@@ -492,3 +492,95 @@ class TestPerHostHashCopySwitch:
         tez = _row(store, path, "tezfiles")
         assert (tez["status"], tez["blocked_by_upload_id"], tez["dedup_only"]) == (
             "pending", None, 0)
+
+
+class TestFinalReviewFixes:
+    """Stuck-row race in the md5 poll, and waiters switched off after queueing."""
+
+    def test_poll_counts_as_done_before_it_releases_waiters(self, store, coord, monkeypatch):
+        """A retry scan must never see the poll as pending after it has released waiters."""
+        path = _np("/tmp/fr1")
+        k2s_id = store.add_file_host_upload(path, "keep2share", status="completed")
+        store.update_file_host_upload(k2s_id, download_url="https://k2s.cc/file/abc/g.zip")
+        store.add_file_host_upload(path, "tezfiles", status="blocked",
+                                   blocked_by_upload_id=k2s_id)
+        fk = _row(store, path, "keep2share")["gallery_fk"]
+
+        class _NowTimer:
+            def __init__(self, delay, fn):
+                self.fn = fn
+                self.daemon = False
+
+            def start(self):
+                self.fn()
+
+            def cancel(self):
+                pass
+
+        seen = []
+        real_unblock = hfc_module._unblock_family_waiters
+
+        def _spy(*args, **kwargs):
+            seen.append(k2s_id in coord._pending_timers)
+            return real_unblock(*args, **kwargs)
+
+        monkeypatch.setattr(hfc_module.threading, "Timer", _NowTimer)
+        monkeypatch.setattr(hfc_module, "_unblock_family_waiters", _spy)
+        with patch.object(hfc_module.FileHostClient, "fetch_md5_for_host", return_value="m1"):
+            coord.on_host_gallery_settled(fk, "keep2share", True)
+
+        assert seen and not any(seen)
+        assert _row_status(store, path, "tezfiles") == "pending"
+
+    def test_retry_scan_writes_under_the_poll_lock(self, store, coord, monkeypatch):
+        path = _np("/tmp/fr2")
+        k2s_id = store.add_file_host_upload(path, "keep2share", status="completed")
+        store.add_file_host_upload(path, "tezfiles", status="failed")
+        fk = _row(store, path, "keep2share")["gallery_fk"]
+        coord._pending_timers[k2s_id] = MagicMock()
+
+        locked_during_write = []
+        real_update = store.update_file_host_upload
+
+        def _spy(upload_id, **kwargs):
+            if kwargs.get("dedup_only") == 1:
+                locked_during_write.append(coord._pending_timers_lock.locked())
+            return real_update(upload_id, **kwargs)
+
+        monkeypatch.setattr(store, "update_file_host_upload", _spy)
+        coord.on_host_gallery_settled(fk, "tezfiles", False)
+        assert locked_during_write == [True]
+
+    def test_failure_releases_waiter_switched_off_instead_of_repointing(
+        self, store, coord, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "src.processing.host_family_coordinator.is_hash_copy_enabled", lambda h: False)
+        path = _np("/tmp/fr3")
+        k2s_id = store.add_file_host_upload(path, "keep2share", status="pending")
+        store.add_file_host_upload(path, "fileboom", status="uploading")
+        store.add_file_host_upload(path, "tezfiles", status="blocked",
+                                   blocked_by_upload_id=k2s_id)
+        fk = _row(store, path, "keep2share")["gallery_fk"]
+        store.update_file_host_upload(k2s_id, status="failed")
+        coord.on_host_gallery_settled(fk, "keep2share", False)
+        tez = _row(store, path, "tezfiles")
+        assert (tez["status"], tez["blocked_by_upload_id"]) == ("pending", None)
+
+    def test_success_releases_waiter_switched_off_without_waiting_for_poll(
+        self, store, coord, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "src.processing.host_family_coordinator.is_hash_copy_enabled", lambda h: False)
+        path = _np("/tmp/fr4")
+        k2s_id = store.add_file_host_upload(path, "keep2share", status="completed")
+        store.update_file_host_upload(k2s_id, download_url="https://k2s.cc/file/abc/g.zip")
+        store.add_file_host_upload(path, "tezfiles", status="blocked",
+                                   blocked_by_upload_id=k2s_id)
+        fk = _row(store, path, "keep2share")["gallery_fk"]
+        scheduled = []
+        coord._schedule_md5_fetch = lambda **kw: scheduled.append(kw)
+        coord.on_host_gallery_settled(fk, "keep2share", True)
+        tez = _row(store, path, "tezfiles")
+        assert (tez["status"], tez["blocked_by_upload_id"]) == ("pending", None)
+        assert scheduled == []

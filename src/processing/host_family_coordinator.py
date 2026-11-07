@@ -109,6 +109,7 @@ def _md5_fetch_worker(
     primary_row_id: int,
     host_name: str,
     canonical_file_id: str,
+    unblock: bool = True,
 ) -> None:
     """Background task: poll primary's `getFilesInfo` until md5 lands.
 
@@ -148,7 +149,8 @@ def _md5_fetch_worker(
             category="file_hosts",
         )
 
-    _unblock_family_waiters(queue_store, gallery_fk, family, primary_row_id)
+    if unblock:
+        _unblock_family_waiters(queue_store, gallery_fk, family, primary_row_id)
 
 
 def _make_poll_log_cb(tag: str):
@@ -237,17 +239,30 @@ class HostFamilyCoordinator(QObject):
         all_rows = self.queue_store.get_family_head_rows(gallery_fk, members)
         return all_rows
 
-    def _release_waiters(self, gallery_fk: int, host_name: str, family: str) -> None:
-        """Set every row blocked on ``host_name``'s head row to plain pending."""
+    def _release_waiters(
+        self, gallery_fk: int, host_name: str, family: str, only_off: bool = False
+    ) -> list:
+        """Set rows blocked on ``host_name``'s head row to plain pending.
+
+        With ``only_off``, release only the rows whose host has hash copies
+        switched off (switched since queueing): they must not keep waiting.
+        Returns the rows still blocked on ``host_name`` afterwards.
+        """
         rows = self._family_rows(gallery_fk, family)
         settled = next((r for r in rows if r["host_name"] == host_name), None)
         if settled is None:
-            return
+            return []
+        still_waiting = []
         for r in rows:
-            if r["status"] == "blocked" and r["blocked_by_upload_id"] == settled["id"]:
-                self.queue_store.update_file_host_upload(
-                    r["id"], status="pending", blocked_by_upload_id=None,
-                )
+            if r["status"] != "blocked" or r["blocked_by_upload_id"] != settled["id"]:
+                continue
+            if only_off and is_hash_copy_enabled(r["host_name"]):
+                still_waiting.append(r)
+                continue
+            self.queue_store.update_file_host_upload(
+                r["id"], status="pending", blocked_by_upload_id=None,
+            )
+        return still_waiting
 
     def _handle_success(self, gallery_fk: int, host_name: str, family: str) -> None:
         """Unblock siblings waiting on the row that just succeeded.
@@ -266,10 +281,7 @@ class HostFamilyCoordinator(QObject):
         if done_row is None:
             return
 
-        waiters = [
-            r for r in rows
-            if r["status"] == "blocked" and r["blocked_by_upload_id"] == done_row["id"]
-        ]
+        waiters = self._release_waiters(gallery_fk, host_name, family, only_off=True)
         if not waiters:
             return
 
@@ -333,10 +345,19 @@ class HostFamilyCoordinator(QObject):
                     primary_row_id,
                     host_name,
                     canonical_file_id,
+                    unblock=False,
                 )
             finally:
+                # Mark the poll done BEFORE releasing waiters. The retry scan
+                # parks rows on a winner only while its poll is pending (it
+                # checks and writes under this lock), so a row parked after
+                # this point can't exist, and one parked before it is
+                # released by the unblock below.
                 with self._pending_timers_lock:
                     self._pending_timers.pop(primary_row_id, None)
+                _unblock_family_waiters(
+                    self.queue_store, gallery_fk, family, primary_row_id
+                )
 
         t = threading.Timer(K2S_MD5_INITIAL_DELAY_SEC, _run_and_cleanup)
         t.daemon = True
@@ -366,10 +387,8 @@ class HostFamilyCoordinator(QObject):
         if failed_row is None:
             return
 
-        waiters = [
-            r for r in rows
-            if r["status"] == "blocked" and r.get("blocked_by_upload_id") == failed_row["id"]
-        ]
+        # Waiters switched off since queueing upload normally right away.
+        waiters = self._release_waiters(gallery_fk, host_name, family, only_off=True)
         if not waiters:
             return
 
@@ -430,21 +449,23 @@ class HostFamilyCoordinator(QObject):
         if winner is None:
             return
 
-        with self._pending_timers_lock:
-            poll_pending = winner["id"] in self._pending_timers
-        park = not winner.get("md5_hash") and poll_pending
-        new_status = "blocked" if park else "pending"
-        new_blocked_by = winner["id"] if park else None
+        retries = [
+            r for r in rows
+            if r["status"] == "failed"
+            and r.get("dedup_only", 0) == 0
+            and is_hash_copy_enabled(r["host_name"])
+        ]
+        if not retries:
+            return
 
-        for r in rows:
-            if (
-                r["status"] == "failed"
-                and r.get("dedup_only", 0) == 0
-                and is_hash_copy_enabled(r["host_name"])
-            ):
+        # Held across the check and the writes so the poller can't finish
+        # its release pass in between and leave a parked row behind.
+        with self._pending_timers_lock:
+            park = not winner.get("md5_hash") and winner["id"] in self._pending_timers
+            for r in retries:
                 self.queue_store.update_file_host_upload(
                     r["id"],
-                    status=new_status,
+                    status="blocked" if park else "pending",
                     dedup_only=1,
-                    blocked_by_upload_id=new_blocked_by,
+                    blocked_by_upload_id=winner["id"] if park else None,
                 )
