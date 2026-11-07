@@ -33,7 +33,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path=path,
             host_ids=["keep2share"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
         row = _upload_by_host(store, path, "keep2share")
         assert row["status"] == "pending"
@@ -45,7 +45,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path=path,
             host_ids=["keep2share", "fileboom", "tezfiles"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
         k2s = _upload_by_host(store, path, "keep2share")
         fb = _upload_by_host(store, path, "fileboom")
@@ -63,7 +63,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path=path,
             host_ids=["fileboom", "tezfiles"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
         fb = _upload_by_host(store, path, "fileboom")
         tf = _upload_by_host(store, path, "tezfiles")
@@ -78,7 +78,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path=path,
             host_ids=["keep2share", "fileboom", "rapidgator"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
         k2s = _upload_by_host(store, path, "keep2share")
         fb = _upload_by_host(store, path, "fileboom")
@@ -95,7 +95,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path=path,
             host_ids=["keep2share", "fileboom", "tezfiles"],
-            family_dedup_enabled=False,
+            hash_copy_to=lambda h: False,
         )
         for host in ("keep2share", "fileboom", "tezfiles"):
             row = _upload_by_host(store, path, host)
@@ -107,7 +107,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path="/tmp/g6",
             host_ids=["keep2share", "fileboom"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
         assert "keep2share" in result
         assert "fileboom" in result
@@ -133,7 +133,7 @@ class TestFamilyBatchEnqueue:
             store,
             gallery_path=path,
             host_ids=["keep2share", "fileboom", "tezfiles"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
 
         rows = store.get_file_host_uploads(path)
@@ -144,3 +144,94 @@ class TestFamilyBatchEnqueue:
         for r in non_primary_rows:
             assert r["status"] == "pending"
             assert r["blocked_by_upload_id"] is None
+
+
+_DEFAULT_SWITCHES = {"keep2share": False, "fileboom": False, "tezfiles": True}.get
+
+
+class TestPerHostHashCopySwitch:
+    """Spec table: OFF hosts upload alone, ON hosts wait on the host that uploads."""
+
+    def test_defaults_all_three(self, store):
+        path = _np("/tmp/s1")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["keep2share", "fileboom", "tezfiles"],
+            hash_copy_to=_DEFAULT_SWITCHES,
+        )
+        k2s = _upload_by_host(store, path, "keep2share")
+        fb = _upload_by_host(store, path, "fileboom")
+        tf = _upload_by_host(store, path, "tezfiles")
+        assert (k2s["status"], k2s["blocked_by_upload_id"]) == ("pending", None)
+        assert (fb["status"], fb["blocked_by_upload_id"]) == ("pending", None)
+        assert (tf["status"], tf["blocked_by_upload_id"]) == ("blocked", k2s["id"])
+
+    def test_off_fileboom_on_tezfiles(self, store):
+        path = _np("/tmp/s2")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["fileboom", "tezfiles"], hash_copy_to=_DEFAULT_SWITCHES,
+        )
+        fb = _upload_by_host(store, path, "fileboom")
+        tf = _upload_by_host(store, path, "tezfiles")
+        assert (fb["status"], fb["blocked_by_upload_id"]) == ("pending", None)
+        assert (tf["status"], tf["blocked_by_upload_id"]) == ("blocked", fb["id"])
+
+    def test_only_off_hosts_all_pending(self, store):
+        path = _np("/tmp/s3")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["keep2share", "fileboom"], hash_copy_to=_DEFAULT_SWITCHES,
+        )
+        for host in ("keep2share", "fileboom"):
+            row = _upload_by_host(store, path, host)
+            assert (row["status"], row["blocked_by_upload_id"]) == ("pending", None)
+
+    def test_single_on_host_is_pending(self, store):
+        path = _np("/tmp/s3b")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["tezfiles"], hash_copy_to=_DEFAULT_SWITCHES,
+        )
+        row = _upload_by_host(store, path, "tezfiles")
+        assert (row["status"], row["blocked_by_upload_id"]) == ("pending", None)
+
+    def test_two_on_no_off_keeps_old_rule(self, store):
+        path = _np("/tmp/s4")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["fileboom", "tezfiles"], hash_copy_to=lambda h: True,
+        )
+        fb = _upload_by_host(store, path, "fileboom")
+        tf = _upload_by_host(store, path, "tezfiles")
+        assert (fb["status"], fb["blocked_by_upload_id"]) == ("pending", None)
+        assert (tf["status"], tf["blocked_by_upload_id"]) == ("blocked", fb["id"])
+
+    def test_master_off_all_pending(self, store, monkeypatch):
+        monkeypatch.setattr(
+            "src.core.file_host_config.is_family_dedup_enabled", lambda: False
+        )
+        path = _np("/tmp/s5")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["keep2share", "fileboom", "tezfiles"],
+        )
+        for host in ("keep2share", "fileboom", "tezfiles"):
+            row = _upload_by_host(store, path, host)
+            assert (row["status"], row["blocked_by_upload_id"]) == ("pending", None)
+
+    def test_source_insert_failure_falls_back_to_plain_pending(self, store, monkeypatch):
+        original = store.add_file_host_upload
+        calls = {"n": 0}
+
+        def fail_first_call(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(store, "add_file_host_upload", fail_first_call)
+        path = _np("/tmp/s6")
+        queue_file_host_uploads_for_gallery(
+            store, path, ["keep2share", "fileboom", "tezfiles"],
+            hash_copy_to=_DEFAULT_SWITCHES,
+        )
+        rows = [r for r in store.get_file_host_uploads(path)
+                if r["host_name"] in ("fileboom", "tezfiles")]
+        assert len(rows) == 2
+        for r in rows:
+            assert (r["status"], r["blocked_by_upload_id"]) == ("pending", None)

@@ -66,12 +66,10 @@ class UploadLifecycleHandler(QObject):
                     level="debug", category="file_hosts")
 
                 from src.storage.queue_manager import queue_file_host_uploads_for_gallery
-                from src.core.file_host_config import is_family_dedup_enabled
                 upload_ids = queue_file_host_uploads_for_gallery(
                     mw.queue_manager.store,
                     gallery_path=path,
                     host_ids=list(triggered_hosts.keys()),
-                    family_dedup_enabled=is_family_dedup_enabled(),
                 )
                 for host_id, host_config in triggered_hosts.items():
                     upload_id = upload_ids.get(host_id)
@@ -286,12 +284,10 @@ class UploadLifecycleHandler(QObject):
                     level="debug", category="file_hosts")
 
                 from src.storage.queue_manager import queue_file_host_uploads_for_gallery
-                from src.core.file_host_config import is_family_dedup_enabled
                 upload_ids = queue_file_host_uploads_for_gallery(
                     mw.queue_manager.store,
                     gallery_path=path,
                     host_ids=list(triggered_hosts.keys()),
-                    family_dedup_enabled=is_family_dedup_enabled(),
                 )
                 for host_id, host_config in triggered_hosts.items():
                     upload_id = upload_ids.get(host_id)

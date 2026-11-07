@@ -76,7 +76,7 @@ def _force_family_dedup_enabled(monkeypatch):
 def _add_family_rows(store, gallery_path, enabled_hosts):
     from src.storage.queue_manager import queue_file_host_uploads_for_gallery
     return queue_file_host_uploads_for_gallery(
-        store, gallery_path=gallery_path, host_ids=enabled_hosts, family_dedup_enabled=True
+        store, gallery_path=gallery_path, host_ids=enabled_hosts, hash_copy_to=lambda h: True
     )
 
 

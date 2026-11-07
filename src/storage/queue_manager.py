@@ -8,7 +8,7 @@ import time
 import threading
 import queue
 from queue import Queue
-from typing import Dict, List, Optional, Any
+from typing import Any, Callable, Dict, List, Optional
 from dataclasses import dataclass, field
 from contextlib import contextmanager
 
@@ -40,83 +40,90 @@ def queue_file_host_uploads_for_gallery(
     store,
     gallery_path: str,
     host_ids: list,
-    family_dedup_enabled: bool = True,
+    hash_copy_to: Optional[Callable[[str], bool]] = None,
 ) -> dict:
-    """Queue file host uploads for a gallery, applying family primary designation.
+    """Queue file host uploads for a gallery, applying family hash copy rules.
 
-    For each host_id in `host_ids`, create a file_host_uploads row. When two or
-    more hosts belong to the same backend family AND `family_dedup_enabled` is
-    True, only the highest-priority enabled family member is created as
-    `pending`; the others are created as `blocked` with `blocked_by_upload_id`
-    pointing at the primary.
+    For each host_id in `host_ids`, create a file_host_uploads row. Hosts in
+    the same backend family are split by `hash_copy_to(host)` ("try a hash
+    copy when uploading to this host"):
+
+    - No ON hosts: every member is plain `pending`.
+    - Some OFF hosts: every OFF host is `pending` (it uploads anyway); every
+      ON host is `blocked` on the highest-priority OFF host.
+    - Only ON hosts: one is plain `pending`; with two or more, the
+      highest-priority one is `pending` and the others are `blocked` on it.
 
     Args:
         store: QueueStore instance.
         gallery_path: Gallery folder path.
         host_ids: List of host_ids to queue for this gallery.
-        family_dedup_enabled: If False, skip family coordination; all rows
-            created as plain pending (current pre-feature behavior).
+        hash_copy_to: Per-host switch; None means
+            src.core.file_host_config.is_hash_copy_enabled (which is False for
+            every host when the family master switch is off).
 
     Returns:
         Dict mapping host_id to upload_id for each row created.
     """
-    from src.core.file_host_config import get_host_family, select_primary
+    from src.core.file_host_config import (
+        get_host_family, is_hash_copy_enabled, select_primary,
+    )
+
+    if hash_copy_to is None:
+        hash_copy_to = is_hash_copy_enabled
 
     result: dict = {}
 
+    def _add(host_id, status="pending", blocked_by=None):
+        upload_id = store.add_file_host_upload(
+            gallery_path=gallery_path,
+            host_name=host_id,
+            status=status,
+            blocked_by_upload_id=blocked_by,
+        )
+        if upload_id:
+            result[host_id] = upload_id
+        return upload_id
+
     def _add_all_plain_pending(host_id_list):
         for host_id in host_id_list:
-            upload_id = store.add_file_host_upload(
-                gallery_path=gallery_path,
-                host_name=host_id,
-                status="pending",
-            )
-            if upload_id:
-                result[host_id] = upload_id
+            _add(host_id)
 
     # Group host_ids by family. Non-family hosts get an empty-string key.
     by_family: dict = {}
     for host_id in host_ids:
-        family = get_host_family(host_id) if family_dedup_enabled else None
-        key = family or ""
+        key = get_host_family(host_id) or ""
         by_family.setdefault(key, []).append(host_id)
 
     for family_key, members in by_family.items():
-        if not family_key or len(members) < 2:
-            # Non-family host, or only one family member enabled: plain pending.
+        on = [h for h in members if family_key and hash_copy_to(h)]
+        off = [h for h in members if h not in on]
+        if not on or (not off and len(on) < 2):
+            # Non-family hosts, no host wants a hash copy, or a lone ON host.
             _add_all_plain_pending(members)
             continue
 
-        # 2+ family members: designate primary, block the rest.
-        primary = select_primary(family_key, set(members))
-        if primary is None:
-            # Defensive: fall back to plain pending.
-            _add_all_plain_pending(members)
+        # The source uploads for real: the highest-priority OFF host, or the
+        # highest-priority ON host when every member is ON.
+        source = select_primary(family_key, set(off or on))
+        if source is None:
+            _add_all_plain_pending(members)  # Defensive
             continue
 
-        primary_id = store.add_file_host_upload(
-            gallery_path=gallery_path,
-            host_name=primary,
-            status="pending",
-        )
-        if not primary_id:
-            # Primary insertion failed. Fall back to plain pending for all members
-            # rather than leaving secondaries blocked with a None blocked_by pointer.
+        source_id = _add(source)
+        if not source_id:
+            # Source insertion failed. Fall back to plain pending for all members
+            # rather than leaving rows blocked with a None blocked_by pointer.
             _add_all_plain_pending(members)
             continue
-        result[primary] = primary_id
 
         for host_id in members:
-            if host_id == primary:
+            if host_id == source:
                 continue
-            secondary_id = store.add_file_host_upload(
-                gallery_path=gallery_path,
-                host_name=host_id,
-                status="blocked",
-                blocked_by_upload_id=primary_id,
-            )
-            if secondary_id:
-                result[host_id] = secondary_id
+            if host_id in off:
+                _add(host_id)
+            else:
+                _add(host_id, status="blocked", blocked_by=source_id)
 
     return result
 
@@ -1575,12 +1582,10 @@ class QueueManager(QObject):
                 log(f"Added trigger: queuing {list(triggered_hosts.keys())}",
                     level="debug", category="file_hosts")
 
-                from src.core.file_host_config import is_family_dedup_enabled
                 upload_ids = queue_file_host_uploads_for_gallery(
                     self.store,
                     gallery_path=path,
                     host_ids=list(triggered_hosts.keys()),
-                    family_dedup_enabled=is_family_dedup_enabled(),
                 )
                 for host_id, host_config in triggered_hosts.items():
                     upload_id = upload_ids.get(host_id)
