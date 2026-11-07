@@ -9,7 +9,6 @@ import os
 import sys
 import platform
 import configparser
-from typing import Optional
 
 from src.utils.logger import log
 
@@ -116,16 +115,6 @@ def read_config() -> configparser.ConfigParser:
     if os.path.exists(config_file):
         config.read(config_file, encoding='utf-8')
     return config
-
-def read_advanced_setting(key: str) -> Optional[str]:
-    """Return the raw ``[Advanced]`` INI value for ``key``, or None.
-
-    None when the file is missing, the key is unset, or the file can't be parsed.
-    """
-    try:
-        return read_config().get("Advanced", key, fallback=None)
-    except configparser.Error:
-        return None
 
 def migrate_from_imxup() -> bool:
     """Migrate settings and data from old imxup to new bbdrop location.
@@ -431,3 +420,14 @@ def load_user_defaults():
                 defaults['central_store_path'] = get_default_central_store_base_path()
 
     return defaults
+
+
+def read_advanced_setting(key: str) -> str | None:
+    """Return the raw ``[Advanced]`` INI value for ``key``, or None.
+
+    None when the file is missing, the key is unset, or the file can't be parsed.
+    """
+    try:
+        return read_config().get("Advanced", key, fallback=None)
+    except configparser.Error:
+        return None

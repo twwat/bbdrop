@@ -123,6 +123,8 @@ def test_emits_creating_from_hash_before_mirror_loop(tmp_path):
     worker, store = _make_worker(tmp_path)
     # Bind _try_family_mirror onto the stub
     worker._try_family_mirror = FileHostWorker._try_family_mirror.__get__(worker)
+    worker._fill_missing_sibling_md5s = \
+        FileHostWorker._fill_missing_sibling_md5s.__get__(worker)
     worker._should_stop_current = False
     worker._stop_event = MagicMock(is_set=MagicMock(return_value=False))
 
