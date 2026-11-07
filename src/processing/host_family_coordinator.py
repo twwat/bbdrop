@@ -69,6 +69,35 @@ def _unblock_family_waiters(
             queue_store.update_file_host_upload(r["id"], status="pending")
 
 
+def fetch_and_store_md5(
+    queue_store: QueueStore,
+    row_id: int,
+    host_name: str,
+    canonical_file_id: str,
+    log_callback=None,
+) -> Optional[str]:
+    """Ask the host for one finished upload's md5 and store it on its row.
+
+    One ``getFilesInfo`` call, no retries. Exceptions are logged and give
+    None. On success the md5 is written to ``row_id`` so it is fetched once.
+    Shared by the post-upload poller and the worker's hash copy mirror.
+    """
+    try:
+        md5 = FileHostClient.fetch_md5_for_host(
+            host_name, canonical_file_id, log_callback=log_callback,
+        )
+    except Exception as e:
+        log(
+            f"md5 lookup for {host_name} file {canonical_file_id} raised: {e}",
+            level="warning",
+            category="file_hosts",
+        )
+        return None
+    if md5:
+        queue_store.update_file_host_upload(row_id, md5_hash=md5)
+    return md5 or None
+
+
 def _md5_fetch_worker(
     queue_store: QueueStore,
     gallery_fk: int,
@@ -88,20 +117,13 @@ def _md5_fetch_worker(
     tag = f"[family-md5-poll gallery_fk={gallery_fk} host={host_name}]"
     md5: Optional[str] = None
     for attempt in range(K2S_MD5_MAX_ATTEMPTS):
-        try:
-            md5 = FileHostClient.fetch_md5_for_host(
-                host_name,
-                canonical_file_id,
-                log_callback=_make_poll_log_cb(tag),
-            )
-        except Exception as e:
-            log(
-                f"{tag} attempt {attempt + 1} raised: {e}",
-                level="warning",
-                category="file_hosts",
-            )
-            md5 = None
-
+        md5 = fetch_and_store_md5(
+            queue_store,
+            primary_row_id,
+            host_name,
+            canonical_file_id,
+            log_callback=_make_poll_log_cb(tag),
+        )
         if md5:
             break
 
@@ -114,9 +136,7 @@ def _md5_fetch_worker(
         )
         time.sleep(delay)
 
-    if md5:
-        queue_store.update_file_host_upload(primary_row_id, md5_hash=md5)
-    else:
+    if not md5:
         log(
             f"{tag} gave up after {K2S_MD5_MAX_ATTEMPTS} attempts — "
             f"siblings will fall through to full upload",

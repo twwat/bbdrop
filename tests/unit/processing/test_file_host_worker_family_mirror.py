@@ -184,22 +184,77 @@ class TestTryFamilyMirror:
         assert ok is False
         client.try_create_by_hash.assert_not_called()
 
-    def test_mirror_aborts_when_sibling_md5_missing(self, worker, store, client):
-        """If the coordinator's poller gave up, sibling parts will have NULL
-        md5. The mirror must abort without calling try_create_by_hash so the
-        worker falls through to a full upload."""
-        path = _np("/tmp/mg_no_md5")
-        # Seed a completed K2S row but with NO md5 (poller never populated it)
+    @staticmethod
+    def _seed_md5less_k2s(store, path, download_url="https://k2s.cc/file/abc123/g.zip",
+                          file_id="user123"):
         uid = store.add_file_host_upload(
             path, "keep2share", status="completed", part_number=0
         )
-        store.update_file_host_upload(uid, file_name="g.zip")  # md5_hash stays NULL
+        store.update_file_host_upload(
+            uid, file_name="g.zip", download_url=download_url, file_id=file_id
+        )  # md5_hash stays NULL: never fetched
         store.add_file_host_upload(path, "fileboom", status="pending", part_number=0)
-        row = store.get_pending_file_host_uploads(host_name="fileboom")[0]
+        return uid, store.get_pending_file_host_uploads(host_name="fileboom")[0]
 
-        ok = worker._try_family_mirror(row, client, family="k2s")
+    @staticmethod
+    def _md5_of(store, path, host):
+        return next(r for r in store.get_file_host_uploads(path)
+                    if r["host_name"] == host)["md5_hash"]
+
+    def test_missing_md5_is_fetched_then_copied(self, worker, store, client):
+        path = _np("/tmp/mg_fetch")
+        _, row = self._seed_md5less_k2s(store, path)
+        with patch("src.processing.file_host_workers.FileHostClient.fetch_md5_for_host",
+                   return_value="m1") as fetch:
+            ok = worker._try_family_mirror(row, client, family="k2s")
+        assert ok is True
+        fetch.assert_called_once()
+        assert fetch.call_args.args[:2] == ("keep2share", "abc123")
+        client.try_create_by_hash.assert_called_once_with("m1", "g.zip")
+        assert self._md5_of(store, path, "keep2share") == "m1"
+
+    def test_md5_fetch_none_falls_back(self, worker, store, client):
+        path = _np("/tmp/mg_none")
+        _, row = self._seed_md5less_k2s(store, path)
+        with patch("src.processing.file_host_workers.FileHostClient.fetch_md5_for_host",
+                   return_value=None):
+            ok = worker._try_family_mirror(row, client, family="k2s")
         assert ok is False
         client.try_create_by_hash.assert_not_called()
+        assert self._md5_of(store, path, "keep2share") is None
+
+    def test_md5_fetch_exception_falls_back(self, worker, store, client):
+        path = _np("/tmp/mg_raise")
+        _, row = self._seed_md5less_k2s(store, path)
+        with patch("src.processing.file_host_workers.FileHostClient.fetch_md5_for_host",
+                   side_effect=RuntimeError("api down")):
+            ok = worker._try_family_mirror(row, client, family="k2s")
+        assert ok is False
+        client.try_create_by_hash.assert_not_called()
+        assert self._md5_of(store, path, "keep2share") is None
+
+    def test_missing_md5_without_any_id_falls_back(self, worker, store, client):
+        """No download_url: the user-facing file_id is NOT a getFilesInfo id."""
+        path = _np("/tmp/mg_noid")
+        _, row = self._seed_md5less_k2s(store, path, download_url=None)
+        with patch("src.processing.file_host_workers.FileHostClient.fetch_md5_for_host",
+                   return_value="m1") as fetch:
+            ok = worker._try_family_mirror(row, client, family="k2s")
+        assert ok is False
+        fetch.assert_not_called()
+        client.try_create_by_hash.assert_not_called()
+
+    def test_md5_present_is_not_refetched(self, worker, store, client):
+        path = _np("/tmp/mg_have")
+        _seed_primary_parts(store, path, "keep2share", [(0, "m0", "g.zip")])
+        store.add_file_host_upload(path, "fileboom", status="pending", part_number=0)
+        row = store.get_pending_file_host_uploads(host_name="fileboom")[0]
+        with patch("src.processing.file_host_workers.FileHostClient.fetch_md5_for_host",
+                   return_value="other") as fetch:
+            ok = worker._try_family_mirror(row, client, family="k2s")
+        assert ok is True
+        fetch.assert_not_called()
+        client.try_create_by_hash.assert_called_once_with("m0", "g.zip")
 
 
 class TestWorkerUploadLoopFamilyBranch:
