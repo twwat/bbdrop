@@ -33,7 +33,11 @@ from typing import Dict, Optional
 from PyQt6.QtCore import QObject, pyqtSlot
 
 from src.core.constants import HOST_FAMILY_PRIORITY
-from src.core.file_host_config import get_host_family, is_family_dedup_enabled
+from src.core.file_host_config import (
+    get_host_family,
+    is_family_dedup_enabled,
+    is_hash_copy_enabled,
+)
 from src.network.file_host_client import (
     FileHostClient,
     canonical_file_id_from_url as _canonical_file_id_from_url,
@@ -193,11 +197,22 @@ class HostFamilyCoordinator(QObject):
         self, gallery_fk: int, host_name: str, success: bool
     ) -> None:
         """React to a worker finishing processing a gallery for a host."""
-        if not is_family_dedup_enabled():
-            return
-
         family = get_host_family(host_name)
         if not family:
+            return
+
+        if not is_family_dedup_enabled():
+            # Hash copies are off everywhere. Rows queued while they were on
+            # may still wait on this host: release them to upload normally.
+            try:
+                self._release_waiters(gallery_fk, host_name, family)
+            except Exception as e:
+                log(
+                    f"HostFamilyCoordinator error releasing waiters on "
+                    f"{host_name}/{gallery_fk}: {e}",
+                    level="warning",
+                    category="file_hosts",
+                )
             return
 
         try:
@@ -221,6 +236,18 @@ class HostFamilyCoordinator(QObject):
             return []
         all_rows = self.queue_store.get_family_head_rows(gallery_fk, members)
         return all_rows
+
+    def _release_waiters(self, gallery_fk: int, host_name: str, family: str) -> None:
+        """Set every row blocked on ``host_name``'s head row to plain pending."""
+        rows = self._family_rows(gallery_fk, family)
+        settled = next((r for r in rows if r["host_name"] == host_name), None)
+        if settled is None:
+            return
+        for r in rows:
+            if r["status"] == "blocked" and r["blocked_by_upload_id"] == settled["id"]:
+                self.queue_store.update_file_host_upload(
+                    r["id"], status="pending", blocked_by_upload_id=None,
+                )
 
     def _handle_success(self, gallery_fk: int, host_name: str, family: str) -> None:
         """Unblock siblings waiting on the row that just succeeded.
@@ -324,45 +351,66 @@ class HostFamilyCoordinator(QObject):
         )
 
     def _handle_failure(self, gallery_fk: int, host_name: str, family: str) -> None:
-        """Promote the next eligible blocked sibling to primary."""
+        """Find a new source for the rows that were waiting on the failed row.
+
+        Only rows blocked on the failed row are touched (hosts with hash
+        copies switched off are pending alongside the source, and nobody
+        waits on them unless they are the source). If another family host
+        is doing a real upload of this gallery, the waiters switch to it
+        (straight to the success path if it already finished), so no extra
+        full upload happens. Otherwise the first waiter by priority is
+        promoted to upload in full and the rest wait on it.
+        """
         rows = self._family_rows(gallery_fk, family)
         failed_row = next((r for r in rows if r["host_name"] == host_name), None)
         if failed_row is None:
             return
 
-        # Only promote if the failed row WAS the primary (no blocked_by pointer).
-        if failed_row.get("blocked_by_upload_id") is not None:
+        waiters = [
+            r for r in rows
+            if r["status"] == "blocked" and r.get("blocked_by_upload_id") == failed_row["id"]
+        ]
+        if not waiters:
             return
 
-        # Walk priority order to find the first still-blocked sibling.
         members = HOST_FAMILY_PRIORITY.get(family, [])
         rows_by_host = {r["host_name"]: r for r in rows}
-        new_primary = None
+        waiter_ids = {r["id"] for r in waiters}
+
+        alternative = None
         for candidate in members:
-            if candidate == host_name:
-                continue
             r = rows_by_host.get(candidate)
-            if r and r["status"] == "blocked":
-                new_primary = r
+            if (
+                r is not None
+                and candidate != host_name
+                and r["id"] not in waiter_ids
+                and not r.get("dedup_only")
+                and r["status"] in ("pending", "uploading", "completed")
+            ):
+                alternative = r
                 break
 
-        if new_primary is None:
-            return  # No eligible successor; family is stuck failed.
+        if alternative is not None:
+            for r in waiters:
+                self.queue_store.update_file_host_upload(
+                    r["id"], blocked_by_upload_id=alternative["id"],
+                )
+            if alternative["status"] == "completed":
+                self._handle_success(gallery_fk, alternative["host_name"], family)
+            return
 
-        # Promote: flip to pending, clear blocked_by pointer.
+        # No other source: promote the first waiter by priority.
+        new_primary = min(
+            waiters, key=lambda r: members.index(r["host_name"])
+            if r["host_name"] in members else len(members),
+        )
         self.queue_store.update_file_host_upload(
             new_primary["id"],
             status="pending",
             blocked_by_upload_id=None,
         )
-
-        # Reassign remaining blocked siblings to point at the new primary.
-        for r in rows:
-            if (
-                r["status"] == "blocked"
-                and r["id"] != new_primary["id"]
-                and r.get("blocked_by_upload_id") == failed_row["id"]
-            ):
+        for r in waiters:
+            if r["id"] != new_primary["id"]:
                 self.queue_store.update_file_host_upload(
                     r["id"],
                     blocked_by_upload_id=new_primary["id"],
@@ -371,24 +419,29 @@ class HostFamilyCoordinator(QObject):
     def _run_family_retry_scan(self, gallery_fk: int, family: str) -> None:
         """Flip failed head rows to dedup_only=1 when a family winner exists.
 
-        If the winner's md5 isn't populated yet (the coordinator's poller is
-        still running), the dedup_only retry row must not be flipped to
-        `pending` — its `_try_family_mirror` call would see a NULL-md5
-        sibling and fail terminally. Block it on the winner instead; the
-        poller will flip it to `pending` alongside any other waiters once
-        md5 lands.
+        Hosts with hash copies switched off are skipped: their failure is
+        final. If the winner's md5 isn't populated and its md5 poll is still
+        running, the retry is blocked on the winner and the poller releases
+        it once md5 lands. With no poll running nothing would release it, so
+        it goes straight to `pending` and the worker fetches the md5 itself.
         """
         rows = self._family_rows(gallery_fk, family)
         winner = next((r for r in rows if r["status"] == "completed"), None)
         if winner is None:
             return
 
-        winner_has_md5 = bool(winner.get("md5_hash"))
-        new_status = "pending" if winner_has_md5 else "blocked"
-        new_blocked_by = None if winner_has_md5 else winner["id"]
+        with self._pending_timers_lock:
+            poll_pending = winner["id"] in self._pending_timers
+        park = not winner.get("md5_hash") and poll_pending
+        new_status = "blocked" if park else "pending"
+        new_blocked_by = winner["id"] if park else None
 
         for r in rows:
-            if r["status"] == "failed" and r.get("dedup_only", 0) == 0:
+            if (
+                r["status"] == "failed"
+                and r.get("dedup_only", 0) == 0
+                and is_hash_copy_enabled(r["host_name"])
+            ):
                 self.queue_store.update_file_host_upload(
                     r["id"],
                     status=new_status,

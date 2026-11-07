@@ -42,7 +42,7 @@ def patch_worker_deps():
          patch('src.processing.file_host_workers.get_coordinator'), \
          patch('src.processing.file_host_workers.get_archive_manager'), \
          patch('src.processing.file_host_workers.QSettings'), \
-         patch('src.processing.host_family_coordinator.is_family_dedup_enabled', return_value=True):
+         patch('src.processing.host_family_coordinator.is_family_dedup_enabled', return_value=True),          patch('src.processing.host_family_coordinator.is_hash_copy_enabled', return_value=True),          patch('src.processing.file_host_workers.is_hash_copy_enabled', return_value=True):
         mock_config = Mock()
         mock_config.name = "Keep2Share"
         mock_cfg.return_value.get_host.return_value = mock_config
