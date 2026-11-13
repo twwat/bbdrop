@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import Dict, Any, Optional, Callable, List, Tuple, Union
 from io import BytesIO
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 from src.core.file_host_config import HostConfig
 from src.core.engine import AtomicCounter
@@ -26,6 +26,43 @@ from src.utils.format_utils import format_binary_size
 
 
 _K2S_ACCESS_VALUES = ("public", "premium", "private")
+
+# Some sites rotate their domain (filedot.to -> filedot.sc -> filedot.st ...)
+# and answer the old one with a redirect. Login follows that redirect only to
+# the same name on another TLD and records the live domain here, keyed by the
+# configured host, so every later request in this process -- including clients
+# that reuse an injected session and never log in -- goes straight to it.
+_live_hosts: Dict[str, str] = {}
+_live_hosts_lock = threading.Lock()
+
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
+_MAX_LOGIN_REDIRECTS = 5
+
+
+def _is_domain_move(configured_host: str, target_host: str) -> bool:
+    """True when target_host is configured_host's name on another TLD.
+
+    'filedot.to' -> 'filedot.sc' is a move; 'filedot.to' -> 'evil.com' or
+    'filedot.evil.com' is not.
+    """
+    configured_host = configured_host.lower()
+    target_host = target_host.lower()
+    parts = configured_host.split(".")
+    if len(parts) != 2 or target_host == configured_host:
+        return False
+    return re.fullmatch(re.escape(parts[0]) + r"\.[a-z]{2,}", target_host) is not None
+
+
+def _site_url(url: str) -> str:
+    """Point url at its site's live domain if login found the site has moved."""
+    if not url:
+        return url
+    parsed = urlparse(url)
+    with _live_hosts_lock:
+        live_host = _live_hosts.get(parsed.netloc.lower())
+    if not live_host:
+        return url
+    return parsed._replace(netloc=live_host).geturl()
 
 
 def get_clean_filename(filename: str) -> str:
@@ -461,6 +498,43 @@ class FileHostClient:
         finally:
             curl.close()
 
+    def _follow_login_redirect(self, current_url: str, location: str) -> str:
+        """Decide whether to follow a redirect from the login page.
+
+        Allowed: a redirect on the same host, or to the configured site's
+        name on another TLD (filedot.to -> filedot.sc). The latter is recorded
+        as the site's live domain for the rest of the process. Anything else
+        raises -- credentials are never posted to an unrelated site.
+        """
+        current = urlparse(current_url)
+        target = urlparse(urljoin(current_url, location))
+        target_host = target.netloc.lower()
+        if target.scheme not in ("http", "https") or not target_host:
+            raise ValueError(f"Login failed: login page redirected to {location}")
+        if current.scheme == "https" and target.scheme != "https":
+            # The password is posted to wherever this lands -- never downgrade.
+            raise ValueError(f"Login failed: login page redirected from https to {location}")
+        if target_host == current.netloc.lower():
+            return target.geturl()
+
+        configured_host = urlparse(self.config.login_url).netloc.lower()
+        if target_host == configured_host:
+            with _live_hosts_lock:
+                _live_hosts.pop(configured_host, None)
+        elif _is_domain_move(configured_host, target_host):
+            with _live_hosts_lock:
+                _live_hosts[configured_host] = target_host
+            if self._log_callback:
+                self._log_callback(
+                    f"{self.config.name}: site moved from {configured_host} to {target_host}",
+                    "info",
+                )
+        else:
+            raise ValueError(
+                f"Login failed: login page redirected to another site ({target_host}), not following"
+            )
+        return target.geturl()
+
     def _login_session_based(self, credentials: str) -> None:
         """Login to establish session cookies.
 
@@ -475,94 +549,106 @@ class FileHostClient:
 
         username, password = credentials.split(':', 1)
 
-        # Step 1: GET login page first (establishes initial cookies, extracts CSRF tokens)
-        get_curl = pycurl.Curl()
-        self._configure_ssl(get_curl)
-        self._configure_proxy(get_curl)
-        get_buffer = BytesIO()
-        get_headers = BytesIO()
+        # Step 1: GET login page first (establishes initial cookies, extracts CSRF tokens).
+        # Redirects are followed by hand so a moved site is only followed to
+        # the same name on another TLD (see _follow_login_redirect).
+        login_url = _site_url(self.config.login_url)
+        for _hop in range(_MAX_LOGIN_REDIRECTS + 1):
+            get_curl = pycurl.Curl()
+            try:
+                self._configure_ssl(get_curl)
+                self._configure_proxy(get_curl)
+                get_buffer = BytesIO()
+                get_headers = BytesIO()
+                get_curl.setopt(pycurl.URL, login_url)
+                get_curl.setopt(pycurl.WRITEDATA, get_buffer)
+                get_curl.setopt(pycurl.HEADERFUNCTION, get_headers.write)
+                get_curl.setopt(pycurl.TIMEOUT, 30)
+                get_curl.setopt(pycurl.USERAGENT, _CHROME_UA)
+                get_curl.perform()
+                response_code = get_curl.getinfo(pycurl.RESPONSE_CODE)
+                location = get_curl.getinfo(pycurl.REDIRECT_URL)
+            finally:
+                get_curl.close()
+            if response_code in _REDIRECT_CODES and location:
+                login_url = self._follow_login_redirect(login_url, location)
+                continue
+            break
+        else:
+            raise ValueError(
+                f"Login failed: login page redirected more than {_MAX_LOGIN_REDIRECTS} times"
+            )
 
-        try:
-            get_curl.setopt(pycurl.URL, self.config.login_url)
-            get_curl.setopt(pycurl.WRITEDATA, get_buffer)
-            get_curl.setopt(pycurl.HEADERFUNCTION, get_headers.write)
-            get_curl.setopt(pycurl.TIMEOUT, 30)
-            get_curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-            get_curl.perform()
+        # Extract cookies from GET request
+        headers = get_headers.getvalue().decode('utf-8')
+        for line in headers.split('\r\n'):
+            if line.lower().startswith('set-cookie:'):
+                cookie = line.split(':', 1)[1].strip()
+                cookie_parts = cookie.split(';')[0]
+                if '=' in cookie_parts:
+                    name, value = cookie_parts.split('=', 1)
+                    self.cookie_jar[name] = value
 
-            # Extract cookies from GET request
-            headers = get_headers.getvalue().decode('utf-8')
-            for line in headers.split('\r\n'):
-                if line.lower().startswith('set-cookie:'):
-                    cookie = line.split(':', 1)[1].strip()
-                    cookie_parts = cookie.split(';')[0]
-                    if '=' in cookie_parts:
-                        name, value = cookie_parts.split('=', 1)
-                        self.cookie_jar[name] = value
-
-            # Extract ALL hidden fields from login form
-            page_html = get_buffer.getvalue().decode('utf-8', errors='ignore')
-            import re
-            hidden_fields = {}
-            for match in re.finditer(r'<input[^>]+type=["\']hidden["\'][^>]*>', page_html):
-                input_tag = match.group(0)
-                name_match = re.search(r'name=["\']([^"\']+)["\']', input_tag)
-                value_match = re.search(r'value=["\']([^"\']*)["\']', input_tag)
-                if name_match:
-                    field_name = name_match.group(1)
-                    field_value = value_match.group(1) if value_match else ''
-                    hidden_fields[field_name] = field_value
-            
-            pass  # hidden fields extracted
-            
-            # Extract captcha if configured 
-            captcha_code = None
-            if self.config.captcha_regex:
-                captcha_match = re.search(self.config.captcha_regex, page_html, re.DOTALL)
-                if captcha_match:
-                    captcha_area = captcha_match.group(0)
+        # Extract ALL hidden fields from login form
+        page_html = get_buffer.getvalue().decode('utf-8', errors='ignore')
+        import re
+        hidden_fields = {}
+        for match in re.finditer(r'<input[^>]+type=["\']hidden["\'][^>]*>', page_html):
+            input_tag = match.group(0)
+            name_match = re.search(r'name=["\']([^"\']+)["\']', input_tag)
+            value_match = re.search(r'value=["\']([^"\']*)["\']', input_tag)
+            if name_match:
+                field_name = name_match.group(1)
+                field_value = value_match.group(1) if value_match else ''
+                hidden_fields[field_name] = field_value
+        
+        pass  # hidden fields extracted
+        
+        # Extract captcha if configured 
+        captcha_code = None
+        if self.config.captcha_regex:
+            captcha_match = re.search(self.config.captcha_regex, page_html, re.DOTALL)
+            if captcha_match:
+                captcha_area = captcha_match.group(0)
+                
+                # Extract all span tags with padding-left and digit
+                # Format: <span style="...padding-left:26px...">2</span> or &#50;
+                digit_positions = []
+                for span_match in re.finditer(r'<span[^>]*padding-left:\s*(\d+)px[^>]*>([^<]+)</span>', captcha_area):
+                    position = int(span_match.group(1))
+                    digit_html = span_match.group(2)
                     
-                    # Extract all span tags with padding-left and digit
-                    # Format: <span style="...padding-left:26px...">2</span> or &#50;
-                    digit_positions = []
-                    for span_match in re.finditer(r'<span[^>]*padding-left:\s*(\d+)px[^>]*>([^<]+)</span>', captcha_area):
-                        position = int(span_match.group(1))
-                        digit_html = span_match.group(2)
-                        
-                        # Decode HTML entity if present (&#50; -> '2')
-                        entity_match = re.search(r'&#(\d+);', digit_html)
-                        if entity_match:
-                            digit = chr(int(entity_match.group(1)))
-                        else:
-                            digit = digit_html.strip()
-                        
-                        digit_positions.append((position, digit))
+                    # Decode HTML entity if present (&#50; -> '2')
+                    entity_match = re.search(r'&#(\d+);', digit_html)
+                    if entity_match:
+                        digit = chr(int(entity_match.group(1)))
+                    else:
+                        digit = digit_html.strip()
                     
-                    if digit_positions:
-                        # Sort by position (left to right)
-                        digit_positions.sort(key=lambda x: x[0])
-                        captcha_raw = ''.join(d for _, d in digit_positions)
-                        
-                        # Apply transformation if specified
-                        if self.config.captcha_transform == "move_3rd_to_front":
-                            # Move 3rd character to front: "1489" -> "8149"
-                            if len(captcha_raw) >= 3:
-                                captcha_code = captcha_raw[2] + captcha_raw[:2] + captcha_raw[3:]
-                            else:
-                                captcha_code = captcha_raw
-                        elif self.config.captcha_transform == "reverse":
-                            captcha_code = captcha_raw[::-1]
+                    digit_positions.append((position, digit))
+                
+                if digit_positions:
+                    # Sort by position (left to right)
+                    digit_positions.sort(key=lambda x: x[0])
+                    captcha_raw = ''.join(d for _, d in digit_positions)
+                    
+                    # Apply transformation if specified
+                    if self.config.captcha_transform == "move_3rd_to_front":
+                        # Move 3rd character to front: "1489" -> "8149"
+                        if len(captcha_raw) >= 3:
+                            captcha_code = captcha_raw[2] + captcha_raw[:2] + captcha_raw[3:]
                         else:
                             captcha_code = captcha_raw
-                        
-                        if self._log_callback: self._log_callback(f"Solved CAPTCHA: {captcha_raw} -> {captcha_code}", "info")
+                    elif self.config.captcha_transform == "reverse":
+                        captcha_code = captcha_raw[::-1]
                     else:
-                        if self._log_callback: self._log_callback("WARNING: Unable to solve matched CAPTCHA, upload may fail...", "warning")
+                        captcha_code = captcha_raw
+                    
+                    if self._log_callback: self._log_callback(f"Solved CAPTCHA: {captcha_raw} -> {captcha_code}", "info")
                 else:
-                    pass  # No CAPTCHA on this host
-
-        finally:
-            get_curl.close()
+                    if self._log_callback: self._log_callback("WARNING: Unable to solve matched CAPTCHA, upload may fail...", "warning")
+            else:
+                pass  # No CAPTCHA on this host
 
         # Step 2: Build login data, starting with hidden fields
         login_data = hidden_fields.copy()  # Start with all hidden fields (token, rand, etc.)
@@ -584,7 +670,7 @@ class FileHostClient:
         post_headers = BytesIO()
 
         try:
-            post_curl.setopt(pycurl.URL, self.config.login_url)
+            post_curl.setopt(pycurl.URL, login_url)
             post_curl.setopt(pycurl.POST, 1)
             post_curl.setopt(pycurl.POSTFIELDS, "&".join(f"{k}={quote(v)}" for k, v in login_data.items()))
             post_curl.setopt(pycurl.WRITEDATA, post_buffer)
@@ -594,7 +680,7 @@ class FileHostClient:
             post_curl.setopt(pycurl.HTTPHEADER, [
                 "Content-Type: application/x-www-form-urlencoded",
                 f"User-Agent: {_CHROME_UA}",
-                f"Referer: {self.config.login_url}"
+                f"Referer: {login_url}"
             ])
 
             # Send cookies from GET request
@@ -1091,7 +1177,7 @@ class FileHostClient:
         if not self.config.session_id_regex:
             return None
 
-        upload_page_url = self.config.upload_page_url
+        upload_page_url = _site_url(self.config.upload_page_url)
         if not upload_page_url:
             base_url = re.sub(r'/[^/]*$', '', upload_url)
             upload_page_url = f"{base_url}/upload"
@@ -1179,7 +1265,7 @@ class FileHostClient:
         self._configure_proxy(curl)
         buffer = BytesIO()
         try:
-            curl.setopt(pycurl.URL, self.config.user_info_url)
+            curl.setopt(pycurl.URL, _site_url(self.config.user_info_url))
             curl.setopt(pycurl.WRITEDATA, buffer)
             curl.setopt(pycurl.TIMEOUT, 15)
             curl.setopt(pycurl.USERAGENT, _CHROME_UA)
@@ -1837,7 +1923,7 @@ class FileHostClient:
             return (self.config.upload_endpoint, None)
 
         # Replace {token} placeholder with API key
-        get_server_url = self.config.get_server
+        get_server_url = _site_url(self.config.get_server)
         if "{token}" in get_server_url and self.auth_token:
             get_server_url = get_server_url.replace("{token}", self.auth_token)
 
@@ -1956,7 +2042,7 @@ class FileHostClient:
                         f"{link_str!r} in response {json.dumps(data)[:200]}"
                     )
                     return result
-                result["url"] = self.config.link_prefix + link_str + self.config.link_suffix
+                result["url"] = _site_url(self.config.link_prefix) + link_str + self.config.link_suffix
 
                 # Apply regex transformation
                 if self.config.link_regex:
@@ -1964,7 +2050,7 @@ class FileHostClient:
                     if isinstance(url_str, str):
                         match = re.search(self.config.link_regex, url_str)
                         if match and match.groups():
-                            result["url"] = self.config.link_prefix + match.group(1) + self.config.link_suffix
+                            result["url"] = _site_url(self.config.link_prefix) + match.group(1) + self.config.link_suffix
 
             # Extract file_id for delete operations
             if self.config.file_id_path:
@@ -1981,7 +2067,7 @@ class FileHostClient:
                 match = re.search(self.config.link_regex, response_text)
                 if match:
                     extracted = match.group(1) if match.groups() else match.group(0)
-                    result["url"] = self.config.link_prefix + extracted + self.config.link_suffix
+                    result["url"] = _site_url(self.config.link_prefix) + extracted + self.config.link_suffix
                     # For text responses with regex, use the extracted value as file_id
                     # This allows delete operations to work with session-based hosts
                     result["file_id"] = extracted
@@ -2046,7 +2132,7 @@ class FileHostClient:
 
             try:
                 # Initialize delete_url (needed for redirect validation)
-                delete_url = self.config.delete_url or ""
+                delete_url = _site_url(self.config.delete_url or "")
 
                 # Common curl options
                 curl.setopt(pycurl.USERAGENT, _CHROME_UA)
@@ -2060,7 +2146,7 @@ class FileHostClient:
                     }
                     body_json = json.dumps(body)
 
-                    curl.setopt(pycurl.URL, self.config.delete_url)
+                    curl.setopt(pycurl.URL, delete_url)
                     curl.setopt(pycurl.POST, 1)
                     curl.setopt(pycurl.POSTFIELDS, body_json)
                     curl.setopt(pycurl.HTTPHEADER, ["Content-Type: application/json"])
@@ -2182,7 +2268,7 @@ class FileHostClient:
         def _get_user_info_impl(**kwargs) -> Dict[str, Any]:
             """Core user info implementation (wrapped for retry)."""
             # user_info_url is guaranteed to exist by the check at the start of get_user_info()
-            user_info_url = self.config.user_info_url
+            user_info_url = _site_url(self.config.user_info_url)
             if not user_info_url:
                 raise ValueError("user_info_url not configured")
 
@@ -2388,7 +2474,7 @@ class FileHostClient:
             header_buffer = BytesIO()
 
             try:
-                curl.setopt(pycurl.URL, url)
+                curl.setopt(pycurl.URL, _site_url(url))
                 curl.setopt(pycurl.WRITEDATA, response_buffer)
                 curl.setopt(pycurl.HEADERFUNCTION, header_buffer.write)
                 curl.setopt(pycurl.TIMEOUT, timeout)

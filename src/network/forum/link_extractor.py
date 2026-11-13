@@ -22,7 +22,7 @@ FILE_HOST_DOMAINS = {
     "rapidgator.net": "rapidgator", "rapidgator.asia": "rapidgator",
     "katfile.com": "katfile",
     "filespace.com": "filespace",
-    "filedot.xyz": "filedot", "filedot.to": "filedot",
+    "filedot.xyz": "filedot", "filedot.to": "filedot", "filedot.sc": "filedot", "filedot.st": "filedot",
 }
 
 _URL_RE = re.compile(r"https?://[^\s\[\]\"'<>()]+", re.IGNORECASE)
