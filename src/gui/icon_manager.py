@@ -513,7 +513,11 @@ class IconManager:
                 return None
             label = QLabel()
             label.setProperty("hostLogo", host_name)
-            label.setFixedSize(round(source.width() * height / source.height()), height)
+            # Minimum, not fixed: like a pixmap label it can widen to fill a
+            # table cell, and the theme's image-position keeps the image at
+            # the left edge instead of centring it in the extra width.
+            label.setMinimumSize(round(source.width() * height / source.height()), height)
+            label.setMaximumHeight(height)
             return label
 
         logo_path = self.get_file_host_logo_path(host_name)

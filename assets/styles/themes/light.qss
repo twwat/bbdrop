@@ -263,4 +263,4 @@ QFrame[class="host-panel"] { border: 1px solid #ccc; border-radius: 4px; }
 QFrame[class="info-popover"] { background-color: #fff; border: 1px solid #ccc; border-radius: 6px; }
 
 /* Host logos with a light/dark pair (assets/hosts/logo/<host>-light.png / -dark.png) */
-QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-light.png); }
+QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-light.png); image-position: left; }

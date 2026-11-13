@@ -260,4 +260,4 @@ QFrame[class="host-panel"] { border: 1px solid #555; border-radius: 4px; }
 QFrame[class="info-popover"] { background-color: #2b2b2b; border: 1px solid #555; border-radius: 6px; }
 
 /* Host logos with a light/dark pair (assets/hosts/logo/<host>-light.png / -dark.png) */
-QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); }
+QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); image-position: left; }

@@ -21,8 +21,11 @@ class TestFileHostLogoLabel:
 
         assert label.property("hostLogo") == "filejoker"
         assert label.pixmap() is None or label.pixmap().isNull()
-        # 419x100 source scaled to 22px tall keeps its aspect ratio
-        assert (label.width(), label.height()) == (92, 22)
+        # 419x100 source scaled to 22px tall keeps its aspect ratio; minimum,
+        # not fixed, so it widens to fill a table cell like a pixmap label
+        assert (label.minimumWidth(), label.minimumHeight()) == (92, 22)
+        assert label.maximumHeight() == 22
+        assert label.maximumWidth() > 92
 
     def test_host_without_pair_shows_its_png(self, icon_manager):
         label = icon_manager.make_file_host_logo_label("filedot", 22)
@@ -36,6 +39,8 @@ class TestFileHostLogoLabel:
     @pytest.mark.parametrize("theme", ["light", "dark"])
     def test_each_theme_file_names_the_matching_logo(self, project_root, theme):
         qss = (project_root / "assets" / "styles" / "themes" / f"{theme}.qss").read_text(encoding="utf-8")
-        assert (f'QLabel[hostLogo="filejoker"] {{ image: url(assets:hosts/logo/filejoker-{theme}.png); }}'
-                in qss)
+        # image-position: left keeps the logo at the cell's left edge like the
+        # pixmap logos, instead of centring it in a widened label
+        assert (f'QLabel[hostLogo="filejoker"] {{ image: url(assets:hosts/logo/filejoker-{theme}.png); '
+                f'image-position: left; }}' in qss)
         assert (project_root / "assets" / "hosts" / "logo" / f"filejoker-{theme}.png").exists()
