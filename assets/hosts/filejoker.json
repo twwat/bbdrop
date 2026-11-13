@@ -1,0 +1,53 @@
+{
+  "name": "FileJoker",
+  "icon": "filejoker.png",
+  "referral_url": "https://filejoker.net/index154366.html",
+  "requires_auth": true,
+  "auth_type": "session",
+  "upload": {
+    "endpoint": "",
+    "form_regex": "<form name=\"file\"[^>]*action=\"([^\"]+)\"[^>]*>(.*?)</form>",
+    "method": "POST",
+    "file_field": "file_1",
+    "extra_fields": {
+      "tos": "1"
+    },
+    "inactivity_timeout": 300,
+    "upload_timeout": null
+  },
+  "response": {
+    "type": "text",
+    "link_regex": "name=['\"]fn['\"] value=['\"]([a-z0-9]{12})['\"][^>]*>\\s*<input[^>]*name=['\"]st['\"] value=['\"]OK['\"]",
+    "link_prefix": "https://filejoker.net/"
+  },
+  "auth": {
+    "login_url": "https://filejoker.net/login",
+    "login_fields": {
+      "op": "login",
+      "email": "{username}",
+      "password": "{password}",
+      "redirect": "",
+      "rand": ""
+    },
+    "session_id_regex": "name=\"sess_id\"\\s+value=\"([^\"]+)\"",
+    "upload_page_url": "https://filejoker.net/",
+    "session_token_ttl": 3600
+  },
+  "defaults": {
+    "max_file_size_mb": 15240,
+    "max_connections": 2,
+    "auto_retry": true,
+    "max_retries": 3
+  },
+  "delete": {
+    "url": "https://filejoker.net/",
+    "method": "POST",
+    "params": [
+      "del_code",
+      "sess_id"
+    ],
+    "fields": {
+      "op": "files"
+    }
+  }
+}

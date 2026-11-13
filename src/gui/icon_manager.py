@@ -8,7 +8,7 @@ from typing import Dict, Optional, List, Set, Union
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QStyle
+from PyQt6.QtWidgets import QLabel, QStyle
 
 from src.utils.logger import log
 
@@ -492,6 +492,39 @@ class IconManager:
 
         log(f"File host logo not found: {logo_path}", level="debug", category="icon_manager")
         return None
+
+    def make_file_host_logo_label(self, host_name: str, height: int) -> Optional[QLabel]:
+        """A QLabel showing a file host's large logo at the given height.
+
+        A host that ships both <host>-light.png and <host>-dark.png gets a label
+        tagged hostLogo=<host>; themes/light.qss and themes/dark.qss supply the
+        image, so the logo follows the theme live. Any other host shows
+        <host>.png as a pixmap.
+
+        Returns None when the host has no logo.
+        """
+        logo_dir = os.path.join(self.assets_dir, 'hosts', 'logo')
+        light_path = os.path.join(logo_dir, f'{host_name}-light.png')
+        dark_path = os.path.join(logo_dir, f'{host_name}-dark.png')
+
+        if os.path.exists(light_path) and os.path.exists(dark_path):
+            source = QPixmap(light_path)
+            if source.isNull() or source.height() == 0:
+                return None
+            label = QLabel()
+            label.setProperty("hostLogo", host_name)
+            label.setFixedSize(round(source.width() * height / source.height()), height)
+            return label
+
+        logo_path = self.get_file_host_logo_path(host_name)
+        if not logo_path:
+            return None
+        pixmap = QPixmap(logo_path)
+        if pixmap.isNull():
+            return None
+        label = QLabel()
+        label.setPixmap(pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation))
+        return label
 
     def validate_icons(self, report: bool = True) -> Dict[str, List[str]]:
         """

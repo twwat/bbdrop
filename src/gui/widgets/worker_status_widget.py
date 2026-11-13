@@ -990,9 +990,10 @@ class WorkerStatusWidget(QWidget):
             if not os.path.exists(logo_path):
                 return None
         else:
-            logo_path = icon_mgr.get_file_host_logo_path(host_id)
-            if not logo_path:
-                return None
+            logo_label = icon_mgr.make_file_host_logo_label(host_id, height)
+            if logo_label is not None:
+                logo_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            return logo_label
 
         try:
             pixmap = QPixmap(logo_path)

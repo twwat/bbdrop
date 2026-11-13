@@ -22,6 +22,7 @@ FILE_HOST_DOMAINS = {
     "rapidgator.net": "rapidgator", "rapidgator.asia": "rapidgator",
     "katfile.com": "katfile",
     "filespace.com": "filespace",
+    "filejoker.net": "filejoker",
     "filedot.xyz": "filedot", "filedot.to": "filedot", "filedot.sc": "filedot", "filedot.st": "filedot",
 }
 

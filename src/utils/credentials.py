@@ -271,7 +271,7 @@ def _migrate_encryption_keys():
     # File host credential keys
     file_host_ids = [
         'rapidgator', 'fileboom', 'keep2share', 'tezfiles', 'filedot',
-        'filespace', 'katfile',
+        'filespace', 'katfile', 'filejoker',
     ]
     for fh_id in file_host_ids:
         encrypted_keys.append(f'file_host_{fh_id}_credentials')

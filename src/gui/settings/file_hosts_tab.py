@@ -435,23 +435,14 @@ class FileHostsSettingsWidget(QWidget):
         Returns:
             Clickable QLabel with scaled logo pixmap, or None if logo not found
         """
-        from src.utils.paths import get_project_root
-        import os
-
-        logo_path = os.path.join(get_project_root(), "assets", "hosts", "logo", f"{host_id}.png")
-        if not os.path.exists(logo_path):
+        icon_manager = get_icon_manager()
+        if not icon_manager:
             return None
 
         try:
-            pixmap = QPixmap(logo_path)
-            if pixmap.isNull():
+            logo_label = icon_manager.make_file_host_logo_label(host_id, height)
+            if logo_label is None:
                 return None
-
-            # Scale logo to specified height, maintaining aspect ratio
-            scaled_pixmap = pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
-
-            logo_label = QLabel()
-            logo_label.setPixmap(scaled_pixmap)
             logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             # Make clickable if referral URL exists

@@ -182,6 +182,7 @@ def dialog_patches(mock_qsettings, monkeypatch):
     # Mock icon_manager
     mock_icon_manager = Mock()
     mock_icon_manager.get_icon = Mock(return_value=QIcon())  # Return QIcon instead of Mock
+    mock_icon_manager.make_file_host_logo_label = Mock(return_value=None)  # no logo widget
     with patch('src.gui.icon_manager.get_icon_manager', return_value=mock_icon_manager):
         # Mock file_host_config functions
         with patch('src.core.file_host_config.get_file_host_setting') as mock_get:
@@ -601,6 +602,7 @@ class TestSaveApplyActions:
         # Mock icon_manager
         mock_icon_manager = Mock()
         mock_icon_manager.get_icon = Mock(return_value=QIcon())
+        mock_icon_manager.make_file_host_logo_label = Mock(return_value=None)
         monkeypatch.setattr('src.gui.icon_manager.get_icon_manager', lambda: mock_icon_manager)
 
         # Mock file_host_config functions

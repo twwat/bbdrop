@@ -43,6 +43,10 @@ class HostConfig:
     method: str = "POST"  # "POST" or "PUT"
     file_field: str = "file"
     extra_fields: Dict[str, str] = field(default_factory=dict)
+    # Regex over the upload page (the one fetched for sess_id): group 1 is the
+    # upload form's action URL, group 2 its body. When set, uploads go to that
+    # action with the form's hidden inputs (FileJoker: fsNN.../upload/NNN).
+    upload_form_regex: Optional[str] = None
 
     # Response parsing
     response_type: str = "json"  # "json", "text", "regex", "redirect"
@@ -90,6 +94,7 @@ class HostConfig:
     delete_url: Optional[str] = None  # URL to delete files (e.g., with {file_id} and {token} placeholders)
     delete_method: str = "GET"  # HTTP method for delete
     delete_params: List[str] = field(default_factory=list)  # Required parameters
+    delete_fields: Dict[str, str] = field(default_factory=dict)  # Fixed form fields sent with a POST delete
 
     # User info / storage monitoring
     user_info_url: Optional[str] = None  # URL to get user info (storage, premium status, etc.)
@@ -146,6 +151,7 @@ class HostConfig:
             method=upload_config.get('method', 'POST'),
             file_field=upload_config.get('file_field', 'file'),
             extra_fields=upload_config.get('extra_fields', {}),
+            upload_form_regex=upload_config.get('form_regex'),
 
             # Response parsing
             response_type=response_config.get('type', 'json'),
@@ -192,6 +198,7 @@ class HostConfig:
             delete_url=data.get('delete', {}).get('url'),
             delete_method=data.get('delete', {}).get('method', 'GET'),
             delete_params=data.get('delete', {}).get('params', []),
+            delete_fields=data.get('delete', {}).get('fields', {}),
 
             # User info / storage
             user_info_url=data.get('user_info', {}).get('url'),

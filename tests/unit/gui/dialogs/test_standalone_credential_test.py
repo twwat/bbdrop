@@ -85,6 +85,7 @@ def dialog_patches(monkeypatch):
 
     mock_icon_manager = Mock()
     mock_icon_manager.get_icon = Mock(return_value=QIcon())
+    mock_icon_manager.make_file_host_logo_label = Mock(return_value=None)
 
     with patch('src.gui.icon_manager.get_icon_manager', return_value=mock_icon_manager):
         with patch('src.core.file_host_config.get_file_host_setting') as mock_get:

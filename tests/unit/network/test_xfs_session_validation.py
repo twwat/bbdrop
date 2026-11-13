@@ -79,6 +79,7 @@ def filedot_config():
     config.stale_token_patterns = []
     config.check_body_on_success = False
     config.user_info_url = None
+    config.upload_form_regex = None  # Mock(spec) would return a truthy Mock
     return config
 
 
@@ -101,6 +102,7 @@ def filespace_config():
     config.stale_token_patterns = []
     config.check_body_on_success = False
     config.user_info_url = None
+    config.upload_form_regex = None
     return config
 
 
@@ -429,6 +431,7 @@ class TestNonSessionUploadUnaffected:
         config.stale_token_patterns = []
         config.check_body_on_success = False
         config.user_info_url = None
+        config.upload_form_regex = None
 
         mock_curl_class.return_value = make_curl_mock(
             status=200, effective_url="https://plain.test/upload",

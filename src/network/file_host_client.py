@@ -65,6 +65,17 @@ def _site_url(url: str) -> str:
     return parsed._replace(netloc=live_host).geturl()
 
 
+def _hidden_inputs(html: str) -> Dict[str, str]:
+    """Name -> value of every <input type="hidden"> in an HTML fragment."""
+    fields: Dict[str, str] = {}
+    for tag in re.findall(r'<input[^>]+type=["\']hidden["\'][^>]*>', html):
+        name_match = re.search(r'name=["\']([^"\']+)["\']', tag)
+        value_match = re.search(r'value=["\']([^"\']*)["\']', tag)
+        if name_match:
+            fields[name_match.group(1)] = value_match.group(1) if value_match else ''
+    return fields
+
+
 def get_clean_filename(filename: str) -> str:
     """Extract clean filename without internal ID prefix.
 
@@ -335,6 +346,10 @@ class FileHostClient:
         # Opportunistically cached storage from login (avoids extra API call)
         self._cached_storage_from_login: Optional[Dict[str, Any]] = None
 
+        # Upload form scraped alongside sess_id (hosts with upload_form_regex):
+        # (action URL, hidden fields other than sess_id)
+        self._upload_form: Optional[Tuple[str, Dict[str, str]]] = None
+
         # Login if credentials provided and auth required
         if self.config.requires_auth and credentials:
             if self.config.auth_type == "api_key":
@@ -591,19 +606,8 @@ class FileHostClient:
 
         # Extract ALL hidden fields from login form
         page_html = get_buffer.getvalue().decode('utf-8', errors='ignore')
-        import re
-        hidden_fields = {}
-        for match in re.finditer(r'<input[^>]+type=["\']hidden["\'][^>]*>', page_html):
-            input_tag = match.group(0)
-            name_match = re.search(r'name=["\']([^"\']+)["\']', input_tag)
-            value_match = re.search(r'value=["\']([^"\']*)["\']', input_tag)
-            if name_match:
-                field_name = name_match.group(1)
-                field_value = value_match.group(1) if value_match else ''
-                hidden_fields[field_name] = field_value
-        
-        pass  # hidden fields extracted
-        
+        hidden_fields = _hidden_inputs(page_html)
+
         # Extract captcha if configured 
         captcha_code = None
         if self.config.captcha_regex:
@@ -1235,6 +1239,22 @@ class FileHostClient:
             )
 
         sess_id = match.group(1)
+
+        # Hosts whose upload server is chosen by the upload page (FileJoker):
+        # read the form from the same page so the upload costs no extra fetch.
+        if self.config.upload_form_regex:
+            form = re.search(self.config.upload_form_regex, page_html, re.DOTALL)
+            if not form:
+                # The page proved the session (it had a sess_id), so this is the
+                # site changing shape -- a plain ValueError, not a re-login.
+                raise ValueError(
+                    f"{self.config.name}: no upload form on {effective_url} -- "
+                    f"the site's upload page has changed"
+                )
+            hidden = _hidden_inputs(form.group(2))
+            hidden.pop('sess_id', None)  # sent separately, like every session host
+            self._upload_form = (urljoin(effective_url, form.group(1)), hidden)
+
         with self._token_lock:
             self.auth_token = sess_id
             self._session_token_timestamp = time.time()
@@ -1312,6 +1332,10 @@ class FileHostClient:
         # SessionExpiredError if the session is dead, so no payload moves.
         sess_id = self._acquire_session_id(upload_url)
 
+        form_hidden: Dict[str, str] = {}
+        if self.config.upload_form_regex and self._upload_form:
+            upload_url, form_hidden = self._upload_form
+
         curl = pycurl.Curl()
         self._configure_ssl(curl)
         self._configure_proxy(curl)
@@ -1367,7 +1391,7 @@ class FileHostClient:
                         pycurl.FORM_FILE, os.fsencode(str(file_path)),
                         pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
                     )),
-                    *[(k, v) for k, v in self.config.extra_fields.items()]
+                    *[(k, v) for k, v in {**form_hidden, **self.config.extra_fields}.items()]
                 ]
                 
                 # Add session ID if extracted (from upload page HTML or get_server API)
@@ -2071,6 +2095,13 @@ class FileHostClient:
                     # For text responses with regex, use the extracted value as file_id
                     # This allows delete operations to work with session-based hosts
                     result["file_id"] = extracted
+                else:
+                    # No link means no upload: never report success with an
+                    # empty URL (the worker would store a blank link).
+                    result["status"] = "error"
+                    result["error"] = (
+                        f"Upload response has no file link: {response_text[:200]!r}"
+                    )
             else:
                 result["url"] = response_text.strip()
 
@@ -2172,7 +2203,7 @@ class FileHostClient:
                         from urllib.parse import urlencode
 
                         known_params = {"del_code", "sess_id", "file_id"}
-                        form_data = {}
+                        form_data = dict(self.config.delete_fields)
                         for param in self.config.delete_params:
                             if param not in known_params:
                                 if self._log_callback:
@@ -2574,6 +2605,16 @@ class FileHostClient:
                         "success": True,
                         "message": "Successfully validated credentials",
                         "user_info": user_info
+                    }
+                elif self.config.auth_type == "session" and (
+                    self.config.session_id_regex or self.config.session_cookie_name
+                ):
+                    # No account page (FileJoker): the logged-in upload page
+                    # proves the session -- the same check every upload makes.
+                    self._acquire_session_id(self.config.upload_endpoint or "")
+                    return {
+                        "success": True,
+                        "message": "Successfully validated credentials (logged-in upload page)",
                     }
                 else:
                     # No way to test, assume valid if we have a token

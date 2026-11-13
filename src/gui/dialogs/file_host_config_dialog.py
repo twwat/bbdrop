@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QSpinBox, QSizePolicy, QPlainTextEdit
 )
 from PyQt6.QtCore import QSettings, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QPixmap, QFont
+from PyQt6.QtGui import QFont
 from datetime import datetime
 from typing import Optional
 import time
@@ -1083,23 +1083,17 @@ class FileHostConfigDialog(QDialog):
         Returns:
             Clickable QLabel with scaled logo pixmap, or None if logo not found
         """
-        from src.utils.paths import get_project_root
-        import os
+        from src.gui.icon_manager import get_icon_manager
 
-        logo_path = os.path.join(get_project_root(), "assets", "hosts", "logo", f"{host_id}.png")
-        if not os.path.exists(logo_path):
+        icon_manager = get_icon_manager()
+        if not icon_manager:
             return None
 
         try:
-            pixmap = QPixmap(logo_path)
-            if pixmap.isNull():
+            # 40px tall for the dialog header
+            logo_label = icon_manager.make_file_host_logo_label(host_id, 40)
+            if logo_label is None:
                 return None
-
-            # Scale logo to max height of 40px for dialog header
-            scaled_pixmap = pixmap.scaledToHeight(40, Qt.TransformationMode.SmoothTransformation)
-
-            logo_label = QLabel()
-            logo_label.setPixmap(scaled_pixmap)
             logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             # Make clickable if referral URL exists
