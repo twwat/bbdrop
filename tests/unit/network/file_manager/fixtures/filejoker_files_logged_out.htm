@@ -1,0 +1,146 @@
+<!-- status=200 effective_url=https://filejoker.net/login -->
+<!doctype html>
+<html lang="en" class="h-100 index-page">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <meta name="keywords" content="filehosting, filejoker, file upload, share files, free upload, filejoker.net">
+    <meta name="description" content="Filejoker.net - Free file upload, download service.">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="stylesheet" href="/css/static/css/2022.css?5knol1qx">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+
+    <title>FileJoker</title>
+    <script>
+        if (top != self) top.location.href = self.document.location;
+    </script>
+
+    <script src="/js/jquery-3.5.1.min.js"></script>
+    <script src="/js/js.cookie.min.js"></script>
+    <script src="/js/bootstrap.bundle.min.js"></script>
+    <script src="/js/2022.js?5knol1qx"></script>
+</head>
+<body class="d-flex flex-column h-100">
+<header>
+    <div class="container px-xl-0">
+        <nav class="navbar justify-content-between ">
+            <a href="/" class="navbar-brand align-self-baseline">
+                <img src="/images/logo-joker-top.png" id="logotop" alt="FileJoker">
+            </a>
+            
+                    <div id="headerNavbar">
+                        <ul class="navbar-nav">
+                            <li class="nav-item d-flex align-items-center">
+                                <a class="nav-link" href="/signup">
+                                    Premium
+                                </a>
+                            </li>
+                        </ul>
+                    </div>
+            
+        </nav>
+    </div>
+</header>
+
+<main>
+    <div class="container"><style>
+    #captcha-submit {
+        display: none;
+    }
+    input[type="checkbox"]:checked + label img {
+        border-color: #fff;
+    }
+</style>
+<div class="form-login">
+    <h1>Encrypted Cloud Storage</h1>
+
+    <form action="/login" method="post" name="FL" data-type="login">
+        <div class="form-group mt-5">
+            <span class="mr-2">Login</span>
+            <a href="/premium">Sign Up</a>
+        </div>
+        
+        <div class="form-group">
+            <label for="inputEmail">Email:</label>
+            <input type="email" name="email" value="" class="form-control" id="inputEmail" placeholder="Email">
+        </div>
+        <div class="form-group">
+            <label for="inputPassword">Password:</label>
+            <input type="password" name="password" class="form-control" id="inputPassword" placeholder="Password">
+        </div>
+        <div class="form-group text-small">
+            <a href="/forgot_password">Forgot your password?</a>
+        </div>
+        <div class="form-group captcha">
+            
+        </div>
+        <div class="form-group">
+            <input type="hidden" name="op" value="login">
+            <input type="hidden" name="redirect" value="">
+            <input type="hidden" name="rand" value="">
+            <button class="btn btn-outline-light" id="loginbtn">Login</button>
+        </div>
+    </form>
+
+</div>
+
+<script type="text/javascript">
+    var imNotARobot = function() {
+        $('#loginbtn').prop('disabled','');
+        $('form[name="FL"]').submit();
+
+    };
+</script></div>
+</main>
+
+<footer class="footer mt-auto">
+    <div class="container">
+        <div class="row justify-content-between">
+            <div class="col-12 col-lg-auto pl-2">
+                <p>&copy; 2026 FileJoker.net - All Rights Reserved</p>
+                <p class="encrypted">Encrypted Cloud Storage</p>
+            </div>
+            <div class="col-12 col-lg-auto px-0">
+                <ul class="nav justify-content-lg-end font-weight-bold">
+                    <li class="nav-item"><a href="/tos.html" class="nav-link">TOS</a></li>
+                    <li class="nav-item"><a href="/privacy.html" class="nav-link">Privacy Policy</a></li>
+                    <li class="nav-item"><a href="/faq.html" class="nav-link">FAQ</a></li>
+                    <li class="nav-item"><a href="/pages/webmasters.html" class="nav-link">Webmasters</a></li>
+                    <li class="nav-item"><a href="/dmca.html" class="nav-link">DMCA</a></li>
+                    <li class="nav-item"><a href="/contact" class="nav-link" data-type="contact">Contact Us</a></li>
+                    <li class="nav-item">
+                        <div class="btn-group dropup">
+                            <a class="nav-link dropdown-toggle" data-toggle="dropdown" aria-expanded="false" href="/?op=change_lang&lang=english">
+                                <span class="i-flag i-flag-us"></span> English
+                            </a>
+                            <div class="dropdown-menu text-center">
+                                
+                                    <a href="/?op=change_lang&lang=japanese"><span class="i-flag i-flag-jp"></span>日本語</a>
+                                
+                            </div>
+                        </div>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</footer>
+
+
+    
+        <script>
+            (function(i,s,o,g,r,a,m){i['GoogleAnalyticsObject']=r;i[r]=i[r]||function(){
+                (i[r].q=i[r].q||[]).push(arguments)},i[r].l=1*new Date();a=s.createElement(o),
+                m=s.getElementsByTagName(o)[0];a.async=1;a.src=g;m.parentNode.insertBefore(a,m)
+            })(window,document,'script','https://www.google-analytics.com/analytics.js','ga');
+
+            ga('create', 'UA-138360194-1', 'auto');
+            ga('send', 'pageview');
+
+        </script>
+    
+
+</body>
+</html>
