@@ -2074,11 +2074,6 @@ class FileHostClient:
                 server_url = self.config.upload_endpoint.replace("{server}", extracted_url)
             else:
                 raise ValueError(f"Failed to extract server URL from get_server response (path: {self.config.server_response_path})")
-        
-        # Fallback: GoFile compatibility (legacy)
-        elif "gofile" in self.config.name.lower() and "data" in data and "server" in data["data"]:
-            server = data["data"]["server"]
-            server_url = self.config.upload_endpoint.replace("{server}", server)
 
         # Extract sess_id if configured (Katfile-style single-use session IDs)
         sess_id = None
