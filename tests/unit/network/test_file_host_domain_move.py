@@ -186,7 +186,7 @@ class TestLoginFollowsMovedSite:
     def test_redirect_loop_gives_up(self, mock_curl, filedot_config):
         mock_curl.side_effect = [
             make_handle(302, redirect_url="https://filedot.to/login")
-            for _ in range(fhc._MAX_LOGIN_REDIRECTS + 1)
+            for _ in range(fhc._MAX_REDIRECTS + 1)
         ]
 
         with pytest.raises(ValueError, match="redirected more than"):

@@ -12,6 +12,7 @@ import re
 import base64
 import zipfile
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, Optional, Callable, List, Tuple, Union
 from io import BytesIO
@@ -36,7 +37,7 @@ _live_hosts: Dict[str, str] = {}
 _live_hosts_lock = threading.Lock()
 
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
-_MAX_LOGIN_REDIRECTS = 5
+_MAX_REDIRECTS = 5
 
 
 def _is_domain_move(configured_host: str, target_host: str) -> bool:
@@ -256,6 +257,20 @@ def _hash_copy_is_real(info: Optional[Dict[str, Any]]) -> bool:
     A stub that never completes reports no name/md5 and is_available false.
     """
     return bool(info and info.get("is_available") and (info.get("md5") or info.get("name")))
+
+
+@dataclass
+class _Response:
+    """The final answer of ``FileHostClient._perform_following``.
+
+    ``body`` is the last hop's body; ``header_text`` is every hop's headers
+    joined, so a Set-Cookie on a redirect is not lost; ``effective_url`` is
+    where the last hop landed.
+    """
+    status: int
+    body: bytes
+    header_text: str
+    effective_url: str
 
 
 class SessionExpiredError(ValueError):
@@ -570,6 +585,55 @@ class FileHostClient:
             )
         return target.geturl()
 
+    def _site_base_url(self, fallback: str) -> str:
+        """The configured site a redirect is judged against: the login URL,
+        else the user-info URL, else the URL being fetched."""
+        return self.config.login_url or self.config.user_info_url or fallback
+
+    def _perform_following(self, url: str,
+                           setup: Callable[[pycurl.Curl, str, bool], None], *,
+                           site_url: str, what: str) -> _Response:
+        """Run a request, following redirects by hand by the same-site rule.
+
+        Each hop gets a new handle: SSL, proxy and FOLLOWLOCATION False are
+        set here, then ``setup(curl, hop_url, as_get)`` sets the rest (not the
+        URL, the write targets or FOLLOWLOCATION). ``as_get`` is True once a
+        301/302/303 has been followed; the setup must then make a plain GET
+        with no body or file. A 307/308 repeats the request unchanged.
+        Redirects go through ``_follow_site_redirect``, so anything but the
+        same host or the same name on another TLD raises. A redirect with no
+        location is returned as the final response.
+        """
+        hop_url = url
+        as_get = False
+        header_parts: List[str] = []
+        for _hop in range(_MAX_REDIRECTS + 1):
+            curl = pycurl.Curl()
+            body = BytesIO()
+            headers = BytesIO()
+            try:
+                self._configure_ssl(curl)
+                self._configure_proxy(curl)
+                curl.setopt(pycurl.FOLLOWLOCATION, False)
+                setup(curl, hop_url, as_get)
+                curl.setopt(pycurl.URL, hop_url)
+                curl.setopt(pycurl.WRITEDATA, body)
+                curl.setopt(pycurl.HEADERFUNCTION, headers.write)
+                curl.perform()
+                status = curl.getinfo(pycurl.RESPONSE_CODE)
+                location = curl.getinfo(pycurl.REDIRECT_URL)
+                effective_url = curl.getinfo(pycurl.EFFECTIVE_URL) or hop_url
+            finally:
+                curl.close()
+            header_parts.append(headers.getvalue().decode('utf-8', errors='replace'))
+            if status in _REDIRECT_CODES and location:
+                hop_url = self._follow_site_redirect(hop_url, location, site_url, what)
+                if status in (301, 302, 303):
+                    as_get = True
+                continue
+            return _Response(status, body.getvalue(), "".join(header_parts), effective_url)
+        raise ValueError(f"{what} redirected more than {_MAX_REDIRECTS} times")
+
     def _login_session_based(self, credentials: str) -> None:
         """Login to establish session cookies.
 
@@ -588,7 +652,7 @@ class FileHostClient:
         # Redirects are followed by hand so a moved site is only followed to
         # the same name on another TLD (see _follow_login_redirect).
         login_url = _site_url(self.config.login_url)
-        for _hop in range(_MAX_LOGIN_REDIRECTS + 1):
+        for _hop in range(_MAX_REDIRECTS + 1):
             get_curl = pycurl.Curl()
             try:
                 self._configure_ssl(get_curl)
@@ -611,7 +675,7 @@ class FileHostClient:
             break
         else:
             raise ValueError(
-                f"Login failed: login page redirected more than {_MAX_LOGIN_REDIRECTS} times"
+                f"Login failed: login page redirected more than {_MAX_REDIRECTS} times"
             )
 
         # Extract cookies from GET request
@@ -1984,7 +2048,7 @@ class FileHostClient:
 
         # The lookup carries the API key, so a redirect is followed only to
         # the same site on another TLD (katfile.cloud <-> katfile.com).
-        for _hop in range(_MAX_LOGIN_REDIRECTS + 1):
+        for _hop in range(_MAX_REDIRECTS + 1):
             status, location, body = self._get_upload_server_once(get_server_url)
             if status not in _REDIRECT_CODES:
                 break
@@ -1994,7 +2058,7 @@ class FileHostClient:
                 get_server_url, location, self.config.get_server, "Upload server lookup")
         else:
             raise ValueError(
-                f"Upload server lookup redirected more than {_MAX_LOGIN_REDIRECTS} times")
+                f"Upload server lookup redirected more than {_MAX_REDIRECTS} times")
 
         try:
             data = json.loads(body.decode('utf-8'))
