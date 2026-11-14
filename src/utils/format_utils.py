@@ -16,6 +16,28 @@ def timestamp() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+_SIZE_MULTIPLIERS = {
+    "B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4,
+}
+
+
+def parse_size(size_str: str) -> int:
+    """Parse a host's size text ('2.4 GB', '890 MB', '1.0 Kb') to bytes.
+
+    1024-based, case-insensitive. Unparseable text gives 0.
+    """
+    size_str = (size_str or "").strip().upper()
+    for suffix, mult in sorted(
+        _SIZE_MULTIPLIERS.items(), key=lambda x: -len(x[0])
+    ):
+        if size_str.endswith(suffix):
+            try:
+                return int(float(size_str[:-len(suffix)].strip()) * mult)
+            except ValueError:
+                return 0
+    return 0
+
+
 def format_binary_size(num_bytes: int | float, precision: int = 1) -> str:
     """Format a byte count using binary prefixes (B, KiB, MiB, GiB, TiB).
 

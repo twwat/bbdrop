@@ -418,3 +418,23 @@ class TestFormatQuotaCompact:
     def test_petabyte(self):
         val = 2 * 1024 ** 5
         assert format_quota_compact("", val) == f"2{NBSP}P"
+
+
+class TestParseSize:
+    """parse_size reads host size strings ('2.4 GB', '1.0 Kb') as bytes (1024-based)."""
+
+    @pytest.mark.parametrize("text,expected", [
+        ("0.0 MB", 0),
+        ("812.4 MB", int(812.4 * 1024**2)),
+        ("1.2 GB", int(1.2 * 1024**3)),
+        ("50 GB", 50 * 1024**3),
+        ("1.1 TB", int(1.1 * 1024**4)),
+        ("12 kb", 12 * 1024),
+        ("1.0 Kb", 1024),
+        ("512 B", 512),
+        ("junk", 0),
+        ("", 0),
+    ])
+    def test_parse_size(self, text, expected):
+        from src.utils.format_utils import parse_size
+        assert parse_size(text) == expected

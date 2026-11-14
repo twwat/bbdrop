@@ -40,6 +40,7 @@ from src.network.file_manager.client import (
     FolderListResult,
     OperationResult,
 )
+from src.utils.format_utils import parse_size as _parse_size
 from src.utils.logger import log
 
 # ---------------------------------------------------------------------------
@@ -75,24 +76,7 @@ _FILE_EDIT_FIELDS = (
     "file_public", "file_premium_only",
 )
 
-# Size parsing
-_SIZE_MULTIPLIERS = {
-    "B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4,
-}
-
-
-def _parse_size(size_str: str) -> int:
-    """Parse '2.4 GB' or '890 MB' to bytes."""
-    size_str = size_str.strip().upper()
-    for suffix, mult in sorted(
-        _SIZE_MULTIPLIERS.items(), key=lambda x: -len(x[0])
-    ):
-        if size_str.endswith(suffix):
-            try:
-                return int(float(size_str[:-len(suffix)].strip()) * mult)
-            except ValueError:
-                return 0
-    return 0
+# Size parsing lives in format_utils (parse_size, imported as _parse_size).
 
 
 class XFSWebFileManagerBase(FileManagerClient):

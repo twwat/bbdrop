@@ -22,7 +22,7 @@ from src.core.engine import AtomicCounter
 from src.proxy.pycurl_adapter import PyCurlProxyAdapter
 from src.proxy.models import ProxyEntry
 from src.core.constants import CHROME_UA as _CHROME_UA
-from src.utils.format_utils import format_binary_size
+from src.utils.format_utils import format_binary_size, parse_size
 
 
 _K2S_ACCESS_VALUES = ("public", "premium", "private")
@@ -2388,14 +2388,16 @@ class FileHostClient:
 
                     match = re.search(self.config.storage_regex, response_text, re.DOTALL)
                     if match:
-                        # Regex should capture: (used, total) in GB
-                        # Example: "566.87 of 10240 GB" -> groups (566.87, 10240)
-                        used_gb = float(match.group(1))
-                        total_gb = float(match.group(2))
-
-                        # Convert to bytes
-                        total_bytes = int(total_gb * 1024 * 1024 * 1024)
-                        used_bytes = int(used_gb * 1024 * 1024 * 1024)
+                        if "used_unit" in match.re.groupindex:
+                            # Named groups carry their own units:
+                            # "0.0 MB of 50 GB" -> used/used_unit, total/total_unit
+                            used_bytes = parse_size(f"{match.group('used')} {match.group('used_unit')}")
+                            total_bytes = parse_size(f"{match.group('total')} {match.group('total_unit')}")
+                        else:
+                            # Plain groups: (used, total) in GB
+                            # Example: "566.87 of 10240 GB" -> groups (566.87, 10240)
+                            used_bytes = int(float(match.group(1)) * 1024 * 1024 * 1024)
+                            total_bytes = int(float(match.group(2)) * 1024 * 1024 * 1024)
                         left_bytes = total_bytes - used_bytes
 
                         result['storage_total'] = total_bytes
