@@ -51,9 +51,8 @@ def create_file_manager_client(
     # worker — without it, we have no authenticated session and would hit
     # a login page.
     if host_id in SESSION_HOSTS and file_host_client is None:
-        from src.core.file_host_config import get_config_manager
-        host_config = get_config_manager().get_host(host_id)
-        pretty = host_config.name if host_config else host_id
+        from src.core.host_registry import get_display_name
+        pretty = get_display_name(host_id)
         raise ValueError(
             f"Enable {pretty} in File Hosts settings — the file "
             "manager uses the upload worker's session."
