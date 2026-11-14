@@ -346,3 +346,59 @@ class TestUploadServerFollowsMovedSite:
         client._get_upload_server()
 
         assert fhc._live_hosts == {"katfile.cloud": "katfile.net"}
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_refused_redirect_message_does_not_carry_the_key(self, mock_curl, katfile_config):
+        """Errors land in the log, the error column, the DB and notifications."""
+        mock_curl.side_effect = [make_handle(301, redirect_url="http://katfile.com/api/upload/server?key=SECRETKEY")]
+        client = build_client(katfile_config)
+        client.auth_token = "SECRETKEY"
+
+        with pytest.raises(ValueError) as exc_info:
+            client._get_upload_server()
+        assert "from https" in str(exc_info.value)
+        assert "SECRETKEY" not in str(exc_info.value)
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_endless_redirects_give_up(self, mock_curl, katfile_config):
+        mock_curl.side_effect = lambda: make_handle(
+            302, redirect_url="https://katfile.cloud/api/upload/server?key=KEY")
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        with pytest.raises(ValueError, match="redirected more than"):
+            client._get_upload_server()
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_refused_redirect_message_drops_userinfo(self, mock_curl, katfile_config):
+        mock_curl.side_effect = [make_handle(301, redirect_url="https://user:secretpw@evil.example/x")]
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        with pytest.raises(ValueError) as exc_info:
+            client._get_upload_server()
+        assert "evil.example" in str(exc_info.value)
+        assert "secretpw" not in str(exc_info.value)
+
+
+@pytest.mark.unit
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_delete_redirect_message_does_not_carry_the_token(mock_curl, project_root):
+    """A delete URL can carry a token (RapidGator's &token=); the error names
+    only the site it was redirected to."""
+    data = json.loads((project_root / "assets" / "hosts" / "filejoker.json").read_text(encoding="utf-8"))
+    client = build_client(HostConfig.from_dict(data))
+    client.cookie_jar = {"xfss": "abc"}
+    client.auth_token = "SESSID"
+    handle = make_handle(302)
+    handle.getinfo.side_effect = lambda option: {
+        pycurl.RESPONSE_CODE: 302,
+        pycurl.EFFECTIVE_URL: "https://evil.example/landing?token=SECRETTOK",
+    }.get(option)
+    mock_curl.return_value = handle
+
+    with pytest.raises(ValueError) as exc_info:
+
+        client.delete_file("w560fbvz3t4g")
+    assert "evil.example" in str(exc_info.value)
+    assert "SECRETTOK" not in str(exc_info.value)

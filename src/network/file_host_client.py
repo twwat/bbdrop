@@ -53,6 +53,16 @@ def _is_domain_move(configured_host: str, target_host: str) -> bool:
     return re.fullmatch(re.escape(parts[0]) + r"\.[a-z]{2,}", target_host) is not None
 
 
+def _url_site(url: str) -> str:
+    """scheme://host[:port] of url, for error messages: a full URL can carry
+    an API key, token or userinfo, and errors reach the log and the DB."""
+    parsed = urlparse(url or "")
+    host = parsed.hostname or ""
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    return f"{parsed.scheme}://{host}" if parsed.scheme else "an invalid location"
+
+
 def _site_url(url: str) -> str:
     """Point url at its site's live domain if login found the site has moved."""
     if not url:
@@ -533,11 +543,12 @@ class FileHostClient:
         current = urlparse(current_url)
         target = urlparse(urljoin(current_url, location))
         target_host = target.netloc.lower()
+        shown = _url_site(target.geturl())
         if target.scheme not in ("http", "https") or not target_host:
-            raise ValueError(f"{what} redirected to {location}")
+            raise ValueError(f"{what} redirected to {shown}")
         if current.scheme == "https" and target.scheme != "https":
             # Credentials go to wherever this lands -- never downgrade.
-            raise ValueError(f"{what} redirected from https to {location}")
+            raise ValueError(f"{what} redirected from https to {shown}")
         if target_host == current.netloc.lower():
             return target.geturl()
 
@@ -555,7 +566,7 @@ class FileHostClient:
                 )
         else:
             raise ValueError(
-                f"{what} redirected to another site ({target_host}), not following"
+                f"{what} redirected to another site ({_url_site(target.geturl())}), not following"
             )
         return target.geturl()
 
@@ -2298,7 +2309,7 @@ class FileHostClient:
                     # Redirect - validate it's same-origin to prevent CSRF attacks
                     final_url = curl.getinfo(pycurl.EFFECTIVE_URL)
                     if not self._is_same_origin(delete_url, final_url):
-                        raise ValueError(f"Delete redirected to different origin: {final_url}")
+                        raise ValueError(f"Delete redirected to different origin: {_url_site(final_url)}")
                     # Check for stale token patterns even on redirect
                     if self.config.check_body_on_success and self._detect_stale_token_error(response_text, response_code):
                         raise ValueError(f"Stale token error: {response_text[:200]}")
