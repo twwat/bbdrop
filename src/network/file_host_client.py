@@ -514,25 +514,34 @@ class FileHostClient:
             curl.close()
 
     def _follow_login_redirect(self, current_url: str, location: str) -> str:
-        """Decide whether to follow a redirect from the login page.
+        """Decide whether to follow a redirect from the login page."""
+        return self._follow_site_redirect(
+            current_url, location, self.config.login_url, "Login failed: login page")
+
+    def _follow_site_redirect(self, current_url: str, location: str,
+                              configured_url: str, what: str) -> str:
+        """Decide whether to follow a redirect that carries credentials.
 
         Allowed: a redirect on the same host, or to the configured site's
-        name on another TLD (filedot.to -> filedot.sc). The latter is recorded
-        as the site's live domain for the rest of the process. Anything else
-        raises -- credentials are never posted to an unrelated site.
+        name on another TLD (filedot.to -> filedot.sc, katfile.cloud ->
+        katfile.com). A move is recorded as the site's live domain for the
+        rest of the process; a redirect back to the configured domain clears
+        it, so a site switching back and forth is followed both ways.
+        Anything else raises -- credentials (a password, an API key in the
+        URL) are never sent to an unrelated site.
         """
         current = urlparse(current_url)
         target = urlparse(urljoin(current_url, location))
         target_host = target.netloc.lower()
         if target.scheme not in ("http", "https") or not target_host:
-            raise ValueError(f"Login failed: login page redirected to {location}")
+            raise ValueError(f"{what} redirected to {location}")
         if current.scheme == "https" and target.scheme != "https":
-            # The password is posted to wherever this lands -- never downgrade.
-            raise ValueError(f"Login failed: login page redirected from https to {location}")
+            # Credentials go to wherever this lands -- never downgrade.
+            raise ValueError(f"{what} redirected from https to {location}")
         if target_host == current.netloc.lower():
             return target.geturl()
 
-        configured_host = urlparse(self.config.login_url).netloc.lower()
+        configured_host = urlparse(configured_url).netloc.lower()
         if target_host == configured_host:
             with _live_hosts_lock:
                 _live_hosts.pop(configured_host, None)
@@ -546,7 +555,7 @@ class FileHostClient:
                 )
         else:
             raise ValueError(
-                f"Login failed: login page redirected to another site ({target_host}), not following"
+                f"{what} redirected to another site ({target_host}), not following"
             )
         return target.geturl()
 
@@ -1962,62 +1971,84 @@ class FileHostClient:
         if "{token}" in get_server_url and self.auth_token:
             get_server_url = get_server_url.replace("{token}", self.auth_token)
 
-        curl = pycurl.Curl()
-        self._configure_ssl(curl)
-
-        self._configure_proxy(curl)
-        response_buffer = BytesIO()
+        # The lookup carries the API key, so a redirect is followed only to
+        # the same site on another TLD (katfile.cloud <-> katfile.com).
+        for _hop in range(_MAX_LOGIN_REDIRECTS + 1):
+            status, location, body = self._get_upload_server_once(get_server_url)
+            if status not in _REDIRECT_CODES:
+                break
+            if not location:
+                raise ValueError(f"Upload server lookup: {status} redirect without a location")
+            get_server_url = self._follow_site_redirect(
+                get_server_url, location, self.config.get_server, "Upload server lookup")
+        else:
+            raise ValueError(
+                f"Upload server lookup redirected more than {_MAX_LOGIN_REDIRECTS} times")
 
         try:
-            curl.setopt(pycurl.URL, get_server_url)
+            data = json.loads(body.decode('utf-8'))
+        except ValueError:
+            raise ValueError(
+                f"Upload server lookup answered {status} with non-JSON: {body[:200]!r}")
+
+        # Extract server URL using configured path
+        server_url = self.config.upload_endpoint
+        if self.config.server_response_path:
+            extracted_url = self._extract_from_json(data, self.config.server_response_path)
+            if extracted_url:
+                server_url = self.config.upload_endpoint.replace("{server}", extracted_url)
+            else:
+                raise ValueError(f"Failed to extract server URL from get_server response (path: {self.config.server_response_path})")
+        
+        # Fallback: GoFile compatibility (legacy)
+        elif "gofile" in self.config.name.lower() and "data" in data and "server" in data["data"]:
+            server = data["data"]["server"]
+            server_url = self.config.upload_endpoint.replace("{server}", server)
+
+        # Extract sess_id if configured (Katfile-style single-use session IDs)
+        sess_id = None
+        if self.config.server_session_id_path:
+            sess_id = self._extract_from_json(data, self.config.server_session_id_path)
+            if sess_id:
+                if self._log_callback:
+                    sess_id_preview = sess_id[:20] if len(sess_id) > 20 else sess_id
+                    self._log_callback(f"Extracted single-use sess_id from get_server: {sess_id_preview}...", "debug")
+            else:
+                # Extraction failed but was expected
+                if self._log_callback:
+                    self._log_callback(
+                        f"ERROR: server_session_id_path configured but extraction failed. Response: {json.dumps(data)[:200]}",
+                        "error"
+                    )
+                raise ValueError(f"Failed to extract required sess_id from get_server API (path: {self.config.server_session_id_path})")
+
+        return (server_url, sess_id)
+
+    def _get_upload_server_once(self, url: str) -> Tuple[int, Optional[str], bytes]:
+        """One upload-server request, redirects not followed:
+        (status, redirect target, body)."""
+        curl = pycurl.Curl()
+        self._configure_ssl(curl)
+        self._configure_proxy(curl)
+        response_buffer = BytesIO()
+        try:
+            curl.setopt(pycurl.URL, url)
             curl.setopt(pycurl.WRITEDATA, response_buffer)
             # A small JSON answer, but hosts can be slow to give it; a short
             # fixed limit turned brief stalls into permanent upload failures.
             curl.setopt(pycurl.TIMEOUT, self.connect_timeout)
             curl.setopt(pycurl.USERAGENT, _CHROME_UA)
+            curl.setopt(pycurl.FOLLOWLOCATION, False)
 
             # Add auth headers if needed
             headers = self._prepare_headers()
             if headers:
                 curl.setopt(pycurl.HTTPHEADER, [f"{k}: {v}" for k, v in headers.items()])
-            
+
             curl.perform()
-
-            data = json.loads(response_buffer.getvalue().decode('utf-8'))
-
-            # Extract server URL using configured path
-            server_url = self.config.upload_endpoint
-            if self.config.server_response_path:
-                extracted_url = self._extract_from_json(data, self.config.server_response_path)
-                if extracted_url:
-                    server_url = self.config.upload_endpoint.replace("{server}", extracted_url)
-                else:
-                    raise ValueError(f"Failed to extract server URL from get_server response (path: {self.config.server_response_path})")
-            
-            # Fallback: GoFile compatibility (legacy)
-            elif "gofile" in self.config.name.lower() and "data" in data and "server" in data["data"]:
-                server = data["data"]["server"]
-                server_url = self.config.upload_endpoint.replace("{server}", server)
-
-            # Extract sess_id if configured (Katfile-style single-use session IDs)
-            sess_id = None
-            if self.config.server_session_id_path:
-                sess_id = self._extract_from_json(data, self.config.server_session_id_path)
-                if sess_id:
-                    if self._log_callback:
-                        sess_id_preview = sess_id[:20] if len(sess_id) > 20 else sess_id
-                        self._log_callback(f"Extracted single-use sess_id from get_server: {sess_id_preview}...", "debug")
-                else:
-                    # Extraction failed but was expected
-                    if self._log_callback:
-                        self._log_callback(
-                            f"ERROR: server_session_id_path configured but extraction failed. Response: {json.dumps(data)[:200]}",
-                            "error"
-                        )
-                    raise ValueError(f"Failed to extract required sess_id from get_server API (path: {self.config.server_session_id_path})")
-
-            return (server_url, sess_id)
-
+            return (curl.getinfo(pycurl.RESPONSE_CODE),
+                    curl.getinfo(pycurl.REDIRECT_URL),
+                    response_buffer.getvalue())
         finally:
             curl.close()
 

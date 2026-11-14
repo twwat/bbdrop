@@ -72,3 +72,11 @@ def test_url_inside_bbcode_brackets_stops_at_bracket():
     urls = {l["url"] for l in lm["image_hosts"]}
     assert "https://imx.to/i/abc" in urls
     assert not any("]" in u for u in urls)
+
+
+def test_katfile_links_on_either_domain_are_file_hosts():
+    """Katfile switches between katfile.com and katfile.cloud; BBCode written
+    on either must be recognised."""
+    body = "https://katfile.com/abc123def456 https://katfile.cloud/zyx987wvu654"
+    urls = {l["url"] for l in extract_link_map(body)["file_hosts"]}
+    assert urls == {"https://katfile.com/abc123def456", "https://katfile.cloud/zyx987wvu654"}

@@ -20,7 +20,7 @@ IMAGE_HOST_DOMAINS = {
 FILE_HOST_DOMAINS = {
     "k2s.cc": "k2s", "keep2share.cc": "k2s", "keep2.cc": "k2s",
     "rapidgator.net": "rapidgator", "rapidgator.asia": "rapidgator",
-    "katfile.com": "katfile",
+    "katfile.com": "katfile", "katfile.cloud": "katfile",
     "filespace.com": "filespace",
     "filejoker.net": "filejoker",
     "filedot.xyz": "filedot", "filedot.to": "filedot", "filedot.sc": "filedot", "filedot.st": "filedot",

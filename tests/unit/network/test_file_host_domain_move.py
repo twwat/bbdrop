@@ -261,3 +261,88 @@ class TestEverySessionUrlUsesLiveDomain:
         mock_curl.return_value = handle
         moved_client.get_user_info()
         assert url_of(handle) == "https://filedot.sc/account/"
+
+
+@pytest.fixture
+def katfile_config(project_root):
+    data = json.loads((project_root / "assets" / "hosts" / "katfile.json").read_text(encoding="utf-8"))
+    return HostConfig.from_dict(data)
+
+
+@pytest.mark.unit
+class TestUploadServerFollowsMovedSite:
+    """2026-11-13: katfile.cloud began answering every request with
+    `301 -> https://katfile.com/...`. The upload-server lookup didn't follow
+    it and read the redirect page as JSON ("Expecting value: line 1 column 1").
+    The lookup carries the API key, so it follows a move only to the same
+    name on another TLD."""
+
+    SERVER_JSON = b'{"status":200,"result":"https://s9.katfile.com/cgi-bin/upload.cgi","sess_id":"abc123"}'
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_follows_move_and_records_live_domain(self, mock_curl, katfile_config):
+        moved = make_handle(301, redirect_url="https://katfile.com/api/upload/server?key=KEY")
+        answer = make_handle(200, body=self.SERVER_JSON)
+        mock_curl.side_effect = [moved, answer]
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        server, sess_id = client._get_upload_server()
+
+        assert url_of(moved) == "https://katfile.cloud/api/upload/server?key=KEY"
+        assert url_of(answer) == "https://katfile.com/api/upload/server?key=KEY"
+        assert (server, sess_id) == ("https://s9.katfile.com/cgi-bin/upload.cgi", "abc123")
+        assert fhc._live_hosts == {"katfile.cloud": "katfile.com"}
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_later_lookups_start_on_live_domain(self, mock_curl, katfile_config):
+        fhc._live_hosts["katfile.cloud"] = "katfile.com"
+        answer = make_handle(200, body=self.SERVER_JSON)
+        mock_curl.side_effect = [answer]
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        client._get_upload_server()
+
+        assert url_of(answer) == "https://katfile.com/api/upload/server?key=KEY"
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_redirect_to_unrelated_site_keeps_the_key(self, mock_curl, katfile_config):
+        moved = make_handle(301, redirect_url="https://evil.example/steal?key=KEY")
+        mock_curl.side_effect = [moved]
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        with pytest.raises(ValueError, match="another site"):
+            client._get_upload_server()
+        assert mock_curl.call_count == 1
+        assert fhc._live_hosts == {}
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_moving_back_clears_the_recorded_move(self, mock_curl, katfile_config):
+        """katfile.cloud -> katfile.com -> back to katfile.cloud: follow it home."""
+        fhc._live_hosts["katfile.cloud"] = "katfile.com"
+        back = make_handle(301, redirect_url="https://katfile.cloud/api/upload/server?key=KEY")
+        answer = make_handle(200, body=self.SERVER_JSON)
+        mock_curl.side_effect = [back, answer]
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        client._get_upload_server()
+
+        assert url_of(back) == "https://katfile.com/api/upload/server?key=KEY"
+        assert url_of(answer) == "https://katfile.cloud/api/upload/server?key=KEY"
+        assert fhc._live_hosts == {}
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_moving_to_a_third_tld_replaces_the_move(self, mock_curl, katfile_config):
+        fhc._live_hosts["katfile.cloud"] = "katfile.com"
+        moved = make_handle(301, redirect_url="https://katfile.net/api/upload/server?key=KEY")
+        answer = make_handle(200, body=self.SERVER_JSON)
+        mock_curl.side_effect = [moved, answer]
+        client = build_client(katfile_config)
+        client.auth_token = "KEY"
+
+        client._get_upload_server()
+
+        assert fhc._live_hosts == {"katfile.cloud": "katfile.net"}
