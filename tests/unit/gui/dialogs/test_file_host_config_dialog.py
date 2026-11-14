@@ -1327,3 +1327,60 @@ class TestRunFullTestWithWorker:
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v', '--tb=short'])
+
+
+# ============================================================================
+# CREDENTIAL TESTS BUILD THEIR CLIENT THROUGH THE SERVICE CLIENT
+# ============================================================================
+
+class TestCredentialTestsUseServiceClient:
+    """The standalone test and the diagnostic dialog must go through the host's proxy."""
+
+    def test_config_dialog_test_uses_service_client(self, qtbot, mock_host_config,
+                                                    mock_worker_manager, mock_main_widgets,
+                                                    dialog_patches):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        client = Mock()
+        client.test_credentials.return_value = {'success': False, 'message': 'nope'}
+        manager = Mock()
+        manager.get_host.return_value = mock_host_config
+
+        with patch('src.network.service_client.build_service_client',
+                   return_value=client) as build, \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch.object(dialog, '_run_network_check',
+                          return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
+            dialog._run_standalone_test("user:pass")
+
+        build.assert_called_once()
+        assert build.call_args.args == ("testhost",)
+        assert build.call_args.kwargs["credentials"] == "user:pass"
+        assert build.call_args.kwargs["host_config"] is mock_host_config
+        assert callable(build.call_args.kwargs["log_callback"])
+        client.test_credentials.assert_called_once()
+
+    def test_credential_test_dialog_worker_uses_service_client(self):
+        from types import SimpleNamespace
+        from src.gui.dialogs.credential_test_dialog import _CredentialTestWorker
+
+        config = SimpleNamespace(name="TestHost")  # no URLs: skips the DNS/TCP/TLS steps
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'user_info': {'a': 1}}
+        worker = _CredentialTestWorker(config, "testhost", "user:pass")
+        finished = []
+        worker.finished.connect(finished.append)
+
+        with patch('src.network.service_client.build_service_client',
+                   return_value=client) as build:
+            worker.run()
+
+        build.assert_called_once()
+        assert build.call_args.args == ("testhost",)
+        assert build.call_args.kwargs["credentials"] == "user:pass"
+        assert build.call_args.kwargs["host_config"] is config
+        assert callable(build.call_args.kwargs["log_callback"])
+        assert finished[0]['credentials_valid'] is True

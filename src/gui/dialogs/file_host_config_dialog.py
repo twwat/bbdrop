@@ -1401,14 +1401,15 @@ class FileHostConfigDialog(QDialog):
     def _run_standalone_test(self, credentials: str):
         """Run standalone test without worker (for disabled hosts).
 
-        Creates a temporary FileHostClient to test credentials only.
+        Builds a service client (the host's proxy, the app's bandwidth counter)
+        to test credentials only.
         Does not test upload/delete (requires full worker context).
 
         Args:
             credentials: Credentials string to test
         """
         from src.utils.logger import log
-        from src.network.file_host_client import FileHostClient
+        from src.network.service_client import build_service_client
         from src.core.file_host_config import get_config_manager
 
         results = {
@@ -1435,11 +1436,10 @@ class FileHostConfigDialog(QDialog):
                     self._test_dialog.set_network_info(net['ip'] or "—", net['rtt_ms'])
 
             # Create standalone client with credentials
-            client = FileHostClient(
-                host_config=host_config,
-                bandwidth_counter=None,
+            client = build_service_client(
+                self.host_id,
                 credentials=credentials,
-                host_id=self.host_id,
+                host_config=host_config,
                 log_callback=lambda msg, level="info": log(f"{host_config.name} Test: {msg}", level=level, category="file_hosts")
             )
 

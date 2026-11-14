@@ -797,8 +797,8 @@ class FileHostClient:
         """Fetch server MD5 for a file on a specific K2S-family host.
 
         Standalone helper for sibling workers to re-fetch the MD5 from the
-        primary host's API when it wasn't available at upload time. Loads the
-        host's config and credentials independently.
+        primary host's API when it wasn't available at upload time. Builds a
+        service client (host config, keyring credentials, the host's proxy).
 
         Args:
             host_id: Host identifier (e.g., "keep2share").
@@ -808,51 +808,30 @@ class FileHostClient:
         Returns:
             MD5 hex string or None.
         """
+        # Imported here: service_client imports this module.
         from src.core.file_host_config import get_config_manager
-        from src.utils.credentials import get_credential, decrypt_password
+        from src.network.service_client import build_service_client
 
-        mgr = get_config_manager()
-        config = mgr.get_host(host_id)
+        config = get_config_manager().get_host(host_id)
         if not config or not config.upload_init_url:
             return None
 
-        # Load auth token
-        encrypted = get_credential(f'file_host_{host_id}_credentials')
-        auth_token = ""
-        if encrypted:
-            try:
-                auth_token = decrypt_password(encrypted) or ""
-            except Exception:
-                pass
-
         api_base = config.upload_init_url.rsplit('/', 1)[0]
 
-        # Resolve proxy for this host (same as FileHostWorker._create_client)
-        proxy = None
+        # Same client the worker would build: keyring key and the host's proxy.
+        # A proxy that fails to resolve raises here; it never goes direct.
         try:
-            from src.proxy.resolver import ProxyResolver
-            from src.proxy.models import ProxyContext
-            from src.proxy.pycurl_adapter import PyCurlProxyAdapter
-            resolver = ProxyResolver()
-            context = ProxyContext(
-                category="file_hosts",
-                service_id=host_id,
-                operation="upload"
-            )
-            proxy = resolver.resolve(context)
-        except Exception:
-            pass  # Direct connection if proxy resolution fails
+            client = build_service_client(host_id)
+        except ValueError:
+            return None  # no credentials (or no host config)
 
         def _configure(curl):
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            if proxy:
-                PyCurlProxyAdapter.configure_proxy(curl, proxy)
+            client._configure_ssl(curl)
+            client._configure_proxy(curl)
             curl.setopt(pycurl.USERAGENT, _CHROME_UA)
 
         try:
-            info = _k2s_get_file_info(api_base, auth_token, file_id, _configure)
+            info = _k2s_get_file_info(api_base, client.auth_token or "", file_id, _configure)
         except (pycurl.error, json.JSONDecodeError) as e:
             if log_callback:
                 log_callback(f"getFilesInfo({host_id}) failed for {file_id}: {e}", "warning")

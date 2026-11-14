@@ -100,15 +100,14 @@ class _CredentialTestWorker(QThread):
         emit("")
         emit("→ Testing credentials...")
         try:
-            from src.network.file_host_client import FileHostClient
+            from src.network.service_client import build_service_client
             import time as _t
 
             t_start = _t.monotonic()
-            client = FileHostClient(
-                host_config=self._host_config,
-                bandwidth_counter=None,
+            client = build_service_client(
+                self._host_id,
                 credentials=self._credentials,
-                host_id=self._host_id,
+                host_config=self._host_config,
                 log_callback=lambda msg, level="info": emit(f"  {msg}"),
             )
             cred_result = client.test_credentials()

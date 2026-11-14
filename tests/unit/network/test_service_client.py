@@ -139,3 +139,100 @@ def test_default_log_callback_logs_to_file_hosts_category(env):
         callback("hello", "warning")
 
     log.assert_called_once_with("katfile: hello", level="warning", category="file_hosts")
+
+
+# --- fetch_md5_for_host and the "no direct construction" guard ---------------
+
+from pathlib import Path  # noqa: E402
+
+from src.network.file_host_client import FileHostClient  # noqa: E402
+
+
+def _md5_env(get_host_result):
+    """Patch the config lookup used by fetch_md5_for_host."""
+    manager = Mock()
+    manager.get_host.return_value = get_host_result
+    return patch("src.core.file_host_config.get_config_manager", return_value=manager)
+
+
+def _md5_config():
+    config = Mock(spec=HostConfig)
+    config.upload_init_url = "https://k2s.example/api/v2/getUploadParams"
+    return config
+
+
+def test_fetch_md5_uses_service_client():
+    client = Mock()
+    client.auth_token = "KEY"
+    with _md5_env(_md5_config()), \
+         patch("src.network.service_client.build_service_client", return_value=client) as build, \
+         patch("src.network.file_host_client._k2s_get_file_info",
+               return_value={"md5": "abc"}) as get_info:
+        result = FileHostClient.fetch_md5_for_host("keep2share", "file-1")
+
+    assert result == "abc"
+    build.assert_called_once_with("keep2share")
+    args = get_info.call_args.args
+    assert args[0] == "https://k2s.example/api/v2"
+    assert args[1] == "KEY"
+    assert args[2] == "file-1"
+
+
+def test_fetch_md5_configures_curl_through_the_client():
+    client = Mock()
+    client.auth_token = "KEY"
+    curl = Mock()
+    captured = {}
+
+    def fake_info(api_base, token, file_id, configure):
+        configure(curl)
+        captured["done"] = True
+        return {"md5": "abc"}
+
+    with _md5_env(_md5_config()), \
+         patch("src.network.service_client.build_service_client", return_value=client), \
+         patch("src.network.file_host_client._k2s_get_file_info", side_effect=fake_info):
+        FileHostClient.fetch_md5_for_host("keep2share", "file-1")
+
+    assert captured["done"]
+    client._configure_ssl.assert_called_once_with(curl)
+    client._configure_proxy.assert_called_once_with(curl)
+
+
+def test_fetch_md5_without_credentials_returns_none():
+    with _md5_env(_md5_config()), \
+         patch("src.network.service_client.build_service_client",
+               side_effect=ValueError("No credentials available for keep2share")), \
+         patch("src.network.file_host_client._k2s_get_file_info") as get_info:
+        assert FileHostClient.fetch_md5_for_host("keep2share", "file-1") is None
+
+    get_info.assert_not_called()
+
+
+def test_fetch_md5_proxy_failure_makes_no_request():
+    with _md5_env(_md5_config()), \
+         patch("src.network.service_client.build_service_client",
+               side_effect=RuntimeError("proxy down")), \
+         patch("src.network.file_host_client._k2s_get_file_info") as get_info:
+        with pytest.raises(RuntimeError, match="proxy down"):
+            FileHostClient.fetch_md5_for_host("keep2share", "file-1")
+
+    get_info.assert_not_called()
+
+
+def test_no_direct_file_host_client_construction_outside_workers():
+    """Only the worker and the service client may construct a FileHostClient."""
+    src_root = Path(__file__).resolve().parents[3] / "src"
+    allowed = {
+        Path("processing") / "file_host_workers.py",
+        Path("network") / "service_client.py",
+    }
+    offenders = []
+    for path in src_root.rglob("*.py"):
+        rel = path.relative_to(src_root)
+        if rel in allowed:
+            continue
+        if "FileHostClient(" in path.read_text(encoding="utf-8", errors="replace"):
+            offenders.append(str(rel))
+
+    assert offenders == []
