@@ -70,8 +70,10 @@ class FilejokerFileManagerClient(XFSWebFileManagerBase):
 
     def _folder_url(self, folder_id: str, page: int = 1, per_page: Optional[int] = None) -> str:
         fld = folder_id if folder_id and folder_id not in ("/", "") else "0"
+        # The dialog shows a folder as one page, so ask for the largest page
+        # the panel offers (verified live) rather than its default of 50.
         return (f"{self.BASE_URL}/a/files/fld_id={fld}"
-                f"&per_page={per_page or 50}&page={page}")
+                f"&per_page={per_page or self.PER_PAGE_MAX}&page={page}")
 
     def _file_edit_url(self, file_code: str) -> str:
         return f"{self.BASE_URL}/a/file_edit/file_code={file_code}"

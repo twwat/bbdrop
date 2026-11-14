@@ -291,3 +291,39 @@ class TestDelete:
 
         assert "test file deleted" not in result["message"]
         assert "cleanup failed" in result["message"]
+
+
+@pytest.mark.unit
+class TestFileManagerRequests:
+    """The file manager and link scan reach FileJoker through request()."""
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_logged_out_page_raises_instead_of_looking_empty(self, mock_curl, config, project_root):
+        page, url = fixture(project_root, "files_logged_out")
+        mock_curl.side_effect = lambda: make_handle(body=page, effective_url=url)
+        client = build_client(config)
+
+        with patch.object(client, "_refresh_auth_token") as refresh:
+            with pytest.raises(SessionExpiredError):
+                client.request("GET", "https://filejoker.net/a/files/fld_id=0&per_page=1000&page=1")
+        assert refresh.call_count == 1
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_logged_out_file_manager_delete_is_not_a_success(self, mock_curl, config, project_root):
+        from src.network.file_manager.filejoker_client import FilejokerFileManagerClient
+        page, url = fixture(project_root, "delete_logged_out")
+        mock_curl.side_effect = lambda: make_handle(body=page, effective_url=url)
+        client = build_client(config)
+
+        with patch.object(client, "_refresh_auth_token"):
+            result = FilejokerFileManagerClient(file_host_client=client).delete(["w560fbvz3t4g"])
+
+        assert result.succeeded == []
+        assert [code for code, _ in result.failed] == ["w560fbvz3t4g"]
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_logged_in_page_is_returned(self, mock_curl, config, project_root):
+        page, url = fixture(project_root, "files_empty")
+        mock_curl.side_effect = lambda: make_handle(body=page, effective_url=url)
+        status, _h, body = build_client(config).request("GET", "https://filejoker.net/files")
+        assert status == 200 and b"Account Usage" in body

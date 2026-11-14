@@ -86,7 +86,7 @@ class TestListing:
             ("foirrwtug31o", "bbdrop-fixture-b.txt", 1024),
             ("kpgo12qzh1xc", "bbdrop-fixture-a.txt", 1024),
         ]
-        assert http.calls[0] == ("GET", "https://filejoker.net/a/files/fld_id=0&per_page=50&page=1", None)
+        assert http.calls[0] == ("GET", "https://filejoker.net/a/files/fld_id=0&per_page=1000&page=1", None)
         assert "could not read" not in caplog.text
 
     def test_folder_listing_skips_the_parent_link(self, http):
@@ -108,6 +108,21 @@ class TestListing:
         FilejokerFileManagerClient(file_host_client=http)._scrape_page("0", 2, per_page=1000)
         assert http.calls[-1][1] == "https://filejoker.net/a/files/fld_id=0&per_page=1000&page=2"
         assert FilejokerFileManagerClient.PER_PAGE_MAX == 1000
+
+    def test_folder_with_more_than_50_files_lists_them_all(self, http):
+        """The dialog shows one page, so the listing asks for the largest one."""
+        root = page("files_root").decode("utf-8")
+        start = root.index('<input type="checkbox" name="file_id"')
+        end = root.index('<input type="checkbox" name="file_id"', start + 10)
+        row = root[start:end]
+        rows = "".join(row.replace("118967906", str(500 + i)).replace("foirrwtug31o", f"f{i:011d}")
+                       for i in range(60))
+        big = FakeFileHostClient({ROOT: (root[:start] + rows + root[end:]).encode()})
+
+        result = FilejokerFileManagerClient(file_host_client=big).list_files("/", per_page=100)
+
+        assert big.calls[0][1] == "https://filejoker.net/a/files/fld_id=0&per_page=1000&page=1"
+        assert len([f for f in result.files if not f.is_folder]) == 61  # 60 copies + file a
 
     def test_no_row_regex_backtracking(self):
         junk = '<input type="checkbox" name="file_id" value="1"><div>' * 2000

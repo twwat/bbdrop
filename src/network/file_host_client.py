@@ -2559,6 +2559,10 @@ class FileHostClient:
                     raise ValueError(f"Unauthorized (401) for {url}")
                 if status == 403:
                     raise ValueError(f"Forbidden (403) for {url}")
+                # A session host that bounced us to its login page: the
+                # session is dead, not the folder empty or the action done.
+                if follow_redirects:
+                    self._raise_if_logged_out(curl.getinfo(pycurl.EFFECTIVE_URL), "page")
 
                 # Parse response headers and capture Set-Cookie rotations
                 response_headers: Dict[str, str] = {}
