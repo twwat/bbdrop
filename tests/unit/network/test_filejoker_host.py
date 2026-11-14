@@ -138,10 +138,11 @@ class TestUploadForm:
 
         assert result["url"] == "https://filejoker.net/w560fbvz3t4g"
         assert opt(upload, pycurl.URL) == "https://fs80.filejoker.net/upload/240"
-        fields = dict((k, v) for k, v in opt(upload, pycurl.HTTPPOST) if k != "file_1")
-        assert fields == {"upload_type": "file", "srv_id": "240",
-                          "srv_tmp_url": "https://fs80.filejoker.net",
-                          "tos": "1", "sess_id": "ugjkyujdkzjpav4e"}
+        # A list, not a dict: a dict would hide a field sent twice
+        fields = sorted((k, v) for k, v in opt(upload, pycurl.HTTPPOST) if k != "file_1")
+        assert fields == sorted([("upload_type", "file"), ("srv_id", "240"),
+                                 ("srv_tmp_url", "https://fs80.filejoker.net"),
+                                 ("tos", "1"), ("sess_id", "ugjkyujdkzjpav4e")])
         assert any(k == "file_1" for k, _ in opt(upload, pycurl.HTTPPOST))
 
 

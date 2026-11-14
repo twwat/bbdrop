@@ -7,7 +7,8 @@ login failed with "No session cookies received". Login now follows a redirect
 only to the same name on another TLD and sends the session's requests there.
 """
 
-from unittest.mock import MagicMock, Mock, patch
+import json
+from unittest.mock import MagicMock, patch
 
 import pycurl
 import pytest
@@ -34,21 +35,11 @@ def clear_live_hosts():
 
 
 @pytest.fixture
-def filedot_config():
-    config = Mock(spec=HostConfig)
-    config.name = "Filedot"
-    config.requires_auth = True
-    config.auth_type = "session"
-    config.login_url = "https://filedot.to/login"
-    config.login_fields = {
-        "op": "login", "login": "{username}", "password": "{password}", "redirect": ""}
-    config.captcha_regex = None
-    config.captcha_field = "code"
-    config.captcha_transform = None
-    config.session_token_ttl = 3600
-    config.stale_token_patterns = []
-    config.check_body_on_success = False
-    return config
+def filedot_config(project_root):
+    """The real shipped config, not a Mock: a Mock(spec=HostConfig) answers
+    every unset field with a truthy Mock, which inverts production defaults."""
+    data = json.loads((project_root / "assets" / "hosts" / "filedot.json").read_text(encoding="utf-8"))
+    return HostConfig.from_dict(data)
 
 
 def make_handle(status, headers=b"", body=b"", redirect_url=None):
@@ -220,13 +211,53 @@ class TestSessionRequestsUseLiveDomain:
 
     def test_new_links_use_live_domain(self, filedot_config):
         fhc._live_hosts["filedot.to"] = "filedot.sc"
-        filedot_config.response_type = "json"
-        filedot_config.link_path = ["file_code"]
-        filedot_config.link_prefix = "https://filedot.to/"
-        filedot_config.link_suffix = ""
-        filedot_config.link_regex = None
-        filedot_config.file_id_path = ["file_code"]
 
-        result = build_client(filedot_config)._parse_response('{"file_code": "abc123"}', 200)
+        result = build_client(filedot_config)._parse_response('[{"file_code": "abc123", "file_status": "OK"}]', 200)
 
         assert result["url"] == "https://filedot.sc/abc123"
+
+
+@pytest.mark.unit
+class TestEverySessionUrlUsesLiveDomain:
+    """Once login has seen the move, every Filedot URL in the config is rewritten."""
+
+    UPLOAD_PAGE = b'<input type="hidden" name="sess_id" value="SESSID000000000">'
+
+    @pytest.fixture
+    def moved_client(self, filedot_config):
+        fhc._live_hosts["filedot.to"] = "filedot.sc"
+        client = build_client(filedot_config)
+        client.cookie_jar = {"xfss": "abc"}
+        client.auth_token = "SESSID000000000"
+        return client
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_upload_page(self, mock_curl, moved_client):
+        handle = make_handle(200, body=self.UPLOAD_PAGE)
+        mock_curl.return_value = handle
+        moved_client._acquire_session_id("")
+        assert url_of(handle) == "https://filedot.sc/upload"
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_get_server(self, mock_curl, moved_client):
+        handle = make_handle(200, body=b'{"status":200,"result":"https://s1.filedot.sc/cgi-bin/upload.cgi"}')
+        mock_curl.return_value = handle
+        try:
+            moved_client._get_upload_server()
+        except Exception:
+            pass  # only the URL asked for matters here
+        assert url_of(handle).startswith("https://filedot.sc/server")
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_delete(self, mock_curl, moved_client):
+        handle = make_handle(200, body=b"<html>my files</html>")
+        mock_curl.return_value = handle
+        moved_client.delete_file("abc123")
+        assert url_of(handle) == "https://filedot.sc/?op=my_files"
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_user_info(self, mock_curl, moved_client):
+        handle = make_handle(200, body=b"<td>Used space:</td><td><b>1 of 10 GB</b></td>")
+        mock_curl.return_value = handle
+        moved_client.get_user_info()
+        assert url_of(handle) == "https://filedot.sc/account/"
