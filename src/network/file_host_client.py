@@ -1157,6 +1157,17 @@ class FileHostClient:
         url = (effective_url or "").lower()
         return any(marker in url for marker in self._LOGIN_URL_MARKERS)
 
+    def _raise_if_logged_out(self, effective_url: str, what: str) -> None:
+        """Session hosts: a request that ended on the login page means the
+        session is dead. Raise SessionExpiredError so _with_token_retry logs
+        in again and retries once, instead of treating the login page as the
+        page we asked for (a "successful" delete, an account page with no
+        storage).
+        """
+        if self.config.auth_type == "session" and self._looks_like_login_page(effective_url):
+            raise SessionExpiredError(
+                f"{self.config.name}: {what} redirected to login ({effective_url}) — session expired")
+
     def _acquire_session_id(self, upload_url: str) -> Optional[str]:
         """Obtain the sess_id required to upload as a logged-in user.
 
@@ -2245,6 +2256,7 @@ class FileHostClient:
 
                 response_code = curl.getinfo(pycurl.RESPONSE_CODE)
                 response_text = response_buffer.getvalue().decode('utf-8')
+                self._raise_if_logged_out(curl.getinfo(pycurl.EFFECTIVE_URL), "delete")
 
                 # Check for stale token errors based on HTTP status and config
                 if response_code in [200, 204]:
@@ -2354,6 +2366,7 @@ class FileHostClient:
                 curl.perform()
 
                 response_code = curl.getinfo(pycurl.RESPONSE_CODE)
+                self._raise_if_logged_out(curl.getinfo(pycurl.EFFECTIVE_URL), "account page")
 
                 # Raise ValueError on auth errors (caught by _with_token_retry)
                 if response_code == 401:
@@ -2607,16 +2620,6 @@ class FileHostClient:
                         "success": True,
                         "message": "Successfully validated credentials",
                         "user_info": user_info
-                    }
-                elif self.config.auth_type == "session" and (
-                    self.config.session_id_regex or self.config.session_cookie_name
-                ):
-                    # No account page (FileJoker): the logged-in upload page
-                    # proves the session -- the same check every upload makes.
-                    self._acquire_session_id(self.config.upload_endpoint or "")
-                    return {
-                        "success": True,
-                        "message": "Successfully validated credentials (logged-in upload page)",
                     }
                 else:
                     # No way to test, assume valid if we have a token

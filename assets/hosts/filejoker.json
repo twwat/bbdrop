@@ -39,6 +39,10 @@
     "auto_retry": true,
     "max_retries": 3
   },
+  "user_info": {
+    "url": "https://filejoker.net/files",
+    "storage_regex": "(?i)Account Usage:\\s*(?P<used>[\\d.]+)\\s*(?P<used_unit>[KMGT]?B)\\s+of\\s+(?P<total>[\\d.]+)\\s*(?P<total_unit>[KMGT]?B)"
+  },
   "delete": {
     "url": "https://filejoker.net/",
     "method": "POST",
