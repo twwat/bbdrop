@@ -450,6 +450,25 @@ class IconManager:
         self._icon_cache[cache_key] = fallback_icon
         return fallback_icon
 
+    @staticmethod
+    def _is_valid_host_name(host_name: str) -> bool:
+        """A host name safe to build a logo file name from (logs why not)."""
+        if not host_name or not isinstance(host_name, str):
+            log(f"Invalid host_name for logo: {host_name}", level="warning", category="icon_manager")
+            return False
+
+        # Sanitize: only allow alphanumeric, hyphen, underscore, dot
+        import re
+        if not re.match(r'^[a-zA-Z0-9._-]+$', host_name):
+            log(f"Invalid characters in host_name for logo: {host_name}", level="warning", category="icon_manager")
+            return False
+
+        # Prevent directory traversal
+        if '..' in host_name or len(host_name) > 100:
+            log(f"Potentially malicious host_name for logo: {host_name}", level="warning", category="icon_manager")
+            return False
+        return True
+
     def get_file_host_logo_path(self, host_name: str) -> Optional[str]:
         """
         Get the file path for a file host's full logo image.
@@ -463,20 +482,7 @@ class IconManager:
         Returns:
             Full path to the logo file if it exists, None otherwise
         """
-        # Input validation for security
-        if not host_name or not isinstance(host_name, str):
-            log(f"Invalid host_name for logo: {host_name}", level="warning", category="icon_manager")
-            return None
-
-        # Sanitize: only allow alphanumeric, hyphen, underscore, dot
-        import re
-        if not re.match(r'^[a-zA-Z0-9._-]+$', host_name):
-            log(f"Invalid characters in host_name for logo: {host_name}", level="warning", category="icon_manager")
-            return None
-
-        # Prevent directory traversal
-        if '..' in host_name or len(host_name) > 100:
-            log(f"Potentially malicious host_name for logo: {host_name}", level="warning", category="icon_manager")
+        if not self._is_valid_host_name(host_name):
             return None
 
         # Normalize host_name - handle 'imx' -> 'imx.to'
@@ -501,13 +507,20 @@ class IconManager:
         image, so the logo follows the theme live. Any other host shows
         <host>.png as a pixmap.
 
+        The style-driven label is used only while the app's stylesheet has a
+        rule for the host; without one it would be blank, so the host falls
+        back to <host>.png, or to <host>-light.png when that is all it has.
+
         Returns None when the host has no logo.
         """
+        if not self._is_valid_host_name(host_name):
+            return None
         logo_dir = os.path.join(self.assets_dir, 'hosts', 'logo')
         light_path = os.path.join(logo_dir, f'{host_name}-light.png')
         dark_path = os.path.join(logo_dir, f'{host_name}-dark.png')
+        has_pair = os.path.exists(light_path) and os.path.exists(dark_path)
 
-        if os.path.exists(light_path) and os.path.exists(dark_path):
+        if has_pair and self._theme_styles_host_logo(host_name):
             source = QPixmap(light_path)
             if source.isNull() or source.height() == 0:
                 return None
@@ -521,6 +534,8 @@ class IconManager:
             return label
 
         logo_path = self.get_file_host_logo_path(host_name)
+        if not logo_path and has_pair:
+            logo_path = light_path
         if not logo_path:
             return None
         pixmap = QPixmap(logo_path)
@@ -529,6 +544,13 @@ class IconManager:
         label = QLabel()
         label.setPixmap(pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation))
         return label
+
+    @staticmethod
+    def _theme_styles_host_logo(host_name: str) -> bool:
+        """True when the app stylesheet has a QLabel[hostLogo="<host>"] rule."""
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        return bool(app) and f'QLabel[hostLogo="{host_name}"]' in app.styleSheet()
 
     def validate_icons(self, report: bool = True) -> Dict[str, List[str]]:
         """
