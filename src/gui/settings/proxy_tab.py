@@ -193,7 +193,9 @@ class ProxySettingsWidget(QWidget):
         cat_form.setHorizontalSpacing(8)
 
         self.file_hosts_dropdown = SimpleProxyDropdown(category="file_hosts")
-        self.file_hosts_dropdown.setToolTip("RapidGator, FileBoom, Keep2Share, TezFiles, Filedot, Filespace")
+        from src.core.file_host_config import get_config_manager
+        self.file_hosts_dropdown.setToolTip(", ".join(sorted(
+            (h.name for h in get_config_manager().hosts.values()), key=str.lower)))
         self.file_hosts_dropdown.value_changed.connect(self._on_settings_changed)
         cat_form.addRow("File Hosts:", self.file_hosts_dropdown)
 
