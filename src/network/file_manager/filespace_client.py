@@ -151,12 +151,7 @@ class FilespaceFileManagerClient(XFSWebFileManagerBase):
             for n in numeric_ids
         ]
 
-    # ---- Capabilities + account info --------------------------------------
+    # ---- Capabilities (account storage comes from the base class) --------
 
     def get_capabilities(self) -> FileManagerCapabilities:
         return FILESPACE_CAPABILITIES
-
-    def get_account_info(self) -> dict:
-        # Filespace account-info scraping is not implemented yet — the
-        # controller tolerates missing fields, so return an empty dict.
-        return {}

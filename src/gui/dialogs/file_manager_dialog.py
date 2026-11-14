@@ -316,7 +316,7 @@ class FileManagerDialog(QDialog):
         total = int(storage_total) if storage_total else 0
         left = int(storage_left) if storage_left else 0
 
-        # Filedot returns storage_used directly; compute left from it if needed
+        # A used figure without a total (no quota known) has nothing to fill the bar with
         if storage_used_direct is not None and not storage_total:
             # Only used available — can't fill the bar meaningfully; hide it
             total = 0

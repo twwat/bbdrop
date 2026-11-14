@@ -13,7 +13,7 @@ dispatch logic so each subclass only provides:
   _delete_file_url, _delete_folder_url
 - flag-toggle request shape: _build_flag_requests (Filedot batches;
   Filespace sends per-file GETs)
-- get_account_info (host-specific selectors)
+- get_account_info comes from the host config's user_info (shared)
 
 Two id types matter for every XFS host:
 - file_code: alphanumeric, used in file URLs, stored in the DB,
@@ -53,7 +53,16 @@ from src.utils.logger import log
 # (quadratic or worse), and re holds the GIL throughout — a markup change on a
 # 5000-row page froze the entire app for hours. Case-insensitive patterns also
 # stop at ``</TR>``.
-ROW_GAP = r'(?:(?!</tr>).)*?'
+def row_gap(end_tag: str) -> str:
+    """A lazy gap that cannot cross ``end_tag`` (see ROW_GAP).
+
+    Table-based panels end a row at ``</tr>``; div-based ones (FileJoker)
+    pass the tag that starts the next row instead.
+    """
+    return r'(?:(?!' + re.escape(end_tag) + r').)*?'
+
+
+ROW_GAP = row_gap("</tr>")
 
 _FILE_EDIT_INPUT_RE = re.compile(
     r'<input[^>]*\bname="(?P<name>file_name|file_password|file_price)"'
@@ -98,6 +107,11 @@ class XFSWebFileManagerBase(FileManagerClient):
     _FILE_ROW_RE: re.Pattern = re.compile(r"$.")  # never matches
     _FOLDER_ROW_RE: re.Pattern = re.compile(r"$.")
     _STALE_TOKEN_MARKERS: tuple = ()
+    # ``op`` value of the panel's action form (create folder, move, copy).
+    _ACTION_OP: str = "my_files"
+    # Fields that pick move / copy on the action form.
+    _MOVE_ACTION: tuple = (("to_folder_move", "Move files"),)
+    _COPY_ACTION: tuple = (("to_folder_copy", "Copy files"),)
     # Token source in page HTML — subclasses that use tokens override this.
     _TOKEN_RE: re.Pattern = re.compile(r"$.")
     _HIDDEN_TOKEN_INPUT_RE: re.Pattern = re.compile(r"$.")
@@ -370,7 +384,7 @@ class XFSWebFileManagerBase(FileManagerClient):
             parent_id if parent_id and parent_id not in ("/", "") else "0"
         )
         fields = {
-            "op": "my_files",
+            "op": self._ACTION_OP,
             **self._token_field(),
             "fld_id": parent_fld,
             "create_new_folder": name,
@@ -440,14 +454,12 @@ class XFSWebFileManagerBase(FileManagerClient):
 
     def move(self, item_ids: List[str], dest_folder_id: str) -> BatchResult:
         return self._action_panel_bulk(
-            item_ids, dest_folder_id,
-            action_field="to_folder_move", action_value="Move files",
+            item_ids, dest_folder_id, action_fields=self._MOVE_ACTION,
         )
 
     def copy(self, item_ids: List[str], dest_folder_id: str) -> BatchResult:
         return self._action_panel_bulk(
-            item_ids, dest_folder_id,
-            action_field="to_folder_copy", action_value="Copy files",
+            item_ids, dest_folder_id, action_fields=self._COPY_ACTION,
         )
 
     def _action_panel_bulk(
@@ -455,8 +467,7 @@ class XFSWebFileManagerBase(FileManagerClient):
         item_ids: List[str],
         dest_folder_id: str,
         *,
-        action_field: str,
-        action_value: str,
+        action_fields: tuple,
     ) -> BatchResult:
         self._ensure_token()
         if self.USES_CSRF_TOKEN and not self._action_token:
@@ -478,13 +489,13 @@ class XFSWebFileManagerBase(FileManagerClient):
             else "0"
         )
 
-        fields: list = [("op", "my_files")]
+        fields: list = [("op", self._ACTION_OP)]
         if self.USES_CSRF_TOKEN and self._action_token:
             fields.append(("token", self._action_token))
         fields.extend([
             ("fld_id", self._last_list_fld_id),
             ("to_folder", dest_fld),
-            (action_field, action_value),
+            *action_fields,
         ])
         for num in numerics:
             fields.append(("file_id", num))
@@ -708,6 +719,22 @@ class XFSWebFileManagerBase(FileManagerClient):
                 failed.append((code, str(e)))
 
         return BatchResult(succeeded=succeeded, failed=failed)
+
+    def get_account_info(self) -> dict:
+        """Storage from the host's own account page, via the upload client.
+
+        The host config's user_info block already knows where the figure is
+        and how to read it; the file manager reuses that instead of keeping
+        a second scraper per host.
+        """
+        try:
+            info = self._http.get_user_info()
+        except Exception as e:
+            log(f"{self.BASE_URL} account info failed: {e}",
+                level="warning", category="file_manager")
+            return {}
+        return {k: info[k] for k in ("storage_total", "storage_used", "storage_left")
+                if k in (info or {})}
 
     def get_info(self, item_ids: List[str]) -> List[FileInfo]:
         return [

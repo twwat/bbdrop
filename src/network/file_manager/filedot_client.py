@@ -17,7 +17,6 @@ from src.network.file_manager.client import (
     FileManagerCapabilities,
 )
 from src.network.file_manager.xfs_web_client import ROW_GAP, XFSWebFileManagerBase
-from src.utils.logger import log
 
 FILEDOT_CAPABILITIES = FileManagerCapabilities(
     can_rename=True,
@@ -124,26 +123,7 @@ class FiledotFileManagerClient(XFSWebFileManagerBase):
         body = urlencode(fields).encode("utf-8")
         return [("POST", f"{self.BASE_URL}/?", body)]
 
-    # ---- Capabilities + account info --------------------------------------
+    # ---- Capabilities (account storage comes from the base class) --------
 
     def get_capabilities(self) -> FileManagerCapabilities:
         return FILEDOT_CAPABILITIES
-
-    def get_account_info(self) -> dict:
-        try:
-            html = self._web_get(f"{self.BASE_URL}/account/")
-            storage_match = re.search(
-                r'Used space:?\s*</td>\s*<td>\s*<(?:b|strong)>\s*([\d.]+)\s+of\s+([\d.]+)\s+GB',
-                html, re.IGNORECASE,
-            )
-            if storage_match:
-                used_gb = float(storage_match.group(1))
-                total_gb = float(storage_match.group(2))
-                return {
-                    "storage_used": int(used_gb * 1024**3),
-                    "storage_left": int((total_gb - used_gb) * 1024**3),
-                }
-        except Exception as e:
-            log(f"Filedot account info failed: {e}",
-                level="warning", category="file_manager")
-        return {}
