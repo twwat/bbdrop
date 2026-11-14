@@ -471,77 +471,61 @@ class FileHostClient:
             login_url = f"{login_url}?{params}"
 
         # Perform login request
-        curl = pycurl.Curl()
-        self._configure_ssl(curl)
-
-        self._configure_proxy(curl)
-        response_buffer = BytesIO()
-
-        try:
-            curl.setopt(pycurl.URL, login_url)
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
+        def setup(curl, hop_url, as_get):
             curl.setopt(pycurl.TIMEOUT, 30)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
 
-            curl.perform()
-            response_code = curl.getinfo(pycurl.RESPONSE_CODE)
+        response = self._perform_following(
+            login_url, setup, site_url=self.config.login_url, what="Login failed: login page")
+        response_code = response.status
 
-            if response_code != 200:
-                # Check if this is a Cloudflare challenge rather than a real auth failure
-                body = response_buffer.getvalue().decode('utf-8', errors='replace')
-                if 'cloudflare' in body.lower() or 'cf-browser-verification' in body.lower() or 'challenge-platform' in body.lower():
-                    raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
-                raise ValueError(f"Login failed with status {response_code}")
+        if response_code != 200:
+            # Check if this is a Cloudflare challenge rather than a real auth failure
+            body = response.body.decode('utf-8', errors='replace')
+            if 'cloudflare' in body.lower() or 'cf-browser-verification' in body.lower() or 'challenge-platform' in body.lower():
+                raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
+            raise ValueError(f"Login failed with status {response_code}")
 
-            response_text = response_buffer.getvalue().decode('utf-8')
-            data = json.loads(response_text)
+        response_text = response.body.decode('utf-8')
+        data = json.loads(response_text)
 
-            # Check API status
-            api_status = data.get("status")
-            if api_status and api_status != 200:
-                error_msg = self._extract_from_json(data, ["response", "details"]) or \
-                           self._extract_from_json(data, ["response", "msg"]) or \
-                           f"API returned status {api_status}"
-                raise ValueError(f"Login failed: {error_msg}")
+        # Check API status
+        api_status = data.get("status")
+        if api_status and api_status != 200:
+            error_msg = self._extract_from_json(data, ["response", "details"]) or \
+                       self._extract_from_json(data, ["response", "msg"]) or \
+                       f"API returned status {api_status}"
+            raise ValueError(f"Login failed: {error_msg}")
 
-            # Extract token
-            if not self.config.token_path:
-                raise ValueError("token_path not configured")
+        # Extract token
+        if not self.config.token_path:
+            raise ValueError("token_path not configured")
 
-            token = self._extract_from_json(data, self.config.token_path)
-            if not token:
-                raise ValueError("Failed to extract token from login response")
+        token = self._extract_from_json(data, self.config.token_path)
+        if not token:
+            raise ValueError("Failed to extract token from login response")
 
-            # Opportunistically extract storage info if present in login response
-            # This avoids needing a separate /info API call
-            storage_info = {}
-            if self.config.storage_total_path:
-                storage_total = self._extract_from_json(data, self.config.storage_total_path)
-                if storage_total is not None:
-                    storage_info['storage_total'] = storage_total
+        # Opportunistically extract storage info if present in login response
+        # This avoids needing a separate /info API call
+        storage_info = {}
+        if self.config.storage_total_path:
+            storage_total = self._extract_from_json(data, self.config.storage_total_path)
+            if storage_total is not None:
+                storage_info['storage_total'] = storage_total
 
-            if self.config.storage_left_path:
-                storage_left = self._extract_from_json(data, self.config.storage_left_path)
-                if storage_left is not None:
-                    storage_info['storage_left'] = storage_left
+        if self.config.storage_left_path:
+            storage_left = self._extract_from_json(data, self.config.storage_left_path)
+            if storage_left is not None:
+                storage_info['storage_left'] = storage_left
 
-            if self.config.storage_used_path:
-                storage_used = self._extract_from_json(data, self.config.storage_used_path)
-                if storage_used is not None:
-                    storage_info['storage_used'] = storage_used
+        if self.config.storage_used_path:
+            storage_used = self._extract_from_json(data, self.config.storage_used_path)
+            if storage_used is not None:
+                storage_info['storage_used'] = storage_used
 
-            # Store for potential access by caller
-            if storage_info:
-                self._cached_storage_from_login = storage_info
-            return token
-
-        finally:
-            curl.close()
-
-    def _follow_login_redirect(self, current_url: str, location: str) -> str:
-        """Decide whether to follow a redirect from the login page."""
-        return self._follow_site_redirect(
-            current_url, location, self.config.login_url, "Login failed: login page")
+        # Store for potential access by caller
+        if storage_info:
+            self._cached_storage_from_login = storage_info
+        return token
 
     def _follow_site_redirect(self, current_url: str, location: str,
                               configured_url: str, what: str) -> str:
@@ -608,31 +592,42 @@ class FileHostClient:
         as_get = False
         header_parts: List[str] = []
         for _hop in range(_MAX_REDIRECTS + 1):
-            curl = pycurl.Curl()
-            body = BytesIO()
-            headers = BytesIO()
-            try:
-                self._configure_ssl(curl)
-                self._configure_proxy(curl)
-                curl.setopt(pycurl.FOLLOWLOCATION, False)
-                setup(curl, hop_url, as_get)
-                curl.setopt(pycurl.URL, hop_url)
-                curl.setopt(pycurl.WRITEDATA, body)
-                curl.setopt(pycurl.HEADERFUNCTION, headers.write)
-                curl.perform()
-                status = curl.getinfo(pycurl.RESPONSE_CODE)
-                location = curl.getinfo(pycurl.REDIRECT_URL)
-                effective_url = curl.getinfo(pycurl.EFFECTIVE_URL) or hop_url
-            finally:
-                curl.close()
-            header_parts.append(headers.getvalue().decode('utf-8', errors='replace'))
-            if status in _REDIRECT_CODES and location:
+            response, location = self._perform_once(hop_url, setup, as_get)
+            header_parts.append(response.header_text)
+            if response.status in _REDIRECT_CODES and location:
                 hop_url = self._follow_site_redirect(hop_url, location, site_url, what)
-                if status in (301, 302, 303):
+                if response.status in (301, 302, 303):
                     as_get = True
                 continue
-            return _Response(status, body.getvalue(), "".join(header_parts), effective_url)
+            response.header_text = "".join(header_parts)
+            return response
         raise ValueError(f"{what} redirected more than {_MAX_REDIRECTS} times")
+
+    def _perform_once(self, url: str,
+                      setup: Callable[[pycurl.Curl, str, bool], None],
+                      as_get: bool = False) -> Tuple[_Response, Optional[str]]:
+        """One hop of ``_perform_following``, redirects not followed: the
+        response and the redirect target (None when there is none)."""
+        curl = pycurl.Curl()
+        body = BytesIO()
+        headers = BytesIO()
+        try:
+            self._configure_ssl(curl)
+            self._configure_proxy(curl)
+            curl.setopt(pycurl.FOLLOWLOCATION, False)
+            setup(curl, url, as_get)
+            curl.setopt(pycurl.URL, url)
+            curl.setopt(pycurl.WRITEDATA, body)
+            curl.setopt(pycurl.HEADERFUNCTION, headers.write)
+            curl.perform()
+            status = curl.getinfo(pycurl.RESPONSE_CODE)
+            location = curl.getinfo(pycurl.REDIRECT_URL)
+            effective_url = curl.getinfo(pycurl.EFFECTIVE_URL) or url
+        finally:
+            curl.close()
+        response = _Response(status, body.getvalue(),
+                             headers.getvalue().decode('utf-8', errors='replace'), effective_url)
+        return response, location
 
     def _login_session_based(self, credentials: str) -> None:
         """Login to establish session cookies.
@@ -650,36 +645,18 @@ class FileHostClient:
 
         # Step 1: GET login page first (establishes initial cookies, extracts CSRF tokens).
         # Redirects are followed by hand so a moved site is only followed to
-        # the same name on another TLD (see _follow_login_redirect).
-        login_url = _site_url(self.config.login_url)
-        for _hop in range(_MAX_REDIRECTS + 1):
-            get_curl = pycurl.Curl()
-            try:
-                self._configure_ssl(get_curl)
-                self._configure_proxy(get_curl)
-                get_buffer = BytesIO()
-                get_headers = BytesIO()
-                get_curl.setopt(pycurl.URL, login_url)
-                get_curl.setopt(pycurl.WRITEDATA, get_buffer)
-                get_curl.setopt(pycurl.HEADERFUNCTION, get_headers.write)
-                get_curl.setopt(pycurl.TIMEOUT, 30)
-                get_curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-                get_curl.perform()
-                response_code = get_curl.getinfo(pycurl.RESPONSE_CODE)
-                location = get_curl.getinfo(pycurl.REDIRECT_URL)
-            finally:
-                get_curl.close()
-            if response_code in _REDIRECT_CODES and location:
-                login_url = self._follow_login_redirect(login_url, location)
-                continue
-            break
-        else:
-            raise ValueError(
-                f"Login failed: login page redirected more than {_MAX_REDIRECTS} times"
-            )
+        # the same name on another TLD (see _follow_site_redirect).
+        def get_setup(curl, hop_url, as_get):
+            curl.setopt(pycurl.TIMEOUT, 30)
+            curl.setopt(pycurl.USERAGENT, _CHROME_UA)
+
+        get_response = self._perform_following(
+            _site_url(self.config.login_url), get_setup,
+            site_url=self.config.login_url, what="Login failed: login page")
+        login_url = get_response.effective_url
 
         # Extract cookies from GET request
-        headers = get_headers.getvalue().decode('utf-8')
+        headers = get_response.header_text
         for line in headers.split('\r\n'):
             if line.lower().startswith('set-cookie:'):
                 cookie = line.split(':', 1)[1].strip()
@@ -689,7 +666,7 @@ class FileHostClient:
                     self.cookie_jar[name] = value
 
         # Extract ALL hidden fields from login form
-        page_html = get_buffer.getvalue().decode('utf-8', errors='ignore')
+        page_html = get_response.body.decode('utf-8', errors='ignore')
         hidden_fields = _hidden_inputs(page_html)
 
         # Extract captcha if configured 
@@ -751,63 +728,54 @@ class FileHostClient:
             login_data[self.config.captcha_field] = captcha_code
 
         # Step 3: POST login credentials
-        post_curl = pycurl.Curl()
-        self._configure_proxy(post_curl)
-        self._configure_ssl(post_curl)
-        post_buffer = BytesIO()
-        post_headers = BytesIO()
+        post_fields = "&".join(f"{k}={quote(v)}" for k, v in login_data.items())
+        post_header_list = [
+            "Content-Type: application/x-www-form-urlencoded",
+            f"User-Agent: {_CHROME_UA}",
+            f"Referer: {login_url}"
+        ]
+        # Send cookies from GET request
+        cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
 
-        try:
-            post_curl.setopt(pycurl.URL, login_url)
-            post_curl.setopt(pycurl.POST, 1)
-            post_curl.setopt(pycurl.POSTFIELDS, "&".join(f"{k}={quote(v)}" for k, v in login_data.items()))
-            post_curl.setopt(pycurl.WRITEDATA, post_buffer)
-            post_curl.setopt(pycurl.HEADERFUNCTION, post_headers.write)
-            post_curl.setopt(pycurl.TIMEOUT, 30)
-            post_curl.setopt(pycurl.FOLLOWLOCATION, True)
-            post_curl.setopt(pycurl.HTTPHEADER, [
-                "Content-Type: application/x-www-form-urlencoded",
-                f"User-Agent: {_CHROME_UA}",
-                f"Referer: {login_url}"
-            ])
+        def post_setup(curl, hop_url, as_get):
+            if as_get:
+                curl.setopt(pycurl.HTTPGET, 1)
+            else:
+                curl.setopt(pycurl.POST, 1)
+                curl.setopt(pycurl.POSTFIELDS, post_fields)
+            curl.setopt(pycurl.TIMEOUT, 30)
+            curl.setopt(pycurl.HTTPHEADER, post_header_list)
+            if cookie_str:
+                curl.setopt(pycurl.COOKIE, cookie_str)
 
-            # Send cookies from GET request
-            if self.cookie_jar:
-                cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
-                post_curl.setopt(pycurl.COOKIE, cookie_str)
+        post_response = self._perform_following(
+            login_url, post_setup, site_url=self.config.login_url, what="Login failed: login page")
+        response_code = post_response.status
 
-            post_curl.perform()
-            response_code = post_curl.getinfo(pycurl.RESPONSE_CODE)
+        if response_code not in [200, 302]:
+            body = post_response.body.decode('utf-8', errors='replace')
+            if 'cloudflare' in body.lower() or 'cf-browser-verification' in body.lower() or 'challenge-platform' in body.lower():
+                raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
+            raise ValueError(f"Login failed with status {response_code}")
 
-            if response_code not in [200, 302]:
-                body = post_buffer.getvalue().decode('utf-8', errors='replace')
-                if 'cloudflare' in body.lower() or 'cf-browser-verification' in body.lower() or 'challenge-platform' in body.lower():
-                    raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
-                raise ValueError(f"Login failed with status {response_code}")
+        # Extract cookies from POST response
+        headers = post_response.header_text
+        for line in headers.split('\r\n'):
+            if line.lower().startswith('set-cookie:'):
+                cookie = line.split(':', 1)[1].strip()
+                cookie_parts = cookie.split(';')[0]
+                if '=' in cookie_parts:
+                    name, value = cookie_parts.split('=', 1)
+                    self.cookie_jar[name] = value
 
-            # Extract cookies from POST response
-            headers = post_headers.getvalue().decode('utf-8')
-            for line in headers.split('\r\n'):
-                if line.lower().startswith('set-cookie:'):
-                    cookie = line.split(':', 1)[1].strip()
-                    cookie_parts = cookie.split(';')[0]
-                    if '=' in cookie_parts:
-                        name, value = cookie_parts.split('=', 1)
-                        self.cookie_jar[name] = value
+        if not self.cookie_jar:
+            raise ValueError("Login failed: No session cookies received")
 
-            if not self.cookie_jar:
-                raise ValueError("Login failed: No session cookies received")
-
-            # Stamp the session age so _is_token_stale() can fire. Cookie-path
-            # hosts (FileSpace) never scrape a sess_id, so this is their only
-            # chance to record when the session began.
-            with self._token_lock:
-                self._session_token_timestamp = time.time()
-
-            pass  # Login complete
-
-        finally:
-            post_curl.close()
+        # Stamp the session age so _is_token_stale() can fire. Cookie-path
+        # hosts (FileSpace) never scrape a sess_id, so this is their only
+        # chance to record when the session began.
+        with self._token_lock:
+            self._session_token_timestamp = time.time()
 
     def _calculate_file_hash(self, file_path: Path) -> str:
         """Calculate MD5 hash of file.
@@ -1296,25 +1264,18 @@ class FileHostClient:
 
         cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
 
-        page_curl = pycurl.Curl()
-        self._configure_ssl(page_curl)
-        self._configure_proxy(page_curl)
-        page_buffer = BytesIO()
-        try:
-            page_curl.setopt(pycurl.URL, upload_page_url)
-            page_curl.setopt(pycurl.WRITEDATA, page_buffer)
-            page_curl.setopt(pycurl.TIMEOUT, 30)
-            page_curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-            page_curl.setopt(pycurl.FOLLOWLOCATION, True)
+        def setup(curl, hop_url, as_get):
+            curl.setopt(pycurl.TIMEOUT, 30)
+            curl.setopt(pycurl.USERAGENT, _CHROME_UA)
             if cookie_str:
-                page_curl.setopt(pycurl.COOKIE, cookie_str)
-            page_curl.perform()
+                curl.setopt(pycurl.COOKIE, cookie_str)
 
-            response_code = page_curl.getinfo(pycurl.RESPONSE_CODE)
-            effective_url = page_curl.getinfo(pycurl.EFFECTIVE_URL)
-            page_html = page_buffer.getvalue().decode('utf-8', errors='replace')
-        finally:
-            page_curl.close()
+        response = self._perform_following(
+            upload_page_url, setup,
+            site_url=self._site_base_url(upload_page_url), what="Upload page")
+        response_code = response.status
+        effective_url = response.effective_url
+        page_html = response.body.decode('utf-8', errors='replace')
 
         if response_code != 200:
             raise SessionExpiredError(
@@ -1375,28 +1336,23 @@ class FileHostClient:
 
         cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
 
-        curl = pycurl.Curl()
-        self._configure_ssl(curl)
-        self._configure_proxy(curl)
-        buffer = BytesIO()
-        try:
-            curl.setopt(pycurl.URL, _site_url(self.config.user_info_url))
-            curl.setopt(pycurl.WRITEDATA, buffer)
+        def setup(curl, hop_url, as_get):
             curl.setopt(pycurl.TIMEOUT, 15)
             curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
             if cookie_str:
                 curl.setopt(pycurl.COOKIE, cookie_str)
-            curl.perform()
 
-            response_code = curl.getinfo(pycurl.RESPONSE_CODE)
-            effective_url = curl.getinfo(pycurl.EFFECTIVE_URL)
+        user_info_url = _site_url(self.config.user_info_url)
+        try:
+            response = self._perform_following(
+                user_info_url, setup,
+                site_url=self._site_base_url(user_info_url), what="Account page")
         except pycurl.error:
             # Network trouble tells us nothing about the session. Report alive
             # so we fail terminally rather than re-uploading on a guess.
             return True
-        finally:
-            curl.close()
+        response_code = response.status
+        effective_url = response.effective_url
 
         if response_code != 200:
             return False
@@ -1431,15 +1387,41 @@ class FileHostClient:
         if self.config.upload_form_regex and self._upload_form:
             upload_url, form_hidden = self._upload_form
 
-        curl = pycurl.Curl()
-        self._configure_ssl(curl)
-        self._configure_proxy(curl)
-        self._configure_upload_performance(curl)
-        response_buffer = BytesIO()
+        # Prepare headers — suppress Expect: 100-continue to avoid 1s stall
+        headers = self._prepare_headers()
+        header_list = [f"{k}: {v}" for k, v in headers.items()] if headers else []
+        header_list.append("Expect:")
 
-        try:
-            curl.setopt(pycurl.URL, upload_url)
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
+        # Session cookies
+        cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
+
+        # Upload file
+        file_size = file_path.stat().st_size
+
+        form_fields: List[Any] = []
+        if self.config.method != "PUT":
+            # POST with multipart form data
+            # FORM_FILE must be filesystem-encoded bytes — pycurl's str
+            # path goes through PyUnicode_AsEncodedString(ascii, strict)
+            # and blows up on non-ASCII paths (e.g. unicode parent dirs).
+            form_fields = [
+                (self.config.file_field, (
+                    pycurl.FORM_FILE, os.fsencode(str(file_path)),
+                    pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
+                )),
+                *[(k, v) for k, v in {**form_hidden, **self.config.extra_fields}.items()]
+            ]
+
+            # Add session ID if extracted (from upload page HTML or get_server API)
+            if sess_id:
+                form_fields.append(('sess_id', sess_id))
+            elif server_sess_id:  # Katfile-style: sess_id from get_server API response
+                form_fields.append(('sess_id', server_sess_id))
+
+        put_file = None
+
+        def setup(curl, hop_url, as_get):
+            self._configure_upload_performance(curl)
 
             # Optional total timeout (None = unlimited)
             if self.config.upload_timeout:
@@ -1449,103 +1431,79 @@ class FileHostClient:
             curl.setopt(pycurl.LOW_SPEED_TIME, self.config.inactivity_timeout)
             curl.setopt(pycurl.LOW_SPEED_LIMIT, 1024)  # 1 KB/s minimum
 
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
             curl.setopt(pycurl.USERAGENT, self._USER_AGENT)
 
             # Set up progress callbacks
             curl.setopt(pycurl.NOPROGRESS, False)
             curl.setopt(pycurl.XFERINFOFUNCTION, self._xferinfo_callback)
 
-            # Prepare headers — suppress Expect: 100-continue to avoid 1s stall
-            headers = self._prepare_headers()
-            header_list = [f"{k}: {v}" for k, v in headers.items()] if headers else []
-            header_list.append("Expect:")
             curl.setopt(pycurl.HTTPHEADER, header_list)
-
-            # Session cookies
-            if self.cookie_jar:
-                cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
+            if cookie_str:
                 curl.setopt(pycurl.COOKIE, cookie_str)
 
-            # Upload file
-            file_size = file_path.stat().st_size
-
-            if self.config.method == "PUT":
-                with open(file_path, 'rb') as f:
-                    curl.setopt(pycurl.UPLOAD, 1)
-                    curl.setopt(pycurl.READDATA, f)
-                    curl.setopt(pycurl.INFILESIZE, file_size)
-                    curl.perform()
+            if as_get:
+                # After a 301/302/303 the file is not sent again.
+                curl.setopt(pycurl.HTTPGET, 1)
+            elif put_file is not None:
+                put_file.seek(0)  # a 307/308 repeats the upload from the start
+                curl.setopt(pycurl.UPLOAD, 1)
+                curl.setopt(pycurl.READDATA, put_file)
+                curl.setopt(pycurl.INFILESIZE, file_size)
             else:
-                # POST with multipart form data
-                # FORM_FILE must be filesystem-encoded bytes — pycurl's str
-                # path goes through PyUnicode_AsEncodedString(ascii, strict)
-                # and blows up on non-ASCII paths (e.g. unicode parent dirs).
-                form_fields = [
-                    (self.config.file_field, (
-                        pycurl.FORM_FILE, os.fsencode(str(file_path)),
-                        pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
-                    )),
-                    *[(k, v) for k, v in {**form_hidden, **self.config.extra_fields}.items()]
-                ]
-                
-                # Add session ID if extracted (from upload page HTML or get_server API)
-                if sess_id:
-                    form_fields.append(('sess_id', sess_id))
-                elif server_sess_id:  # Katfile-style: sess_id from get_server API response
-                    form_fields.append(('sess_id', server_sess_id))
-                
                 curl.setopt(pycurl.HTTPPOST, form_fields)
-                curl.perform()
 
-            response_code = curl.getinfo(pycurl.RESPONSE_CODE)
+        site_url = self._site_base_url(upload_url)
+        if self.config.method == "PUT":
+            with open(file_path, 'rb') as put_file:
+                response = self._perform_following(upload_url, setup, site_url=site_url, what="Upload")
+        else:
+            response = self._perform_following(upload_url, setup, site_url=site_url, what="Upload")
 
-            if response_code in (401, 403) and self.config.auth_type == "session":
-                # Same situation as the body-based rejection below, just
-                # signalled by status code. Without this it raises a bare
-                # Exception, which _with_token_retry does not catch (its
-                # except tuple is pycurl.error / ConnectionError / ValueError)
-                # and which the worker's _is_retryable_error treats as
-                # retryable — so the payload would be re-uploaded three more
-                # times, which is the original bug's waste pattern exactly.
-                if self._session_is_alive():
-                    raise UploadRejectedError(
-                        f"Upload rejected with status {response_code}")
-                raise SessionExpiredError(
-                    f"Upload rejected with status {response_code} — session expired")
+        response_code = response.status
 
-            if response_code not in [200, 201]:
-                raise Exception(f"Upload failed with status {response_code}")
+        if response_code in (401, 403) and self.config.auth_type == "session":
+            # Same situation as the body-based rejection below, just
+            # signalled by status code. Without this it raises a bare
+            # Exception, which _with_token_retry does not catch (its
+            # except tuple is pycurl.error / ConnectionError / ValueError)
+            # and which the worker's _is_retryable_error treats as
+            # retryable — so the payload would be re-uploaded three more
+            # times, which is the original bug's waste pattern exactly.
+            if self._session_is_alive():
+                raise UploadRejectedError(
+                    f"Upload rejected with status {response_code}")
+            raise SessionExpiredError(
+                f"Upload rejected with status {response_code} — session expired")
 
-            response_text = response_buffer.getvalue().decode('utf-8')
-            result = self._parse_response(response_text, response_code)
+        if response_code not in [200, 201]:
+            raise Exception(f"Upload failed with status {response_code}")
 
-            # An auth-shaped rejection on an HTTP 200 is ambiguous: either the
-            # session died mid-upload, or the account genuinely cannot upload.
-            # Re-uploading is only correct in the first case, and the payload
-            # is measured in gigabytes — so ask the account page which it is
-            # instead of gambling.
-            #
-            # Gated on check_body_on_success — the same flag delete_file uses
-            # for "inspect the body for stale patterns even on a 2xx"
-            # (:1829, :1837). It defaults to False, so only hosts that opt in
-            # (currently filedot) take this path.
-            if (
-                self.config.check_body_on_success
-                and result.get("status") == "error"
-                and self._detect_stale_token_error(response_text, response_code)
-            ):
-                if self._session_is_alive():
-                    # Session is fine — the host means what it says. Failing
-                    # here is terminal: UploadRejectedError is not treated as
-                    # stale, so nothing re-uploads.
-                    raise UploadRejectedError(result.get("error", "upload rejected"))
-                raise SessionExpiredError(result.get("error", "session expired"))
+        response_text = response.body.decode('utf-8')
+        result = self._parse_response(response_text, response_code)
 
-            return result
+        # An auth-shaped rejection on an HTTP 200 is ambiguous: either the
+        # session died mid-upload, or the account genuinely cannot upload.
+        # Re-uploading is only correct in the first case, and the payload
+        # is measured in gigabytes — so ask the account page which it is
+        # instead of gambling.
+        #
+        # Gated on check_body_on_success — the same flag delete_file uses
+        # for "inspect the body for stale patterns even on a 2xx"
+        # (:1829, :1837). It defaults to False, so only hosts that opt in
+        # (currently filedot) take this path.
+        if (
+            self.config.check_body_on_success
+            and result.get("status") == "error"
+            and self._detect_stale_token_error(response_text, response_code)
+        ):
+            if self._session_is_alive():
+                # Session is fine — the host means what it says. Failing
+                # here is terminal: UploadRejectedError is not treated as
+                # stale, so nothing re-uploads.
+                raise UploadRejectedError(result.get("error", "upload rejected"))
+            raise SessionExpiredError(result.get("error", "session expired"))
 
-        finally:
-            curl.close()
+        return result
 
     def try_create_by_hash(self, md5_hash: str, filename: str) -> Optional[Dict[str, Any]]:
         """Try to create a file by MD5 hash (K2S-family deduplication).
@@ -1872,22 +1830,27 @@ class FileHostClient:
 
         # Step 3: Upload file
 
-        curl = pycurl.Curl()
-        self._configure_ssl(curl)
-        self._configure_proxy(curl)
-        self._configure_upload_performance(curl)
+        # Build form fields: file + form_data (ajax, params, signature for K2S)
+        # FORM_FILE must be filesystem-encoded bytes (see note above).
+        form_fields: List[Any] = [
+            (file_field, (
+                pycurl.FORM_FILE, os.fsencode(str(file_path)),
+                pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
+            ))
+        ]
 
-        # K2S family (Keep2Share, TezFiles, FileBoom) uploads go to the
-        # filestore.app CDN which throttles HTTP/2 via flow control to
-        # ~0.5 MB/s.  Force HTTP/1.1 to get full throughput.
-        if self.config.init_body_json:
-            curl.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
+        # Add form_data fields if present (K2S: ajax, params, signature)
+        for key, value in form_data.items():
+            form_fields.append((key, str(value)))
 
-        response_buffer = BytesIO()
+        def setup(curl, hop_url, as_get):
+            self._configure_upload_performance(curl)
 
-        try:
-            curl.setopt(pycurl.URL, upload_url)
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
+            # K2S family (Keep2Share, TezFiles, FileBoom) uploads go to the
+            # filestore.app CDN which throttles HTTP/2 via flow control to
+            # ~0.5 MB/s.  Force HTTP/1.1 to get full throughput.
+            if self.config.init_body_json:
+                curl.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
 
             # Optional total timeout (None = unlimited)
             if self.config.upload_timeout:
@@ -1897,43 +1860,31 @@ class FileHostClient:
             curl.setopt(pycurl.LOW_SPEED_TIME, self.config.inactivity_timeout)
             curl.setopt(pycurl.LOW_SPEED_LIMIT, 1024)  # 1 KB/s minimum
 
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
             curl.setopt(pycurl.USERAGENT, self._USER_AGENT)
             curl.setopt(pycurl.HTTPHEADER, ["Expect:"])
 
             curl.setopt(pycurl.NOPROGRESS, False)
             curl.setopt(pycurl.XFERINFOFUNCTION, self._xferinfo_callback)
 
-            # Build form fields: file + form_data (ajax, params, signature for K2S)
-            # FORM_FILE must be filesystem-encoded bytes (see note above).
-            form_fields: List[Any] = [
-                (file_field, (
-                    pycurl.FORM_FILE, os.fsencode(str(file_path)),
-                    pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
-                ))
-            ]
+            if as_get:
+                # After a 301/302/303 the file is not sent again.
+                curl.setopt(pycurl.HTTPGET, 1)
+            else:
+                curl.setopt(pycurl.HTTPPOST, form_fields)
 
-            # Add form_data fields if present (K2S: ajax, params, signature)
-            for key, value in form_data.items():
-                form_fields.append((key, str(value)))
+        response = self._perform_following(
+            upload_url, setup, site_url=self._site_base_url(upload_url), what="Upload")
 
-            curl.setopt(pycurl.HTTPPOST, form_fields)
+        response_code = response.status
+        if response_code not in [200, 201]:
+            raise Exception(f"File upload for {file_path.name} failed with status {response_code}")
 
-            curl.perform()
-
-            response_code = curl.getinfo(pycurl.RESPONSE_CODE)
-            if response_code not in [200, 201]:
-                raise Exception(f"File upload for {file_path.name} failed with status {response_code}")
-
-            # Parse upload response (K2S returns URL directly here)
-            upload_response_text = response_buffer.getvalue().decode('utf-8')
-            try:
-                upload_data = json.loads(upload_response_text)
-            except json.JSONDecodeError:
-                upload_data = {}
-
-        finally:
-            curl.close()
+        # Parse upload response (K2S returns URL directly here)
+        upload_response_text = response.body.decode('utf-8')
+        try:
+            upload_data = json.loads(upload_response_text)
+        except json.JSONDecodeError:
+            upload_data = {}
 
         # Step 4: Poll for completion
         if self.config.upload_poll_url:
@@ -2046,19 +1997,24 @@ class FileHostClient:
         if "{token}" in get_server_url and self.auth_token:
             get_server_url = get_server_url.replace("{token}", self.auth_token)
 
+        def setup(curl, hop_url, as_get):
+            # A small JSON answer, but hosts can be slow to give it; a short
+            # fixed limit turned brief stalls into permanent upload failures.
+            curl.setopt(pycurl.TIMEOUT, self.connect_timeout)
+            curl.setopt(pycurl.USERAGENT, _CHROME_UA)
+
+            # Add auth headers if needed
+            headers = self._prepare_headers()
+            if headers:
+                curl.setopt(pycurl.HTTPHEADER, [f"{k}: {v}" for k, v in headers.items()])
+
         # The lookup carries the API key, so a redirect is followed only to
         # the same site on another TLD (katfile.cloud <-> katfile.com).
-        for _hop in range(_MAX_REDIRECTS + 1):
-            status, location, body = self._get_upload_server_once(get_server_url)
-            if status not in _REDIRECT_CODES:
-                break
-            if not location:
-                raise ValueError(f"Upload server lookup: {status} redirect without a location")
-            get_server_url = self._follow_site_redirect(
-                get_server_url, location, self.config.get_server, "Upload server lookup")
-        else:
-            raise ValueError(
-                f"Upload server lookup redirected more than {_MAX_REDIRECTS} times")
+        response = self._perform_following(
+            get_server_url, setup, site_url=self.config.get_server, what="Upload server lookup")
+        status, body = response.status, response.body
+        if status in _REDIRECT_CODES:
+            raise ValueError(f"Upload server lookup: {status} redirect without a location")
 
         try:
             data = json.loads(body.decode('utf-8'))
@@ -2093,34 +2049,6 @@ class FileHostClient:
                 raise ValueError(f"Failed to extract required sess_id from get_server API (path: {self.config.server_session_id_path})")
 
         return (server_url, sess_id)
-
-    def _get_upload_server_once(self, url: str) -> Tuple[int, Optional[str], bytes]:
-        """One upload-server request, redirects not followed:
-        (status, redirect target, body)."""
-        curl = pycurl.Curl()
-        self._configure_ssl(curl)
-        self._configure_proxy(curl)
-        response_buffer = BytesIO()
-        try:
-            curl.setopt(pycurl.URL, url)
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
-            # A small JSON answer, but hosts can be slow to give it; a short
-            # fixed limit turned brief stalls into permanent upload failures.
-            curl.setopt(pycurl.TIMEOUT, self.connect_timeout)
-            curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-            curl.setopt(pycurl.FOLLOWLOCATION, False)
-
-            # Add auth headers if needed
-            headers = self._prepare_headers()
-            if headers:
-                curl.setopt(pycurl.HTTPHEADER, [f"{k}: {v}" for k, v in headers.items()])
-
-            curl.perform()
-            return (curl.getinfo(pycurl.RESPONSE_CODE),
-                    curl.getinfo(pycurl.REDIRECT_URL),
-                    response_buffer.getvalue())
-        finally:
-            curl.close()
 
     def _prepare_headers(self) -> Dict[str, str]:
         """Prepare HTTP headers.
@@ -2218,7 +2146,8 @@ class FileHostClient:
                 result["url"] = response_text.strip()
 
         elif self.config.response_type == "redirect":
-            # URL should be in Location header (handled by pycurl FOLLOWLOCATION)
+            # URL should be in Location header (redirects are followed by
+            # _perform_following, so it is not read here)
             result["url"] = ""
 
         return result
@@ -2267,128 +2196,111 @@ class FileHostClient:
 
         def _delete_impl(**kwargs) -> Dict[str, Any]:
             """Core delete implementation (wrapped for retry)."""
-            curl = pycurl.Curl()
-            self._configure_ssl(curl)
+            # Initialize delete_url (needed for redirect validation)
+            delete_url = _site_url(self.config.delete_url or "")
 
-            self._configure_proxy(curl)
-            response_buffer = BytesIO()
+            post_body: Optional[str] = None
+            http_header: Optional[List[str]] = None
+            custom_request: Optional[str] = None
 
-            try:
-                # Initialize delete_url (needed for redirect validation)
-                delete_url = _site_url(self.config.delete_url or "")
-
-                # Common curl options
-                curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-                curl.setopt(pycurl.FOLLOWLOCATION, True)
-
-                # Check if we need POST with JSON body (K2S-style)
-                if self.config.delete_body_json:
-                    body = {
-                        "ids": [file_id],
-                        "access_token": self.auth_token or ""
-                    }
-                    body_json = json.dumps(body)
-
-                    curl.setopt(pycurl.URL, delete_url)
-                    curl.setopt(pycurl.POST, 1)
-                    curl.setopt(pycurl.POSTFIELDS, body_json)
-                    curl.setopt(pycurl.HTTPHEADER, ["Content-Type: application/json"])
-                    curl.setopt(pycurl.WRITEDATA, response_buffer)
-                    curl.setopt(pycurl.TIMEOUT, 30)
-
-                    # Send session cookies for session-based auth
-                    if self.config.auth_type == "session" and self.cookie_jar:
-                        cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
-                        curl.setopt(pycurl.COOKIE, cookie_str)
-
-                    curl.perform()
-                else:
-                    # Traditional GET/DELETE/POST with URL template replacement
-                    replacements = {
-                        "file_id": file_id,
-                        "token": self.auth_token or ""
-                    }
-
-                    # Check if we need POST with form parameters
-                    if self.config.delete_method == "POST" and self.config.delete_params:
-                        # POST with form data (for hosts that need sess_id as POST param)
-                        from urllib.parse import urlencode
-
-                        known_params = {"del_code", "sess_id", "file_id"}
-                        form_data = dict(self.config.delete_fields)
-                        for param in self.config.delete_params:
-                            if param not in known_params:
-                                if self._log_callback:
-                                    self._log_callback(f"Unknown delete parameter '{param}' in config - skipping", "warning")
-                                continue
-
-                            if param == "del_code":
-                                form_data["del_code"] = file_id
-                            elif param == "sess_id":
-                                form_data["sess_id"] = self.auth_token or ""
-                            elif param == "file_id":
-                                form_data["file_id"] = file_id
-
-                        post_data = urlencode(form_data)
-
-                        curl.setopt(pycurl.URL, delete_url)
-                        curl.setopt(pycurl.POST, 1)
-                        curl.setopt(pycurl.POSTFIELDS, post_data)
-                        curl.setopt(pycurl.WRITEDATA, response_buffer)
-                        curl.setopt(pycurl.TIMEOUT, 30)
-                    else:
-                        # GET/DELETE with URL template replacement
-                        for key, value in replacements.items():
-                            delete_url = delete_url.replace(f"{{{key}}}", value)
-
-                        curl.setopt(pycurl.URL, delete_url)
-                        curl.setopt(pycurl.WRITEDATA, response_buffer)
-                        curl.setopt(pycurl.TIMEOUT, 30)
-
-                        if self.config.delete_method == "DELETE":
-                            curl.setopt(pycurl.CUSTOMREQUEST, "DELETE")
-
-                    # Send session cookies for session-based auth
-                    if self.config.auth_type == "session" and self.cookie_jar:
-                        cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
-                        curl.setopt(pycurl.COOKIE, cookie_str)
-
-                    curl.perform()
-
-                response_code = curl.getinfo(pycurl.RESPONSE_CODE)
-                response_text = response_buffer.getvalue().decode('utf-8')
-                self._raise_if_logged_out(curl.getinfo(pycurl.EFFECTIVE_URL), "delete")
-
-                # Check for stale token errors based on HTTP status and config
-                if response_code in [200, 204]:
-                    # Direct success - check for stale token patterns if configured
-                    if self.config.check_body_on_success and self._detect_stale_token_error(response_text, response_code):
-                        raise ValueError(f"Stale token error: {response_text[:200]}")
-                elif response_code in [301, 302]:
-                    # Redirect - validate it's same-origin to prevent CSRF attacks
-                    final_url = curl.getinfo(pycurl.EFFECTIVE_URL)
-                    if not self._is_same_origin(delete_url, final_url):
-                        raise ValueError(f"Delete redirected to different origin: {_url_site(final_url)}")
-                    # Check for stale token patterns even on redirect
-                    if self.config.check_body_on_success and self._detect_stale_token_error(response_text, response_code):
-                        raise ValueError(f"Stale token error: {response_text[:200]}")
-                else:
-                    # Non-success status - always check for stale token errors
-                    if self._detect_stale_token_error(response_text, response_code):
-                        raise ValueError(f"Stale token error: {response_text[:200]}")
-                    raise ValueError(f"Delete failed with status {response_code}")
-
-                if self._log_callback:
-                    self._log_callback(f"Successfully deleted file {file_id} from {self.config.name}", "info")
-
-                return {
-                    "status": "success",
+            # Check if we need POST with JSON body (K2S-style)
+            if self.config.delete_body_json:
+                body = {
+                    "ids": [file_id],
+                    "access_token": self.auth_token or ""
+                }
+                post_body = json.dumps(body)
+                http_header = ["Content-Type: application/json"]
+            else:
+                # Traditional GET/DELETE/POST with URL template replacement
+                replacements = {
                     "file_id": file_id,
-                    "raw_response": response_text
+                    "token": self.auth_token or ""
                 }
 
-            finally:
-                curl.close()
+                # Check if we need POST with form parameters
+                if self.config.delete_method == "POST" and self.config.delete_params:
+                    # POST with form data (for hosts that need sess_id as POST param)
+                    from urllib.parse import urlencode
+
+                    known_params = {"del_code", "sess_id", "file_id"}
+                    form_data = dict(self.config.delete_fields)
+                    for param in self.config.delete_params:
+                        if param not in known_params:
+                            if self._log_callback:
+                                self._log_callback(f"Unknown delete parameter '{param}' in config - skipping", "warning")
+                            continue
+
+                        if param == "del_code":
+                            form_data["del_code"] = file_id
+                        elif param == "sess_id":
+                            form_data["sess_id"] = self.auth_token or ""
+                        elif param == "file_id":
+                            form_data["file_id"] = file_id
+
+                    post_body = urlencode(form_data)
+                else:
+                    # GET/DELETE with URL template replacement
+                    for key, value in replacements.items():
+                        delete_url = delete_url.replace(f"{{{key}}}", value)
+
+                    if self.config.delete_method == "DELETE":
+                        custom_request = "DELETE"
+
+            # Send session cookies for session-based auth
+            cookie_str = ""
+            if self.config.auth_type == "session" and self.cookie_jar:
+                cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
+
+            def setup(curl, hop_url, as_get):
+                curl.setopt(pycurl.USERAGENT, _CHROME_UA)
+                curl.setopt(pycurl.TIMEOUT, 30)
+                if http_header:
+                    curl.setopt(pycurl.HTTPHEADER, http_header)
+                if as_get:
+                    curl.setopt(pycurl.HTTPGET, 1)
+                elif post_body is not None:
+                    curl.setopt(pycurl.POST, 1)
+                    curl.setopt(pycurl.POSTFIELDS, post_body)
+                elif custom_request:
+                    curl.setopt(pycurl.CUSTOMREQUEST, custom_request)
+                if cookie_str:
+                    curl.setopt(pycurl.COOKIE, cookie_str)
+
+            response = self._perform_following(
+                delete_url, setup, site_url=self._site_base_url(delete_url), what="Delete")
+
+            response_code = response.status
+            response_text = response.body.decode('utf-8')
+            self._raise_if_logged_out(response.effective_url, "delete")
+
+            # Check for stale token errors based on HTTP status and config
+            if response_code in [200, 204]:
+                # Direct success - check for stale token patterns if configured
+                if self.config.check_body_on_success and self._detect_stale_token_error(response_text, response_code):
+                    raise ValueError(f"Stale token error: {response_text[:200]}")
+            elif response_code in [301, 302]:
+                # Redirect - validate it's same-origin to prevent CSRF attacks
+                final_url = response.effective_url
+                if not self._is_same_origin(delete_url, final_url):
+                    raise ValueError(f"Delete redirected to different origin: {_url_site(final_url)}")
+                # Check for stale token patterns even on redirect
+                if self.config.check_body_on_success and self._detect_stale_token_error(response_text, response_code):
+                    raise ValueError(f"Stale token error: {response_text[:200]}")
+            else:
+                # Non-success status - always check for stale token errors
+                if self._detect_stale_token_error(response_text, response_code):
+                    raise ValueError(f"Stale token error: {response_text[:200]}")
+                raise ValueError(f"Delete failed with status {response_code}")
+
+            if self._log_callback:
+                self._log_callback(f"Successfully deleted file {file_id} from {self.config.name}", "info")
+
+            return {
+                "status": "success",
+                "file_id": file_id,
+                "raw_response": response_text
+            }
 
         # Wrap delete operation with automatic token refresh/retry
         return self._with_token_retry(_delete_impl)
@@ -2437,129 +2349,125 @@ class FileHostClient:
             else:
                 raise ValueError(f"Unsupported auth type for user info: {self.config.auth_type}")
 
-            curl = pycurl.Curl()
-            self._configure_ssl(curl)
+            body_json: Optional[str] = None
+            cookie_str = ""
+            # Check if we need POST with JSON body (K2S-style)
+            if self.config.user_info_method == "POST" and self.config.user_info_body_json:
+                with self._token_lock:
+                    token = self.auth_token
+                body = {"access_token": token}
+                body_json = json.dumps(body)
+            elif self.config.auth_type == "session" and self.cookie_jar:
+                # Send session cookies for session-based auth
+                cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
 
-            self._configure_proxy(curl)
-            response_buffer = BytesIO()
-
-            try:
-                curl.setopt(pycurl.URL, info_url)
-                curl.setopt(pycurl.WRITEDATA, response_buffer)
+            def setup(curl, hop_url, as_get):
                 curl.setopt(pycurl.TIMEOUT, 30)
                 curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-                curl.setopt(pycurl.FOLLOWLOCATION, True)
-
-                # Check if we need POST with JSON body (K2S-style)
-                if self.config.user_info_method == "POST" and self.config.user_info_body_json:
-                    with self._token_lock:
-                        token = self.auth_token
-                    body = {"access_token": token}
-                    body_json = json.dumps(body)
-                    curl.setopt(pycurl.POST, 1)
-                    curl.setopt(pycurl.POSTFIELDS, body_json)
+                if body_json is not None:
+                    if as_get:
+                        curl.setopt(pycurl.HTTPGET, 1)
+                    else:
+                        curl.setopt(pycurl.POST, 1)
+                        curl.setopt(pycurl.POSTFIELDS, body_json)
                     curl.setopt(pycurl.HTTPHEADER, ["Content-Type: application/json"])
-                elif self.config.auth_type == "session" and self.cookie_jar:
-                    # Send session cookies for session-based auth
-                    cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
+                elif cookie_str:
                     curl.setopt(pycurl.COOKIE, cookie_str)
 
-                curl.perform()
+            response = self._perform_following(
+                info_url, setup, site_url=self._site_base_url(user_info_url), what="Account page")
 
-                response_code = curl.getinfo(pycurl.RESPONSE_CODE)
-                self._raise_if_logged_out(curl.getinfo(pycurl.EFFECTIVE_URL), "account page")
+            response_code = response.status
+            self._raise_if_logged_out(response.effective_url, "account page")
 
-                # Raise ValueError on auth errors (caught by _with_token_retry)
-                if response_code == 401:
-                    raise ValueError("Unauthorized: Authentication failed (401)")
-                elif response_code == 403:
-                    raise ValueError("Forbidden: Access denied (403)")
-                elif response_code != 200:
-                    raise ValueError(f"User info retrieval failed with status {response_code}")
+            # Raise ValueError on auth errors (caught by _with_token_retry)
+            if response_code == 401:
+                raise ValueError("Unauthorized: Authentication failed (401)")
+            elif response_code == 403:
+                raise ValueError("Forbidden: Access denied (403)")
+            elif response_code != 200:
+                raise ValueError(f"User info retrieval failed with status {response_code}")
 
-                response_text = response_buffer.getvalue().decode('utf-8')
+            response_text = response.body.decode('utf-8')
 
-                # For JSON responses, check API status field (K2S-style)
-                if not self.config.storage_regex:
-                    try:
-                        data = json.loads(response_text)
-                        api_status = data.get("status")
-                        if api_status:
-                            # Accept common success indicators
-                            success_values = ["success", "ok", "OK", "200", 200, "true", True]
-                            if api_status not in success_values:
-                                error_msg = data.get("message", "Unknown API error")
-                                raise ValueError(f"API returned status '{api_status}': {error_msg}")
-                    except json.JSONDecodeError:
-                        pass  # Not JSON, will be handled below
-
-                # Check if we need HTML parsing (storage_regex) or JSON parsing
-                if self.config.storage_regex:
-                    # HTML response - extract storage using regex
-                    result: Dict[str, Any] = {"raw_response": "HTML response (not logged)"}
-
-                    pass  # Parse HTML for storage
-
-                    match = re.search(self.config.storage_regex, response_text, re.DOTALL)
-                    if match:
-                        if "used_unit" in match.re.groupindex:
-                            # Named groups carry their own units:
-                            # "0.0 MB of 50 GB" -> used/used_unit, total/total_unit
-                            used_bytes = parse_size(f"{match.group('used')} {match.group('used_unit')}")
-                            total_bytes = parse_size(f"{match.group('total')} {match.group('total_unit')}")
-                        else:
-                            # Plain groups: (used, total) in GB
-                            # Example: "566.87 of 10240 GB" -> groups (566.87, 10240)
-                            used_bytes = int(float(match.group(1)) * 1024 * 1024 * 1024)
-                            total_bytes = int(float(match.group(2)) * 1024 * 1024 * 1024)
-                        left_bytes = total_bytes - used_bytes
-
-                        result['storage_total'] = total_bytes
-                        result['storage_used'] = used_bytes
-                        result['storage_left'] = left_bytes
-
-                        pass  # Storage extracted from HTML
-                    else:
-                        # Regex didn't match - log entire HTML response for debugging
-                        # Escape newlines for log viewer auto-expand (replace \n with literal \\n)
-                        response_escaped = response_text.replace('\n', '\\n').replace('\r', '')
-                        if self._log_callback: self._log_callback(
-                            f"Storage regex did not match HTML response (full response): {response_escaped}",
-                            "warning"
-                        )
-                else:
-                    # JSON response - extract using JSON paths
+            # For JSON responses, check API status field (K2S-style)
+            if not self.config.storage_regex:
+                try:
                     data = json.loads(response_text)
-                    result = {"raw_response": data}
+                    api_status = data.get("status")
+                    if api_status:
+                        # Accept common success indicators
+                        success_values = ["success", "ok", "OK", "200", 200, "true", True]
+                        if api_status not in success_values:
+                            error_msg = data.get("message", "Unknown API error")
+                            raise ValueError(f"API returned status '{api_status}': {error_msg}")
+                except json.JSONDecodeError:
+                    pass  # Not JSON, will be handled below
 
-                    if self.config.storage_total_path:
-                        result['storage_total'] = self._extract_from_json(data, self.config.storage_total_path)
+            # Check if we need HTML parsing (storage_regex) or JSON parsing
+            if self.config.storage_regex:
+                # HTML response - extract storage using regex
+                result: Dict[str, Any] = {"raw_response": "HTML response (not logged)"}
 
-                    if self.config.storage_left_path:
-                        result['storage_left'] = self._extract_from_json(data, self.config.storage_left_path)
+                pass  # Parse HTML for storage
 
-                    if self.config.storage_used_path:
-                        result['storage_used'] = self._extract_from_json(data, self.config.storage_used_path)
+                match = re.search(self.config.storage_regex, response_text, re.DOTALL)
+                if match:
+                    if "used_unit" in match.re.groupindex:
+                        # Named groups carry their own units:
+                        # "0.0 MB of 50 GB" -> used/used_unit, total/total_unit
+                        used_bytes = parse_size(f"{match.group('used')} {match.group('used_unit')}")
+                        total_bytes = parse_size(f"{match.group('total')} {match.group('total_unit')}")
+                    else:
+                        # Plain groups: (used, total) in GB
+                        # Example: "566.87 of 10240 GB" -> groups (566.87, 10240)
+                        used_bytes = int(float(match.group(1)) * 1024 * 1024 * 1024)
+                        total_bytes = int(float(match.group(2)) * 1024 * 1024 * 1024)
+                    left_bytes = total_bytes - used_bytes
 
-                    # Fallback: calculate storage_total from storage_left + storage_used if missing
-                    if result.get('storage_total') is None:
-                        storage_left = result.get('storage_left')
-                        storage_used = result.get('storage_used')
-                        if storage_left is not None and storage_used is not None:
-                            try:
-                                result['storage_total'] = int(storage_left) + int(storage_used)
-                            except (ValueError, TypeError):
-                                pass
+                    result['storage_total'] = total_bytes
+                    result['storage_used'] = used_bytes
+                    result['storage_left'] = left_bytes
 
-                    if self.config.premium_status_path:
-                        result['is_premium'] = self._extract_from_json(data, self.config.premium_status_path)
+                    pass  # Storage extracted from HTML
+                else:
+                    # Regex didn't match - log entire HTML response for debugging
+                    # Escape newlines for log viewer auto-expand (replace \n with literal \\n)
+                    response_escaped = response_text.replace('\n', '\\n').replace('\r', '')
+                    if self._log_callback: self._log_callback(
+                        f"Storage regex did not match HTML response (full response): {response_escaped}",
+                        "warning"
+                    )
+            else:
+                # JSON response - extract using JSON paths
+                data = json.loads(response_text)
+                result = {"raw_response": data}
 
-                pass  # User info retrieved
+                if self.config.storage_total_path:
+                    result['storage_total'] = self._extract_from_json(data, self.config.storage_total_path)
 
-                return result
+                if self.config.storage_left_path:
+                    result['storage_left'] = self._extract_from_json(data, self.config.storage_left_path)
 
-            finally:
-                curl.close()
+                if self.config.storage_used_path:
+                    result['storage_used'] = self._extract_from_json(data, self.config.storage_used_path)
+
+                # Fallback: calculate storage_total from storage_left + storage_used if missing
+                if result.get('storage_total') is None:
+                    storage_left = result.get('storage_left')
+                    storage_used = result.get('storage_used')
+                    if storage_left is not None and storage_used is not None:
+                        try:
+                            result['storage_total'] = int(storage_left) + int(storage_used)
+                        except (ValueError, TypeError):
+                            pass
+
+                if self.config.premium_status_path:
+                    result['is_premium'] = self._extract_from_json(data, self.config.premium_status_path)
+
+            pass  # User info retrieved
+
+            return result
 
         # Wrap user info operation with automatic token refresh/retry
         return self._with_token_retry(_get_user_info_impl)
@@ -2586,24 +2494,30 @@ class FileHostClient:
         follow_redirects: bool = True,
         count_bandwidth: bool = True,
         timeout: int = 60,
+        reauth: bool = True,
     ) -> Tuple[int, Dict[str, str], bytes]:
         """General-purpose HTTP request through this client's session.
 
         Wraps pycurl with the class's existing proxy, SSL, cookie jar, and
-        bandwidth counter plumbing, then runs inside _with_token_retry so a
-        stale session triggers the same reauth path used by uploads and
-        user-info calls.
+        bandwidth counter plumbing. With ``reauth`` it runs inside
+        _with_token_retry so a stale session triggers the same reauth path
+        used by uploads and user-info calls.
 
         Args:
             method: HTTP method ("GET", "POST", etc.)
             url: Target URL.
             headers: Optional extra request headers (name -> value).
             body: Optional request body as bytes (for POST/PUT).
-            follow_redirects: Whether to follow 3xx redirects.
+            follow_redirects: Whether to follow 3xx redirects. They are
+                followed by hand, only to the same site (see
+                _follow_site_redirect); False makes a single request.
             count_bandwidth: If True, response body bytes are added to
                 self.bandwidth_counter so file-manager activity shows up in
                 the worker's bandwidth tracking.
             timeout: Total request timeout in seconds.
+            reauth: If True, a 401/403 raises so _with_token_retry logs in
+                again and retries once. If False, the request is made once
+                and a 401/403 is returned as the status.
 
         Returns:
             Tuple of (status_code, response_headers_dict, response_body_bytes).
@@ -2611,25 +2525,22 @@ class FileHostClient:
             headers (Set-Cookie) are parsed into self.cookie_jar directly.
 
         Raises:
-            ValueError: On 401/403 so _with_token_retry can trigger reauth.
+            ValueError: On 401/403 (with ``reauth``) so _with_token_retry can
+                trigger reauth, and on a redirect to another site. Messages
+                name only the site, never the full URL.
         """
         def _request_impl(**kwargs) -> Tuple[int, Dict[str, str], bytes]:
-            curl = pycurl.Curl()
-            self._configure_ssl(curl)
-            self._configure_proxy(curl)
-            response_buffer = BytesIO()
-            header_buffer = BytesIO()
+            method_upper = method.upper()
+            # Session cookies from the jar (reuses the upload session)
+            cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
+            # Caller-supplied headers
+            header_list = [f"{name}: {value}" for name, value in (headers or {}).items()]
 
-            try:
-                curl.setopt(pycurl.URL, _site_url(url))
-                curl.setopt(pycurl.WRITEDATA, response_buffer)
-                curl.setopt(pycurl.HEADERFUNCTION, header_buffer.write)
+            def setup(curl, hop_url, as_get):
                 curl.setopt(pycurl.TIMEOUT, timeout)
                 curl.setopt(pycurl.USERAGENT, _CHROME_UA)
-                curl.setopt(pycurl.FOLLOWLOCATION, follow_redirects)
 
-                method_upper = method.upper()
-                if method_upper == "GET":
+                if as_get or method_upper == "GET":
                     curl.setopt(pycurl.HTTPGET, 1)
                 elif method_upper == "POST":
                     curl.setopt(pycurl.POST, 1)
@@ -2640,58 +2551,53 @@ class FileHostClient:
                     if body is not None:
                         curl.setopt(pycurl.POSTFIELDS, body)
 
-                # Session cookies from the jar (reuses the upload session)
-                if self.cookie_jar:
-                    cookie_str = "; ".join(
-                        f"{k}={v}" for k, v in self.cookie_jar.items()
-                    )
+                if cookie_str:
                     curl.setopt(pycurl.COOKIE, cookie_str)
-
-                # Caller-supplied headers
-                if headers:
-                    header_list = [f"{name}: {value}" for name, value in headers.items()]
+                if header_list:
                     curl.setopt(pycurl.HTTPHEADER, header_list)
 
-                curl.perform()
-                status = curl.getinfo(pycurl.RESPONSE_CODE)
+            if follow_redirects:
+                response = self._perform_following(
+                    _site_url(url), setup, site_url=self._site_base_url(url), what="Request")
+            else:
+                response, _location = self._perform_once(_site_url(url), setup)
+            status = response.status
 
-                # Surface auth failures so _with_token_retry reauths
+            # Surface auth failures so _with_token_retry reauths
+            if reauth:
                 if status == 401:
-                    raise ValueError(f"Unauthorized (401) for {url}")
+                    raise ValueError(f"Unauthorized (401) for {_url_site(url)}")
                 if status == 403:
-                    raise ValueError(f"Forbidden (403) for {url}")
-                # A session host that bounced us to its login page: the
-                # session is dead, not the folder empty or the action done.
-                if follow_redirects:
-                    self._raise_if_logged_out(curl.getinfo(pycurl.EFFECTIVE_URL), "page")
+                    raise ValueError(f"Forbidden (403) for {_url_site(url)}")
+            # A session host that bounced us to its login page: the
+            # session is dead, not the folder empty or the action done.
+            if follow_redirects:
+                self._raise_if_logged_out(response.effective_url, "page")
 
-                # Parse response headers and capture Set-Cookie rotations
-                response_headers: Dict[str, str] = {}
-                header_text = header_buffer.getvalue().decode(
-                    "utf-8", errors="replace"
-                )
-                for line in header_text.split("\r\n"):
-                    if ":" not in line:
-                        continue
-                    name, _, value = line.partition(":")
-                    name_lower = name.strip().lower()
-                    value = value.strip()
-                    if name_lower == "set-cookie":
-                        cookie_pair = value.split(";", 1)[0]
-                        if "=" in cookie_pair:
-                            ck_name, ck_value = cookie_pair.split("=", 1)
-                            self.cookie_jar[ck_name.strip()] = ck_value.strip()
-                    response_headers[name_lower] = value
+            # Parse response headers and capture Set-Cookie rotations
+            response_headers: Dict[str, str] = {}
+            header_text = response.header_text
+            for line in header_text.split("\r\n"):
+                if ":" not in line:
+                    continue
+                name, _, value = line.partition(":")
+                name_lower = name.strip().lower()
+                value = value.strip()
+                if name_lower == "set-cookie":
+                    cookie_pair = value.split(";", 1)[0]
+                    if "=" in cookie_pair:
+                        ck_name, ck_value = cookie_pair.split("=", 1)
+                        self.cookie_jar[ck_name.strip()] = ck_value.strip()
+                response_headers[name_lower] = value
 
-                response_body = response_buffer.getvalue()
-                if count_bandwidth and response_body:
-                    self.bandwidth_counter.add(len(response_body))
+            response_body = response.body
+            if count_bandwidth and response_body:
+                self.bandwidth_counter.add(len(response_body))
 
-                return status, response_headers, response_body
+            return status, response_headers, response_body
 
-            finally:
-                curl.close()
-
+        if not reauth:
+            return _request_impl()
         return self._with_token_retry(_request_impl)
 
     def test_credentials(self) -> Dict[str, Any]:

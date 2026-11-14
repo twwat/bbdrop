@@ -773,7 +773,8 @@ class TestFileHostClientAuthentication:
 
             if idx == 0:
                 # GET curl -- serves the login page
-                mock_curl.getinfo.return_value = 200
+                mock_curl.getinfo.side_effect = (
+                    lambda opt: 200 if opt == pycurl.RESPONSE_CODE else None)
 
                 def mock_get_perform():
                     for call_item in mock_curl.setopt.call_args_list:
@@ -784,8 +785,10 @@ class TestFileHostClientAuthentication:
 
                 mock_curl.perform.side_effect = mock_get_perform
             else:
-                # POST curl -- login submission
-                mock_curl.getinfo.return_value = 302
+                # POST curl -- login submission (a 302 with no Location,
+                # so it is the final answer)
+                mock_curl.getinfo.side_effect = (
+                    lambda opt: 302 if opt == pycurl.RESPONSE_CODE else None)
 
                 def mock_post_perform():
                     for call_item in mock_curl.setopt.call_args_list:
