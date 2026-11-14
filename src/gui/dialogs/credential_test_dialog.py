@@ -41,7 +41,22 @@ class _CredentialTestWorker(QThread):
             or ""
         )
 
+        # A host behind a proxy is never contacted directly: the DNS/TCP/TLS
+        # check below bypasses the proxy and would expose the user's IP.
+        skip_reason = None
+        proxy_error = None
         if url:
+            from src.network.service_client import network_check_skip_reason
+            try:
+                skip_reason = network_check_skip_reason(self._host_id)
+            except Exception as e:
+                proxy_error = e
+
+        if proxy_error is not None:
+            emit(f"  ✗ Proxy: {proxy_error}")
+        elif skip_reason:
+            emit(f"→ {skip_reason}")
+        elif url:
             parsed = urlparse(url)
             hostname = parsed.hostname or ""
             port = parsed.port or (443 if parsed.scheme == 'https' else 80)

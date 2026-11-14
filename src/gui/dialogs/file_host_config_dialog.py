@@ -1342,13 +1342,25 @@ class FileHostConfigDialog(QDialog):
     def _run_network_check(self, host_config) -> dict:
         """DNS resolve and TCP connect timing for the host.
 
-        Returns dict with keys: hostname, ip, rtt_ms, error.
+        Returns dict with keys: hostname, ip, rtt_ms, error. When the host
+        connects through a proxy the direct check is skipped (it would bypass
+        the proxy and expose the user's IP) and ``ip`` carries the skip text.
         """
         import socket
         import time as _time
         from urllib.parse import urlparse
+        from src.network.service_client import network_check_skip_reason
 
         result = {'hostname': None, 'ip': None, 'rtt_ms': None, 'error': None}
+
+        try:
+            skip_reason = network_check_skip_reason(self.host_id)
+        except Exception as e:
+            result['error'] = f"Proxy: {e}"
+            return result
+        if skip_reason:
+            result['ip'] = skip_reason
+            return result
 
         url = (getattr(host_config, 'user_info_url', None) or
                getattr(host_config, 'login_url', None) or

@@ -11,7 +11,7 @@ from typing import Callable, Optional
 from src.core.engine import AtomicCounter
 from src.core.file_host_config import HostConfig, get_config_manager
 from src.network.file_host_client import FileHostClient
-from src.proxy.models import ProxyContext
+from src.proxy.models import ProxyContext, ProxyEntry
 from src.proxy.resolver import ProxyResolver
 from src.utils.credentials import decrypt_password, get_credential
 from src.utils.logger import log
@@ -22,6 +22,33 @@ _service_bandwidth_counter = AtomicCounter()
 def get_service_bandwidth_counter() -> AtomicCounter:
     """Return the one counter shared by every service client."""
     return _service_bandwidth_counter
+
+
+def resolve_file_host_proxy(host_id: str) -> Optional[ProxyEntry]:
+    """Return the proxy a file host's API traffic goes through (None = direct).
+
+    A failure to resolve raises; callers must not fall back to a direct
+    connection. Note that None also covers "no proxy configured", while the OS
+    system proxy comes back as a ProxyEntry.
+    """
+    return ProxyResolver().resolve(
+        ProxyContext(category="file_hosts", service_id=host_id, operation="api")
+    )
+
+
+# Shown in place of the DNS/TCP/TLS diagnostics when a host has a proxy.
+NETWORK_CHECK_SKIPPED = "Network check skipped — connects through the host's proxy"
+
+
+def network_check_skip_reason(host_id: str) -> Optional[str]:
+    """Return NETWORK_CHECK_SKIPPED when the host's traffic goes through a proxy.
+
+    The direct DNS/TCP/TLS diagnostic bypasses every proxy (the OS proxy too),
+    so it must not run for such a host: it would show the user's IP, DNS lookup
+    and SNI to the host. Returns None when the host is contacted directly.
+    Raises whatever the proxy resolver raises.
+    """
+    return NETWORK_CHECK_SKIPPED if resolve_file_host_proxy(host_id) is not None else None
 
 
 def build_service_client(
@@ -56,9 +83,7 @@ def build_service_client(
     if not credentials and config.requires_auth:
         raise ValueError(f"No credentials available for {host_id}")
 
-    proxy = ProxyResolver().resolve(
-        ProxyContext(category="file_hosts", service_id=host_id, operation="api")
-    )
+    proxy = resolve_file_host_proxy(host_id)
 
     if log_callback is None:
         def log_callback(message: str, level: str = "info") -> None:

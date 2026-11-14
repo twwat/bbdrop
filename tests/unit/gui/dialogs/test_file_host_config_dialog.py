@@ -1321,6 +1321,150 @@ class TestRunFullTestWithWorker:
         assert not dialog.test_connection_btn.isEnabled()
 
 
+class TestNetworkCheckSkippedWhenProxied:
+    """A host with a proxy must never be contacted directly by the Test buttons."""
+
+    SKIP = "Network check skipped — connects through the host's proxy"
+
+    def _dialog(self, qtbot, mock_host_config, mock_worker_manager, mock_main_widgets):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        return dialog
+
+    def _host_config(self):
+        return Mock(user_info_url="https://example.invalid/me", login_url=None,
+                    upload_endpoint=None, name="TestHost")
+
+    def test_config_dialog_check_skips_when_proxied(self, qtbot, mock_host_config,
+                                                    mock_worker_manager, mock_main_widgets,
+                                                    dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_worker_manager, mock_main_widgets)
+        with patch('src.network.service_client.resolve_file_host_proxy',
+                   return_value=Mock(name="proxy")), \
+             patch('socket.getaddrinfo') as gai, \
+             patch('socket.gethostbyname') as ghbn, \
+             patch('socket.create_connection') as conn:
+            net = dialog._run_network_check(self._host_config())
+
+        gai.assert_not_called()
+        ghbn.assert_not_called()
+        conn.assert_not_called()
+        assert net['ip'] == self.SKIP
+        assert net['error'] is None
+
+    def test_config_dialog_check_runs_when_direct(self, qtbot, mock_host_config,
+                                                  mock_worker_manager, mock_main_widgets,
+                                                  dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_worker_manager, mock_main_widgets)
+        with patch('src.network.service_client.resolve_file_host_proxy', return_value=None), \
+             patch('socket.gethostbyname', return_value='1.2.3.4') as ghbn, \
+             patch('socket.create_connection') as conn:
+            net = dialog._run_network_check(self._host_config())
+
+        ghbn.assert_called_once_with('example.invalid')
+        conn.assert_called_once()
+        assert net['ip'] == '1.2.3.4'
+        assert net['rtt_ms'] is not None
+
+    def test_config_dialog_check_reports_proxy_failure_without_direct_check(
+            self, qtbot, mock_host_config, mock_worker_manager, mock_main_widgets,
+            dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_worker_manager, mock_main_widgets)
+        with patch('src.network.service_client.resolve_file_host_proxy',
+                   side_effect=RuntimeError("pool broken")), \
+             patch('socket.gethostbyname') as ghbn, \
+             patch('socket.create_connection') as conn:
+            net = dialog._run_network_check(self._host_config())
+
+        ghbn.assert_not_called()
+        conn.assert_not_called()
+        assert 'pool broken' in net['error']
+        assert not net['ip']
+
+    def test_standalone_test_shows_skip_and_still_tests_credentials(
+            self, qtbot, mock_host_config, mock_worker_manager, mock_main_widgets,
+            dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_worker_manager, mock_main_widgets)
+        dialog._test_dialog = Mock()
+        client = Mock()
+        client.test_credentials.return_value = {'success': False, 'message': 'nope'}
+        manager = Mock()
+        manager.get_host.return_value = self._host_config()
+
+        with patch('src.network.service_client.resolve_file_host_proxy',
+                   return_value=Mock(name="proxy")), \
+             patch('src.network.service_client.build_service_client', return_value=client), \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch('socket.gethostbyname') as ghbn, \
+             patch('socket.create_connection') as conn:
+            dialog._run_standalone_test("user:pass")
+
+        ghbn.assert_not_called()
+        conn.assert_not_called()
+        dialog._test_dialog.set_network_info.assert_called_once_with(self.SKIP, None)
+        client.test_credentials.assert_called_once()
+
+    def _run_worker(self, config):
+        from src.gui.dialogs.credential_test_dialog import _CredentialTestWorker
+
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'user_info': {'a': 1}}
+        worker = _CredentialTestWorker(config, "testhost", "user:pass")
+        lines = []
+        finished = []
+        worker.log_line.connect(lines.append)
+        worker.finished.connect(finished.append)
+        return worker, client, lines, finished
+
+    def test_credential_test_worker_skips_direct_check_when_proxied(self):
+        worker, client, lines, finished = self._run_worker(self._host_config())
+        with patch('src.network.service_client.resolve_file_host_proxy',
+                   return_value=Mock(name="proxy")), \
+             patch('src.network.service_client.build_service_client', return_value=client), \
+             patch('socket.getaddrinfo') as gai, \
+             patch('socket.gethostbyname') as ghbn, \
+             patch('socket.create_connection') as conn:
+            worker.run()
+
+        gai.assert_not_called()
+        ghbn.assert_not_called()
+        conn.assert_not_called()
+        assert any(self.SKIP in line for line in lines)
+        client.test_credentials.assert_called_once()
+        assert finished[0]['credentials_valid'] is True
+
+    def test_credential_test_worker_runs_direct_check_when_direct(self):
+        worker, client, lines, finished = self._run_worker(self._host_config())
+        with patch('src.network.service_client.resolve_file_host_proxy', return_value=None), \
+             patch('src.network.service_client.build_service_client', return_value=client), \
+             patch('socket.gethostbyname', return_value='1.2.3.4') as ghbn, \
+             patch('socket.create_connection', side_effect=OSError("refused")) as conn:
+            worker.run()
+
+        ghbn.assert_called_once_with('example.invalid')
+        conn.assert_called_once()
+        assert not any(self.SKIP in line for line in lines)
+        client.test_credentials.assert_called_once()
+
+    def test_credential_test_worker_proxy_failure_skips_direct_check(self):
+        worker, client, lines, finished = self._run_worker(self._host_config())
+        with patch('src.network.service_client.resolve_file_host_proxy',
+                   side_effect=RuntimeError("pool broken")), \
+             patch('src.network.service_client.build_service_client',
+                   side_effect=RuntimeError("pool broken")), \
+             patch('socket.gethostbyname') as ghbn, \
+             patch('socket.create_connection') as conn:
+            worker.run()
+
+        ghbn.assert_not_called()
+        conn.assert_not_called()
+        assert any('pool broken' in line for line in lines)
+        assert finished[0]['credentials_valid'] is False
+
+
 # ============================================================================
 # MAIN
 # ============================================================================

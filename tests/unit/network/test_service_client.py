@@ -65,6 +65,38 @@ def test_counter_is_one_process_wide_instance():
     assert get_service_bandwidth_counter() is get_service_bandwidth_counter()
 
 
+def test_resolve_file_host_proxy_uses_api_context(env):
+    from src.network.service_client import resolve_file_host_proxy
+
+    result = resolve_file_host_proxy("katfile")
+
+    assert result is env.proxy
+    env.resolver_cls.return_value.resolve.assert_called_once_with(
+        ProxyContext(category="file_hosts", service_id="katfile", operation="api")
+    )
+
+
+def test_resolve_file_host_proxy_lets_failures_raise(env):
+    from src.network.service_client import resolve_file_host_proxy
+
+    env.resolver_cls.return_value.resolve.side_effect = RuntimeError("pool broken")
+
+    with pytest.raises(RuntimeError, match="pool broken"):
+        resolve_file_host_proxy("katfile")
+
+
+def test_network_check_skip_reason_is_set_only_when_a_proxy_is_in_effect():
+    from src.network.service_client import NETWORK_CHECK_SKIPPED, network_check_skip_reason
+
+    with patch(f"{_NS}.resolve_file_host_proxy", return_value=Mock(name="proxy")):
+        assert network_check_skip_reason("katfile") == NETWORK_CHECK_SKIPPED
+    with patch(f"{_NS}.resolve_file_host_proxy", return_value=None):
+        assert network_check_skip_reason("katfile") is None
+    with patch(f"{_NS}.resolve_file_host_proxy", side_effect=RuntimeError("bad")):
+        with pytest.raises(RuntimeError, match="bad"):
+            network_check_skip_reason("katfile")
+
+
 def test_proxy_context_names_the_host(env):
     build_service_client("katfile")
 
