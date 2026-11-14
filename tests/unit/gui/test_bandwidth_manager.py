@@ -491,6 +491,54 @@ class TestBandwidthManager:
 
         assert blocker.args[0] > 0
 
+    def test_service_traffic_feeds_link_checker_source(
+        self, bandwidth_manager, monkeypatch
+    ):
+        """Bytes counted by service clients show up in the link-checker source."""
+        from src.network.service_client import get_service_bandwidth_counter
+
+        bandwidth_manager._emit_timer.stop()
+        clock = {"now": 100.0}
+        monkeypatch.setattr(time, "time", lambda: clock["now"])
+        calls = []
+        monkeypatch.setattr(
+            bandwidth_manager, "on_link_checker_bandwidth", calls.append
+        )
+
+        bandwidth_manager._emit_aggregated()
+        assert calls == []  # no traffic yet: left to the existing decay
+
+        clock["now"] = 101.0
+        get_service_bandwidth_counter().add(10240)  # 10 KB over 1 s
+        bandwidth_manager._emit_aggregated()
+
+        assert calls == [pytest.approx(10.0)]
+
+        clock["now"] = 102.0
+        bandwidth_manager._emit_aggregated()
+        assert len(calls) == 1  # delta 0: no new sample
+
+    def test_service_traffic_marks_link_checker_source_active(
+        self, bandwidth_manager, monkeypatch
+    ):
+        """The real slot is reached, so the source becomes active with the sample."""
+        from src.network.service_client import get_service_bandwidth_counter
+
+        bandwidth_manager._emit_timer.stop()
+        clock = {"now": 100.0}
+        monkeypatch.setattr(time, "time", lambda: clock["now"])
+
+        bandwidth_manager._link_checker_source.active = False
+        bandwidth_manager._emit_aggregated()
+        assert not bandwidth_manager._link_checker_source.active
+
+        clock["now"] = 101.0
+        get_service_bandwidth_counter().add(10240)
+        bandwidth_manager._emit_aggregated()
+
+        assert bandwidth_manager._link_checker_source.active
+        assert bandwidth_manager._link_checker_source.smoothed_value > 0
+
     # =========================================================================
     # Host Completion and Cleanup Tests
     # =========================================================================

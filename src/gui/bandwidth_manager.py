@@ -23,6 +23,8 @@ from PyQt6.QtCore import (
     pyqtSlot,
 )
 
+from src.network.service_client import get_service_bandwidth_counter
+
 
 class BandwidthSource:
     """Per-source bandwidth tracking with asymmetric EMA smoothing.
@@ -253,6 +255,13 @@ class BandwidthManager(QObject):
         # Session peak tracking
         self._session_peak: float = 0.0
 
+        # Service traffic (file managers, scans, credential tests) is counted in
+        # bytes into one process-wide counter; each tick turns the change since
+        # the last tick into a link-checker sample.
+        self._service_counter = get_service_bandwidth_counter()
+        self._last_service_bytes: int = self._service_counter.get()
+        self._last_service_time: float = time.time()
+
         # Aggregation timer
         self._emit_timer = QTimer(self)
         self._emit_timer.timeout.connect(self._emit_aggregated)
@@ -346,7 +355,12 @@ class BandwidthManager(QObject):
         Called periodically by the emit timer. For inactive sources (or active
         sources that have gone stale), feeds a zero sample on each tick so the
         EMA decays gradually via alpha_down rather than snapping to zero.
+
+        Service-client traffic is sampled first: bytes added to the shared
+        counter since the previous tick become one link-checker sample (KB/s).
         """
+        self._sample_service_traffic()
+
         # Feed a zero sample to any source that is inactive or has not received
         # a real update recently. This drives the EMA toward zero smoothly
         # (audio-style release) instead of instantly excluding the source.
@@ -371,6 +385,22 @@ class BandwidthManager(QObject):
         if total > self._session_peak:
             self._session_peak = total
             self.peak_updated.emit(self._session_peak)
+
+    def _sample_service_traffic(self) -> None:
+        """Feed the link-checker source from the service-client byte counter.
+
+        A tick with no new bytes adds no sample, so the existing stale-source
+        decay in ``_emit_aggregated`` handles it.
+        """
+        now = time.time()
+        current = self._service_counter.get()
+        delta_bytes = current - self._last_service_bytes
+        elapsed = now - self._last_service_time
+        self._last_service_bytes = current
+        self._last_service_time = now
+
+        if delta_bytes > 0 and elapsed > 0:
+            self.on_link_checker_bandwidth(delta_bytes / 1024.0 / elapsed)
 
     def _cleanup_host(self, host_name: str) -> None:
         """Remove a file host source after its cleanup delay.
