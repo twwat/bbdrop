@@ -746,3 +746,26 @@ def ini_qsettings(tmp_path, monkeypatch):
     monkeypatch.setattr('src.gui.dialogs.file_host_config_dialog.QSettings', IniQSettings)
     return IniQSettings
 
+
+@pytest.fixture(autouse=True)
+def _restore_host_registries():
+    """Put the host config singletons back as they were before each test.
+
+    The file- and image-host config managers load assets/hosts from
+    get_project_root() once, the first time anything asks, and the display-
+    name registry caches what they held. A test that fakes the project root
+    (settings dialog, splash screen) and happens to build them first would
+    leave empty managers -- and raw ids instead of display names -- for
+    every later test in the process.
+    """
+    import src.core.file_host_config as file_host_config
+    import src.core.image_host_config as image_host_config
+    import src.core.host_registry as host_registry
+    saved = (file_host_config._config_manager, image_host_config._config_manager,
+             dict(host_registry._DISPLAY_NAMES), dict(host_registry._REVERSE_LOOKUP))
+    yield
+    file_host_config._config_manager, image_host_config._config_manager = saved[0], saved[1]
+    host_registry._DISPLAY_NAMES.clear()
+    host_registry._DISPLAY_NAMES.update(saved[2])
+    host_registry._REVERSE_LOOKUP.clear()
+    host_registry._REVERSE_LOOKUP.update(saved[3])

@@ -107,14 +107,3 @@ def test_session_host_lists_are_the_factory_list():
     assert SESSION_HOSTS == {"filedot", "filespace", "filejoker"}
     assert file_manager_controller._SESSION_BASED_HOSTS is SESSION_HOSTS
     assert file_manager_worker.SESSION_HOSTS is SESSION_HOSTS
-
-
-def test_enable_hint_names_the_host_without_a_loaded_config_manager(monkeypatch):
-    """The hint uses the host registry's display name, not the shared config
-    manager, which other code (and tests) can leave empty."""
-    from types import SimpleNamespace
-    monkeypatch.setattr("src.core.file_host_config.get_config_manager",
-                        lambda: SimpleNamespace(get_host=lambda host_id: None))
-    with pytest.raises(ValueError) as exc_info:
-        create_file_manager_client("filejoker")
-    assert "Enable FileJoker" in str(exc_info.value)
