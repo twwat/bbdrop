@@ -30,7 +30,7 @@ import re
 from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
-from src.network.file_host_client import FileHostClient
+from src.network.file_host_client import FileHostClient, _site_url
 from src.network.file_manager.client import (
     BatchResult,
     FileInfo,
@@ -715,4 +715,6 @@ class XFSWebFileManagerBase(FileManagerClient):
         ]
 
     def get_download_link(self, file_id: str) -> str:
-        return f"{self.LINK_PREFIX}{file_id}"
+        # The site may have moved TLD since LINK_PREFIX was written (Filedot);
+        # login records the live domain and _site_url applies it.
+        return _site_url(f"{self.LINK_PREFIX}{file_id}")

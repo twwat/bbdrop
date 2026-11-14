@@ -487,6 +487,8 @@ class FileManagerDialog(QDialog):
         """
         import webbrowser
 
+        from src.network.file_host_client import _site_url
+
         host_id = self._host_combo.currentData()
         if not host_id:
             return
@@ -494,12 +496,12 @@ class FileManagerDialog(QDialog):
         if selected and len(selected) == 1 and not selected[0].is_folder:
             builder = self._FILE_URL_BUILDERS.get(host_id)
             if builder:
-                webbrowser.open(builder(selected[0].id))
+                webbrowser.open(_site_url(builder(selected[0].id)))
                 return
 
         url = self._MYFILES_URLS.get(host_id, "")
         if url:
-            webbrowser.open(url)
+            webbrowser.open(_site_url(url))
 
     # ------------------------------------------------------------------
     # Lifecycle

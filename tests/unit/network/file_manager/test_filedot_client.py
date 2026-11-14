@@ -674,3 +674,15 @@ def test_scraped_file_carries_metadata_from_regex_match():
     assert files[0].metadata.get("file_code") == "abc123"
     assert files[0].metadata.get("numeric_id") == "1001"
     assert "size_str" in files[0].metadata
+
+
+@pytest.mark.unit
+def test_download_link_uses_live_domain(monkeypatch):
+    """After login follows Filedot to a new TLD, file-manager links use it too."""
+    from src.network import file_host_client
+    from src.network.file_manager.filedot_client import FiledotFileManagerClient
+
+    monkeypatch.setitem(file_host_client._live_hosts, "filedot.to", "filedot.sc")
+    client = FiledotFileManagerClient(file_host_client=object())
+
+    assert client.get_download_link("abc123") == "https://filedot.sc/abc123"
