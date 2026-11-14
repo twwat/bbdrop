@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Optional
 from src.network.file_manager.client import FileManagerClient
 from src.network.file_manager.k2s_client import K2S_API_BASES
 from src.network.service_client import build_service_client
-from src.utils.logger import log
 
 if TYPE_CHECKING:
     from src.network.file_host_client import FileHostClient
@@ -104,22 +103,6 @@ def create_file_manager_client(
         return FilejokerFileManagerClient(file_host_client=file_host_client)
 
     raise ValueError(f"No file manager client for host: {host_id}")
-
-
-def load_auth_token(host_id: str) -> Optional[str]:
-    """Return the host's API key / token, or None when it can't be built.
-
-    Temporary: link scans still call this until they take a service client
-    themselves. It builds the same client the file manager now uses, so the
-    token comes from one place (keyring, token cache, then login).
-    """
-    try:
-        return build_service_client(host_id).auth_token
-    except Exception as e:
-        from src.core.host_registry import get_display_name
-        log(f"{get_display_name(host_id)}: Failed to load credentials: {e}",
-            level="warning", category="file_manager")
-    return None
 
 
 def get_supported_hosts() -> list[str]:

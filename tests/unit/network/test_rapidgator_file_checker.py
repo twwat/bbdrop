@@ -2,14 +2,28 @@
 
 import pytest
 import json
-from unittest.mock import patch, MagicMock
+import pathlib
+from unittest.mock import patch, MagicMock, create_autospec
+from urllib.parse import quote
 
+from src.network.file_host_client import FileHostClient
 from src.network.rapidgator_file_checker import RapidgatorFileChecker
+
+pytestmark = pytest.mark.unit
+
+
+def _fake_fhc(answer=None, status=200, raw=None, token='test-token'):
+    """A FileHostClient fake whose request() keeps the real signature."""
+    fake = create_autospec(FileHostClient, instance=True)
+    fake.auth_token = token
+    body = raw if raw is not None else json.dumps(answer or {}).encode()
+    fake.request.return_value = (status, {}, body)
+    return fake
 
 
 @pytest.fixture
 def checker():
-    return RapidgatorFileChecker(auth_token='test-token')
+    return RapidgatorFileChecker(_fake_fhc())
 
 
 class TestRapidgatorFileCheckerBasic:
@@ -84,3 +98,35 @@ class TestRapidgatorGalleryCheck:
         assert result['online'] == 1
         assert result['offline'] == 1
         assert result['total'] == 2
+
+
+class TestSharedClient:
+    def test_rg_checker_gets_through_shared_client(self):
+        fake = _fake_fhc({"response": [], "status": 200}, token="TOK")
+        checker = RapidgatorFileChecker(fake)
+        urls = ["https://rapidgator.net/file/abc/a.zip",
+                "https://rapidgator.net/file/def/b.zip"]
+
+        assert checker._api_call(urls) == {"response": [], "status": 200}
+
+        fake.request.assert_called_once()
+        args, kwargs = fake.request.call_args
+        assert args == (
+            "GET",
+            "https://rapidgator.net/api/v2/file/check_link?token=TOK&url="
+            + quote(",".join(urls)),
+        )
+        assert kwargs["timeout"] == 30
+        assert kwargs["reauth"] is False
+        assert set(kwargs) == {"timeout", "reauth"}
+
+    def test_rg_checker_non_200_raises(self):
+        checker = RapidgatorFileChecker(_fake_fhc(status=500, raw=b'{}'))
+        with pytest.raises(Exception) as exc_info:
+            checker._api_call(["https://rapidgator.net/file/abc/a.zip"])
+        assert str(exc_info.value) == "API returned HTTP 500"
+
+    def test_checker_opens_no_connection_of_its_own(self):
+        import src.network.rapidgator_file_checker as module
+        source = pathlib.Path(module.__file__).read_text(encoding="utf-8")
+        assert "import pycurl" not in source

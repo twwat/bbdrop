@@ -113,7 +113,7 @@ class TestScanCoordinatorExecution:
         coord._connection_limiter.connection.return_value.__enter__ = Mock()
         coord._connection_limiter.connection.return_value.__exit__ = Mock(return_value=False)
         coord._progress_callback = None
-        coord._credentials = {'keep2share': 'test-token'}
+        coord._api_clients = {'keep2share': Mock(auth_token='test-token')}
         coord._k2s_inventory_by_host = {}
         coord._k2s_storage_by_host = {}
         coord._k2s_lock = threading.Lock()
@@ -128,6 +128,9 @@ class TestScanCoordinatorExecution:
         assert results[0][3] == 'online'  # status field in result tuple
         mock_instance.get_all_files.assert_called_once()
         mock_instance.check_gallery_from_inventory.assert_called_once()
+        # The checker is built on the host's shared client, not a bare token.
+        MockChecker.assert_called_once_with(
+            'https://k2s.cc/api/v2', coord._api_clients['keep2share'])
 
 
 class TestScanCoordinatorCancellation:
@@ -295,25 +298,71 @@ class TestScanCredentialScope:
             return {'gallery_fk': 1, 'host_name': host, 'file_id': 'f',
                     'download_url': 'u'}
 
+        clients = {'keep2share': Mock(name='k2s_client'),
+                   'rapidgator': Mock(name='rg_client')}
+
         with patch('src.processing.scan_coordinator._load_file_host_credentials',
-                   side_effect=lambda hosts: ({h: 'tok' for h in hosts}, {})) as loader, \
+                   side_effect=lambda hosts: ({h: clients[h] for h in hosts}, {})) as loader, \
              patch.object(coord, '_run_job', return_value=[]):
             coord._run_scan([], [upload('keep2share')])
             coord._run_scan([], [upload('keep2share'), upload('rapidgator')])
         assert [c.args[0] for c in loader.call_args_list] == [
             {'keep2share'}, {'rapidgator'}]
-        assert coord._credentials == {'keep2share': 'tok', 'rapidgator': 'tok'}
+        assert coord._api_clients == clients
 
     def test_loader_skips_hosts_not_requested(self):
         from src.processing.scan_coordinator import _load_file_host_credentials
-        with patch('src.network.file_manager.factory.load_auth_token',
-                   return_value='tok') as load_token, \
-             patch('src.network.file_host_client.FileHostClient') as FHC:
-            creds, xfs = _load_file_host_credentials({'keep2share'})
-        assert creds == {'keep2share': 'tok'}
+        client = Mock(auth_token='tok')
+        with patch('src.processing.scan_coordinator.build_service_client',
+                   return_value=client) as build:
+            api_clients, xfs = _load_file_host_credentials({'keep2share'})
+        assert api_clients == {'keep2share': client}
         assert xfs == {}
-        load_token.assert_called_once_with('keep2share')
-        FHC.assert_not_called()
+        build.assert_called_once_with('keep2share')
+
+    def test_loader_builds_every_client_with_the_service_client(self):
+        from src.processing.scan_coordinator import _load_file_host_credentials
+        c1 = Mock(auth_token='tok')
+        c2 = Mock(cookie_jar={'session': 'x'})
+        clients = {'keep2share': c1, 'filedot': c2}
+        with patch('src.processing.scan_coordinator.build_service_client',
+                   side_effect=lambda host_id, **kw: clients[host_id]) as build:
+            result = _load_file_host_credentials({'keep2share', 'filedot'})
+        assert result == ({'keep2share': c1}, {'filedot': c2})
+        assert {c.args[0] for c in build.call_args_list} == {'keep2share', 'filedot'}
+        assert build.call_count == 2
+
+    def test_scan_coordinator_builds_no_counter_of_its_own(self):
+        import pathlib
+        import src.processing.scan_coordinator as module
+        source = pathlib.Path(module.__file__).read_text(encoding='utf-8')
+        assert 'AtomicCounter(' not in source
+
+    def test_loader_skips_session_client_without_cookies(self):
+        from src.processing.scan_coordinator import _load_file_host_credentials
+        empty = Mock(cookie_jar={})
+        with patch('src.processing.scan_coordinator.build_service_client',
+                   return_value=empty),              patch('src.processing.scan_coordinator.log') as mock_log:
+            api_clients, xfs = _load_file_host_credentials({'filedot'})
+        assert xfs == {}
+        assert api_clients == {}
+        messages = [c.args[0] for c in mock_log.call_args_list]
+        assert any(m.endswith('Login did not yield session cookies — skipping')
+                   for m in messages)
+
+    def test_loader_skips_api_host_without_a_token(self):
+        from src.processing.scan_coordinator import _load_file_host_credentials
+        with patch('src.processing.scan_coordinator.build_service_client',
+                   return_value=Mock(auth_token=None)):
+            api_clients, xfs = _load_file_host_credentials({'rapidgator'})
+        assert api_clients == {}
+
+    def test_loader_survives_a_failed_build(self):
+        from src.processing.scan_coordinator import _load_file_host_credentials
+        with patch('src.processing.scan_coordinator.build_service_client',
+                   side_effect=ValueError('No credentials available for keep2share')):
+            api_clients, xfs = _load_file_host_credentials({'keep2share', 'filedot'})
+        assert api_clients == {} and xfs == {}
 
 
 class TestScanLogHostPrefix:

@@ -5,21 +5,31 @@ Supports batch checking up to 10,000 file IDs per call.
 """
 
 import json
-import pycurl
-import certifi
-from io import BytesIO
-from typing import Dict, List, Optional, Any
+from typing import TYPE_CHECKING, Dict, List, Optional, Any
 
-from src.core.constants import CHROME_UA
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 
 class K2SFileChecker:
     """Checks file availability on K2S-family hosts via getFilesInfo API."""
 
-    def __init__(self, api_base: str, auth_token: str, batch_size: int = 10000, timeout: int = 30):
+    def __init__(self, api_base: str, file_host_client: "FileHostClient",
+                 batch_size: int = 10000, timeout: int = 30):
+        """Create the checker.
+
+        Args:
+            api_base: The host's API base URL.
+            file_host_client: The host's shared client. Every request goes
+                through it (the host's proxy, the app's bandwidth counter,
+                same-site redirects) and its ``auth_token`` is the API key.
+            batch_size: File IDs per getFilesInfo call.
+            timeout: Per-request timeout in seconds.
+        """
         self.api_base = api_base.rstrip('/')
-        self.auth_token = auth_token
+        self._http = file_host_client
         self.batch_size = batch_size
         self.timeout = timeout
 
@@ -38,35 +48,22 @@ class K2SFileChecker:
         """
         url = f"{self.api_base}/{endpoint}"
         payload = dict(body)
-        payload['access_token'] = self.auth_token
-        encoded = json.dumps(payload)
+        payload['access_token'] = self._http.auth_token
 
-        curl = pycurl.Curl()
-        response_buffer = BytesIO()
+        status_code, _headers, resp_body = self._http.request(
+            "POST",
+            url,
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(payload).encode("utf-8"),
+            timeout=self.timeout,
+            reauth=False,
+        )
 
-        try:
-            curl.setopt(pycurl.URL, url)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.USERAGENT, CHROME_UA)
-            curl.setopt(pycurl.POST, 1)
-            curl.setopt(pycurl.POSTFIELDS, encoded)
-            curl.setopt(pycurl.HTTPHEADER, ["Content-Type: application/json"])
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
-            curl.setopt(pycurl.TIMEOUT, self.timeout)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
+        if status_code != 200:
+            body_preview = resp_body.decode('utf-8', errors='replace')[:500]
+            raise Exception(f"API returned HTTP {status_code}: {body_preview!r}")
 
-            curl.perform()
-            status_code = curl.getinfo(pycurl.RESPONSE_CODE)
-
-            if status_code != 200:
-                body_preview = response_buffer.getvalue().decode('utf-8', errors='replace')[:500]
-                raise Exception(f"API returned HTTP {status_code}: {body_preview!r}")
-
-            return json.loads(response_buffer.getvalue().decode('utf-8'))
-        finally:
-            curl.close()
+        return json.loads(resp_body.decode('utf-8'))
 
     def get_all_files(self) -> list[dict]:
         """Walk all folders recursively and return a flat list of all file dicts.
@@ -214,32 +211,21 @@ class K2SFileChecker:
             Exception: On HTTP errors or connection failures.
         """
         url = f"{self.api_base}/getFilesInfo"
-        body = json.dumps({"ids": file_ids, "access_token": self.auth_token})
+        body = json.dumps({"ids": file_ids, "access_token": self._http.auth_token})
 
-        curl = pycurl.Curl()
-        response_buffer = BytesIO()
+        status_code, _headers, resp_body = self._http.request(
+            "POST",
+            url,
+            headers={"Content-Type": "application/json"},
+            body=body.encode("utf-8"),
+            timeout=self.timeout,
+            reauth=False,
+        )
 
-        try:
-            curl.setopt(pycurl.URL, url)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.POST, 1)
-            curl.setopt(pycurl.POSTFIELDS, body)
-            curl.setopt(pycurl.HTTPHEADER, ["Content-Type: application/json"])
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
-            curl.setopt(pycurl.TIMEOUT, self.timeout)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
+        if status_code != 200:
+            raise Exception(f"API returned HTTP {status_code}")
 
-            curl.perform()
-            status_code = curl.getinfo(pycurl.RESPONSE_CODE)
-
-            if status_code != 200:
-                raise Exception(f"API returned HTTP {status_code}")
-
-            return json.loads(response_buffer.getvalue().decode('utf-8'))
-        finally:
-            curl.close()
+        return json.loads(resp_body.decode('utf-8'))
 
     def check_files(self, file_ids: List[str]) -> Dict[str, Optional[bool]]:
         """Check availability of files by their IDs.

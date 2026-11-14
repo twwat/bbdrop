@@ -14,13 +14,17 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Optional, Callable, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Any, Optional, Callable, Set, Tuple
 
 from src.network.thumbnail_checker import ThumbnailChecker
 from src.network.k2s_file_checker import K2SFileChecker
 from src.network.rapidgator_file_checker import RapidgatorFileChecker
 from src.network.connection_limiter import ConnectionLimiter
+from src.network.service_client import build_service_client
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 
 # File hosts that use the K2S API (getFilesInfo)
@@ -59,69 +63,39 @@ def _host_label(host_id: str) -> str:
 
 def _load_file_host_credentials(
     host_ids: Set[str],
-) -> tuple[Dict[str, str], Dict[str, Any]]:
-    """Load auth tokens and authenticated FileHostClient instances for the
-    given hosts only — hosts not being scanned are never logged in to.
+) -> "tuple[Dict[str, FileHostClient], Dict[str, FileHostClient]]":
+    """Build the file-host clients for the given hosts only — hosts not being
+    scanned are never logged in to.
 
-    K2S-family and RapidGator tokens come from the file-manager factory's
-    loader (keyring / token cache / RapidGator login). XFS-web hosts
-    (filedot/filespace) get live FileHostClient instances with session login.
+    Every client comes from ``build_service_client``: credentials from the
+    keyring, the host's proxy, and the app's shared bandwidth counter.
 
     Returns:
-        (credentials, xfs_clients):
-        - credentials: host_id -> auth token string (K2S family + RapidGator)
-        - xfs_clients: host_id -> live FileHostClient with session login
-          (Filedot/Filespace; required because XFS-web mgrs delegate
-          HTTP through the live client)
+        (api_clients, xfs_clients):
+        - api_clients: host_id -> client holding an API key / token
+          (K2S family + RapidGator)
+        - xfs_clients: host_id -> live client with a session login
+          (Filedot/Filespace/FileJoker; required because XFS-web mgrs
+          delegate HTTP through the live client)
     """
-    credentials: Dict[str, str] = {}
-    xfs_clients: Dict[str, Any] = {}
+    api_clients: Dict[str, "FileHostClient"] = {}
+    xfs_clients: Dict[str, "FileHostClient"] = {}
 
-    token_hosts = host_ids & (K2S_FAMILY_HOSTS | {'rapidgator'})
-    if token_hosts:
-        from src.network.file_manager.factory import load_auth_token
-        for host_id in sorted(token_hosts):
-            token = load_auth_token(host_id)
-            if token:
-                credentials[host_id] = token
-
-    xfs_hosts = host_ids & XFS_WEB_FAMILY_HOSTS
-    if not xfs_hosts:
-        return credentials, xfs_clients
-
-    try:
-        from src.utils.credentials import get_credential, decrypt_password
-    except ImportError:
-        log("Credentials module not available", level="error", category="scanner")
-        return credentials, xfs_clients
-
-    # XFS-web hosts: session-based — build a live FileHostClient and stash it
-    for host_id in sorted(xfs_hosts):
-        label = _host_label(host_id)
-        encrypted = get_credential(f'file_host_{host_id}_credentials')
-        if not encrypted:
-            continue
+    for host_id in sorted(host_ids & (K2S_FAMILY_HOSTS | {'rapidgator'})):
         try:
-            decrypted = decrypt_password(encrypted)
+            client = build_service_client(host_id)
         except Exception as e:
-            log(f"{label}: Failed to decrypt credentials: {e}",
-                level="warning", category="scanner")
+            log(f"{_host_label(host_id)}: Failed to load credentials: {e}",
+                level="warning", category="file_manager")
             continue
-        if not decrypted:
-            continue
+        if client.auth_token:
+            api_clients[host_id] = client
+
+    # XFS-web hosts: session-based — build a live client and stash it
+    for host_id in sorted(host_ids & XFS_WEB_FAMILY_HOSTS):
+        label = _host_label(host_id)
         try:
-            from src.core.file_host_config import get_config_manager
-            from src.network.file_host_client import FileHostClient
-            from src.core.engine import AtomicCounter
-            config_mgr = get_config_manager()
-            host_cfg = config_mgr.get_host(host_id)
-            if not host_cfg:
-                log(f"{label}: No host config", level="warning", category="scanner")
-                continue
-            client = FileHostClient(
-                host_cfg, AtomicCounter(),
-                credentials=decrypted, host_id=host_id,
-            )
+            client = build_service_client(host_id)
             # Login is performed in __init__ when requires_auth + credentials
             # are present; verify the cookie jar is populated as a sanity check.
             if not client.cookie_jar:
@@ -133,7 +107,7 @@ def _load_file_host_credentials(
             log(f"{label}: Failed to build client: {e}",
                 level="warning", category="scanner")
 
-    return credentials, xfs_clients
+    return api_clients, xfs_clients
 
 
 class ScanCoordinator:
@@ -150,18 +124,18 @@ class ScanCoordinator:
         self,
         store: Any,
         connection_limiter: ConnectionLimiter,
-        credentials: Optional[Dict[str, str]] = None,
+        api_clients: Optional[Dict[str, "FileHostClient"]] = None,
         rename_worker: Any = None,
         progress_callback: Optional[Callable[[str, str, int, int, int, int], None]] = None,
         completion_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self._store = store
         self._connection_limiter = connection_limiter
-        self._credentials = credentials or {}
-        # Injected credentials are used as-is; otherwise each file host's
-        # credentials are loaded the first time a scan covers that host
-        # (the dashboard reuses one coordinator for many scans).
-        self._credentials_injected = bool(credentials)
+        self._api_clients: Dict[str, "FileHostClient"] = api_clients or {}
+        # Injected clients are used as-is; otherwise each file host's client
+        # is built the first time a scan covers that host (the dashboard
+        # reuses one coordinator for many scans).
+        self._clients_injected = bool(api_clients)
         self._credential_hosts_loaded: Set[str] = set()
         self._rename_worker = rename_worker
         self._progress_callback = progress_callback
@@ -178,7 +152,7 @@ class ScanCoordinator:
         # separate account, so we cache per host_id behind one lock.
         self._xfs_inventory_by_host: Dict[str, Dict[str, Any]] = {}
         self._xfs_storage_by_host: Dict[str, int] = {}
-        self._xfs_clients: Dict[str, Any] = {}  # host_id -> live FileHostClient
+        self._xfs_clients: Dict[str, "FileHostClient"] = {}  # host_id -> live client
         self._xfs_lock = threading.Lock()
 
     @property
@@ -263,16 +237,16 @@ class ScanCoordinator:
                 _send_completion({'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
                 return
 
-            # Load credentials and XFS-web clients on the worker thread (these
-            # perform blocking network logins; must never run on the GUI
-            # thread), and only for file hosts this scan covers that earlier
-            # scans haven't loaded. Skipped if credentials were injected.
-            if not self._credentials_injected:
+            # Build the file-host clients on the worker thread (these perform
+            # blocking network logins; must never run on the GUI thread), and
+            # only for file hosts this scan covers that earlier scans haven't
+            # loaded. Skipped if clients were injected.
+            if not self._clients_injected:
                 to_load = ({job.host_id for job in file_jobs}
                            - self._credential_hosts_loaded)
                 if to_load:
-                    creds, xfs = _load_file_host_credentials(to_load)
-                    self._credentials.update(creds)
+                    api, xfs = _load_file_host_credentials(to_load)
+                    self._api_clients.update(api)
                     self._xfs_clients.update(xfs)
                     self._credential_hosts_loaded |= to_load
 
@@ -410,13 +384,13 @@ class ScanCoordinator:
 
     def _run_k2s_job(self, job: HostScanJob) -> List[Tuple]:
         api_base = K2S_API_BASES.get(job.host_id, '')
-        token = self._credentials.get(job.host_id, '')
-        if not api_base or not token:
+        client = self._api_clients.get(job.host_id)
+        if not api_base or client is None:
             log(f"{_host_label(job.host_id)}: Missing API config or credentials",
                 level="warning", category="scanner")
             return []
 
-        checker = K2SFileChecker(api_base=api_base, auth_token=token)
+        checker = K2SFileChecker(api_base, client)
 
         # Each K2S-family host (keep2share/fileboom/tezfiles) has its own file
         # tree, so walk each host's account once and cache it separately.
@@ -474,12 +448,12 @@ class ScanCoordinator:
         return results
 
     def _run_rapidgator_job(self, job: HostScanJob) -> List[Tuple]:
-        token = self._credentials.get('rapidgator', '')
-        if not token:
+        client = self._api_clients.get('rapidgator')
+        if client is None:
             log("Rapidgator: Missing credentials", level="warning", category="scanner")
             return []
 
-        checker = RapidgatorFileChecker(auth_token=token)
+        checker = RapidgatorFileChecker(client)
         results = []
         now = int(time.time())
         gallery_count = len(job.galleries)

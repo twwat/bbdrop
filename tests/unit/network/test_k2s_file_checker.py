@@ -1,16 +1,31 @@
 """Tests for K2SFileChecker — file availability via getFilesInfo API."""
 
-import pytest
-from unittest.mock import patch, Mock
+import json
+import pathlib
 
+import pytest
+from unittest.mock import patch, Mock, create_autospec
+
+from src.network.file_host_client import FileHostClient
 from src.network.k2s_file_checker import K2SFileChecker
+
+pytestmark = pytest.mark.unit
+
+
+def _fake_fhc(answer=None, status=200, raw=None, token='test-token-123'):
+    """A FileHostClient fake whose request() keeps the real signature."""
+    fake = create_autospec(FileHostClient, instance=True)
+    fake.auth_token = token
+    body = raw if raw is not None else json.dumps(answer or {}).encode()
+    fake.request.return_value = (status, {}, body)
+    return fake
 
 
 @pytest.fixture
 def checker():
     return K2SFileChecker(
         api_base='https://k2s.cc/api/v2',
-        auth_token='test-token-123',
+        file_host_client=_fake_fhc(),
     )
 
 
@@ -32,7 +47,7 @@ class TestK2SFileCheckerBasic:
         assert result == {}
 
     def test_api_base_normalization(self):
-        c = K2SFileChecker(api_base='https://k2s.cc/api/v2/', auth_token='tok')
+        c = K2SFileChecker(api_base='https://k2s.cc/api/v2/', file_host_client=_fake_fhc())
         assert not c.api_base.endswith('/')
 
 
@@ -97,7 +112,7 @@ class TestGetAllFiles:
     """Test get_all_files folder walk method."""
 
     def _make_checker(self):
-        return K2SFileChecker(api_base="https://k2s.cc/api/v2", auth_token="fake")
+        return K2SFileChecker(api_base="https://k2s.cc/api/v2", file_host_client=_fake_fhc())
 
     def test_empty_account(self):
         """No folders, no files."""
@@ -187,7 +202,7 @@ class TestCalcStorageUsed:
     """Test calc_storage_used helper."""
 
     def test_sums_available_files(self):
-        checker = K2SFileChecker(api_base="https://k2s.cc/api/v2", auth_token="fake")
+        checker = K2SFileChecker(api_base="https://k2s.cc/api/v2", file_host_client=_fake_fhc())
         files = [
             {'id': 'f1', 'size': 1000, 'is_available': True,
              'extended_info': {'storage_object': 'available'}},
@@ -199,7 +214,7 @@ class TestCalcStorageUsed:
         assert checker.calc_storage_used(files) == 4000
 
     def test_empty_list(self):
-        checker = K2SFileChecker(api_base="https://k2s.cc/api/v2", auth_token="fake")
+        checker = K2SFileChecker(api_base="https://k2s.cc/api/v2", file_host_client=_fake_fhc())
         assert checker.calc_storage_used([]) == 0
 
 
@@ -207,7 +222,7 @@ class TestCheckGalleryFromInventory:
     """Test check_gallery_from_inventory with pre-built inventory."""
 
     def _make_checker(self):
-        return K2SFileChecker(api_base="https://k2s.cc/api/v2", auth_token="fake")
+        return K2SFileChecker(api_base="https://k2s.cc/api/v2", file_host_client=_fake_fhc())
 
     def test_empty_input(self):
         checker = self._make_checker()
@@ -259,3 +274,56 @@ class TestCheckGalleryFromInventory:
             {'f1': 'http://k2s.cc/f1'}, inventory)
         assert result['status'] == 'offline'
         assert result['offline'] == 1
+
+
+class TestSharedClient:
+    """The checker's HTTP goes through the host's shared FileHostClient."""
+
+    def test_k2s_checker_posts_through_shared_client(self):
+        fake = _fake_fhc({"status": "success", "foldersIds": []}, token="KEY")
+        checker = K2SFileChecker("https://k2s.cc/api/v2", fake)
+
+        result = checker._api_post("getFilesList", {"parent": "/"})
+
+        assert result == {"status": "success", "foldersIds": []}
+        fake.request.assert_called_once()
+        args, kwargs = fake.request.call_args
+        assert args == ("POST", "https://k2s.cc/api/v2/getFilesList")
+        assert kwargs["headers"] == {"Content-Type": "application/json"}
+        assert json.loads(kwargs["body"]) == {"parent": "/", "access_token": "KEY"}
+        assert kwargs["timeout"] == 30
+        assert kwargs["reauth"] is False
+        assert set(kwargs) == {"headers", "body", "timeout", "reauth"}
+
+    def test_k2s_checker_non_200_still_raises(self):
+        fake = _fake_fhc(status=500, raw=b'{"message":"boom"}')
+        checker = K2SFileChecker("https://k2s.cc/api/v2", fake)
+        with pytest.raises(Exception) as exc_info:
+            checker._api_post("getFilesList", {})
+        assert str(exc_info.value).startswith("API returned HTTP 500: ")
+        assert "boom" in str(exc_info.value)
+
+    def test_deprecated_api_call_posts_through_shared_client(self):
+        fake = _fake_fhc({"files": []}, token="KEY")
+        checker = K2SFileChecker("https://k2s.cc/api/v2", fake)
+
+        assert checker._api_call(["a", "b"]) == {"files": []}
+
+        args, kwargs = fake.request.call_args
+        assert args == ("POST", "https://k2s.cc/api/v2/getFilesInfo")
+        assert kwargs["headers"] == {"Content-Type": "application/json"}
+        assert json.loads(kwargs["body"]) == {"ids": ["a", "b"], "access_token": "KEY"}
+        assert kwargs["timeout"] == 30
+        assert kwargs["reauth"] is False
+
+    def test_deprecated_api_call_non_200_raises(self):
+        fake = _fake_fhc(status=500, raw=b'{}')
+        checker = K2SFileChecker("https://k2s.cc/api/v2", fake)
+        with pytest.raises(Exception) as exc_info:
+            checker._api_call(["a"])
+        assert str(exc_info.value) == "API returned HTTP 500"
+
+    def test_checker_opens_no_connection_of_its_own(self):
+        import src.network.k2s_file_checker as module
+        source = pathlib.Path(module.__file__).read_text(encoding="utf-8")
+        assert "import pycurl" not in source

@@ -5,13 +5,13 @@ Uses token-based authentication (same token from FileHostClient login).
 """
 
 import json
-import pycurl
-import certifi
-from io import BytesIO
-from typing import Dict, List, Optional, Any
+from typing import TYPE_CHECKING, Dict, List, Optional, Any
 from urllib.parse import quote
 
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 
 class RapidgatorFileChecker:
@@ -20,8 +20,16 @@ class RapidgatorFileChecker:
     API_BASE = 'https://rapidgator.net/api/v2'
     BATCH_SIZE = 25
 
-    def __init__(self, auth_token: str, timeout: int = 30):
-        self.auth_token = auth_token
+    def __init__(self, file_host_client: "FileHostClient", timeout: int = 30):
+        """Create the checker.
+
+        Args:
+            file_host_client: RapidGator's shared client. Every request goes
+                through it (the host's proxy, the app's bandwidth counter,
+                same-site redirects) and its ``auth_token`` is the API token.
+            timeout: Per-request timeout in seconds.
+        """
+        self._http = file_host_client
         self.timeout = timeout
 
     def _api_call(self, urls: List[str]) -> Dict[str, Any]:
@@ -37,29 +45,16 @@ class RapidgatorFileChecker:
             Exception: On HTTP errors or connection failures.
         """
         url_csv = ','.join(urls)
-        api_url = f"{self.API_BASE}/file/check_link?token={self.auth_token}&url={quote(url_csv)}"
+        api_url = f"{self.API_BASE}/file/check_link?token={self._http.auth_token}&url={quote(url_csv)}"
 
-        curl = pycurl.Curl()
-        response_buffer = BytesIO()
+        status_code, _headers, resp_body = self._http.request(
+            "GET", api_url, timeout=self.timeout, reauth=False,
+        )
 
-        try:
-            curl.setopt(pycurl.URL, api_url)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.WRITEDATA, response_buffer)
-            curl.setopt(pycurl.TIMEOUT, self.timeout)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
+        if status_code != 200:
+            raise Exception(f"API returned HTTP {status_code}")
 
-            curl.perform()
-            status_code = curl.getinfo(pycurl.RESPONSE_CODE)
-
-            if status_code != 200:
-                raise Exception(f"API returned HTTP {status_code}")
-
-            return json.loads(response_buffer.getvalue().decode('utf-8'))
-        finally:
-            curl.close()
+        return json.loads(resp_body.decode('utf-8'))
 
     def check_urls(self, urls: List[str]) -> Dict[str, Optional[bool]]:
         """Check availability of multiple URLs, batching into groups of 25.
