@@ -66,7 +66,7 @@ For running from source or building executables, see [Building from source](docs
 |------|------|---------------|---------|-------|
 | **FileBoom** | API | 10 GiB | 20 TiB\* | Multi-step, deduplication |
 | **Filedot** | Session | Varies | 10 TiB | CAPTCHA handling, CSRF protection |
-| **FileJoker** | Session | 15,240 MB | Varies (read from your account) | Email login, storage monitoring |
+| **FileJoker** | Session | 15,240 MB | 50 GB (free account) | Email login, storage monitoring |
 | **Filespace** | Cookie | Varies | 50+ GiB (varies) | Cookie-based auth, storage monitoring |
 | **Katfile** | API | Varies | Varies | Session-based upload |
 | **Keep2Share** | API | 10 GiB | 20 TiB\* | Multi-step, deduplication |

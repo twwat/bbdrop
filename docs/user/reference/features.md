@@ -293,7 +293,7 @@ CREATE TABLE galleries (
 #### 8. **FileJoker** (filejoker.net)
 - **Authentication:** Session login with your account email and password
 - **Max File Size:** 15,240 MB (what FileJoker's upload form stated in November 2026; it may differ by account type)
-- **Storage:** Read from the "Account Usage" line on your **My Files** page, so BBDrop shows the quota FileJoker reports for your account
+- **Storage:** Read from the "Account Usage" line on your **My Files** page, so BBDrop shows the quota FileJoker reports for your account (50 GB on a free account; paid accounts not checked)
 - **Connections:** Up to 2 simultaneous uploads
 - **Features:**
   - Upload server and form fields read from the signed-in upload page
