@@ -1,10 +1,23 @@
 """Tests for RapidgatorFileManagerClient parsers."""
+import json
+from unittest.mock import create_autospec
+
 import pytest
 
+from src.network.file_host_client import FileHostClient
 from src.network.file_manager.rapidgator_client import (
     RapidgatorFileManagerClient,
     _RGAuthError,
 )
+
+
+def _fake_fhc(token="stale", answer=None, status=200, raw=None):
+    """A FileHostClient fake whose request() keeps the real signature."""
+    fake = create_autospec(FileHostClient, instance=True)
+    fake.auth_token = token
+    body = raw if raw is not None else json.dumps(answer or {}).encode()
+    fake.request.return_value = (status, {}, body)
+    return fake
 
 
 def test_parse_file_copies_raw_dict_into_metadata():
@@ -72,7 +85,7 @@ class _FakeCall:
 
 def test_api_call_retries_once_after_refresh():
     client = RapidgatorFileManagerClient(
-        token="stale", refresh_token=lambda: "fresh",
+        _fake_fhc("stale"), refresh_token=lambda: "fresh",
     )
     fake = _FakeCall([_RGAuthError("401"), {"status": 200, "response": {}}])
     client._api_call_once = fake
@@ -86,7 +99,7 @@ def test_api_call_retries_once_after_refresh():
 
 def test_api_call_gives_up_when_refresh_returns_same_token():
     client = RapidgatorFileManagerClient(
-        token="stale", refresh_token=lambda: "stale",
+        _fake_fhc("stale"), refresh_token=lambda: "stale",
     )
     fake = _FakeCall([_RGAuthError("401")])
     client._api_call_once = fake
@@ -98,7 +111,7 @@ def test_api_call_gives_up_when_refresh_returns_same_token():
 
 def test_api_call_gives_up_when_retry_also_fails():
     client = RapidgatorFileManagerClient(
-        token="stale", refresh_token=lambda: "fresh",
+        _fake_fhc("stale"), refresh_token=lambda: "fresh",
     )
     fake = _FakeCall([_RGAuthError("401"), _RGAuthError("401 again")])
     client._api_call_once = fake
@@ -109,7 +122,7 @@ def test_api_call_gives_up_when_retry_also_fails():
 
 
 def test_api_call_raises_runtime_error_when_no_refresh_configured():
-    client = RapidgatorFileManagerClient(token="stale")
+    client = RapidgatorFileManagerClient(_fake_fhc("stale"))
     fake = _FakeCall([_RGAuthError("401")])
     client._api_call_once = fake
 
@@ -132,7 +145,7 @@ def test_api_call_does_not_retry_on_non_auth_errors():
         refresh_calls.append(1)
         return "fresh"
 
-    client = RapidgatorFileManagerClient(token="stale", refresh_token=_refresh)
+    client = RapidgatorFileManagerClient(_fake_fhc("stale"), refresh_token=_refresh)
     fake = _FakeCall([RuntimeError("RG API folder/content returned HTTP 500")])
     client._api_call_once = fake
 
@@ -142,84 +155,63 @@ def test_api_call_does_not_retry_on_non_auth_errors():
     assert refresh_calls == []
 
 
-class _FakeCurl:
-    """Minimal pycurl.Curl stand-in that writes a canned body."""
-
-    def __init__(self, response_body: str, response_code: int = 200):
-        self._body = response_body
-        self._code = response_code
-        self._write_buffer = None
-
-    def setopt(self, option, value):
-        import pycurl
-        if option == pycurl.WRITEDATA:
-            self._write_buffer = value
-
-    def perform(self):
-        if self._write_buffer is not None:
-            self._write_buffer.write(self._body.encode("utf-8"))
-
-    def getinfo(self, option):
-        import pycurl
-        if option == pycurl.RESPONSE_CODE:
-            return self._code
-        return 0
-
-    def close(self):
-        pass
-
-
-def _install_fake_curl(monkeypatch, body: str, code: int = 200):
-    import src.network.file_manager.rapidgator_client as mod
-
-    def _factory():
-        return _FakeCurl(body, code)
-
-    monkeypatch.setattr(mod.pycurl, "Curl", _factory)
-
-
-def test_api_call_once_raises_auth_error_on_inner_401(monkeypatch):
+def test_api_call_once_raises_auth_error_on_inner_401():
     body = (
         '{"status": 401, '
         '"response": {"error": "Session doesn\'t exist. Login to get new token."}}'
     )
-    _install_fake_curl(monkeypatch, body)
-
-    client = RapidgatorFileManagerClient(token="stale")
+    client = RapidgatorFileManagerClient(_fake_fhc("stale", raw=body.encode()))
     with pytest.raises(_RGAuthError):
         client._api_call_once("folder/content")
 
 
-def test_api_call_once_detects_auth_phrase_with_non_401_status(monkeypatch):
+def test_api_call_once_detects_auth_phrase_with_non_401_status():
     """Some older RG endpoints return a different numeric status but
     still embed an auth-error phrase in the message — catch those too."""
     body = (
         '{"status": 500, '
         '"response": {"error": "Invalid token supplied"}}'
     )
-    _install_fake_curl(monkeypatch, body)
-
-    client = RapidgatorFileManagerClient(token="stale")
+    client = RapidgatorFileManagerClient(_fake_fhc("stale", raw=body.encode()))
     with pytest.raises(_RGAuthError):
         client._api_call_once("folder/content")
 
 
-def test_api_call_once_non_auth_500_stays_runtime_error(monkeypatch):
+def test_api_call_once_non_auth_500_stays_runtime_error():
     body = (
         '{"status": 500, '
         '"response": {"error": "Internal server error"}}'
     )
-    _install_fake_curl(monkeypatch, body)
-
-    client = RapidgatorFileManagerClient(token="stale")
+    client = RapidgatorFileManagerClient(_fake_fhc("stale", raw=body.encode()))
     with pytest.raises(RuntimeError) as exc_info:
         client._api_call_once("folder/content")
     assert not isinstance(exc_info.value, _RGAuthError)
 
 
-def test_api_call_once_raises_auth_error_on_outer_401(monkeypatch):
-    _install_fake_curl(monkeypatch, "", code=401)
+def test_api_call_once_raises_auth_error_on_outer_401():
+    client = RapidgatorFileManagerClient(_fake_fhc("stale", status=401, raw=b""))
+    with pytest.raises(_RGAuthError):
+        client._api_call_once("folder/content")
 
-    client = RapidgatorFileManagerClient(token="stale")
+
+def test_rg_api_call_once_uses_shared_client():
+    fake = _fake_fhc("TOK", {"status": 200, "response": {}})
+    client = RapidgatorFileManagerClient(fake)
+    assert client.token == "TOK"
+
+    result = client._api_call_once("folder/content", {"folder_id": "/"})
+
+    assert result == {"status": 200, "response": {}}
+    fake.request.assert_called_once_with(
+        "GET",
+        "https://rapidgator.net/api/v2/folder/content?folder_id=%2F&token=TOK",
+        timeout=30,
+        reauth=False,
+    )
+
+
+def test_rg_401_still_raises_auth_error():
+    fake = _fake_fhc("TOK", status=401, raw=b"")
+    client = RapidgatorFileManagerClient(fake)
     with pytest.raises(_RGAuthError):
         client._api_call_once("folder/content")

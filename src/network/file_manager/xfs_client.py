@@ -11,15 +11,11 @@ Response shape: {"status": 200, "result": ..., "msg": "...", "server_time": "...
 from __future__ import annotations
 
 import json
-import pycurl
-import certifi
 from datetime import datetime, timezone
-from io import BytesIO
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from src.network.file_manager.client import (
-    CHROME_UA,
     BatchResult,
     FileInfo,
     FileListResult,
@@ -29,6 +25,9 @@ from src.network.file_manager.client import (
     OperationResult,
 )
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 # API base URLs per host
 XFS_API_BASES = {
@@ -54,9 +53,18 @@ KATFILE_CAPABILITIES = FileManagerCapabilities(
 class XFSFileManagerClient(FileManagerClient):
     """File manager for XFS-based hosts (Katfile, etc.)."""
 
-    def __init__(self, host_id: str, api_key: str, timeout: int = 30):
+    def __init__(self, host_id: str, file_host_client: "FileHostClient", timeout: int = 30):
+        """Create the client.
+
+        Args:
+            host_id: An XFS API host id (e.g. 'katfile').
+            file_host_client: The host's shared client. All HTTP goes through
+                it (the host's proxy, the app's bandwidth counter, same-site
+                redirects) and its ``auth_token`` is the API key.
+            timeout: Per-request timeout in seconds.
+        """
         self.host_id = host_id
-        self.api_key = api_key
+        self._http = file_host_client
         self.timeout = timeout
         self.api_base = XFS_API_BASES.get(host_id, "").rstrip("/")
         if not self.api_base:
@@ -85,29 +93,15 @@ class XFSFileManagerClient(FileManagerClient):
             RuntimeError: On HTTP or API-level errors.
         """
         query = dict(params or {})
-        query["key"] = self.api_key
+        query["key"] = self._http.auth_token
 
         url = f"{self.api_base}/{endpoint}?{urlencode(query)}"
 
-        curl = pycurl.Curl()
-        buf = BytesIO()
+        status, _headers, resp_body = self._http.request(
+            "GET", url, timeout=self.timeout, reauth=False,
+        )
 
-        try:
-            curl.setopt(pycurl.URL, url)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.USERAGENT, CHROME_UA)
-            curl.setopt(pycurl.WRITEDATA, buf)
-            curl.setopt(pycurl.TIMEOUT, self.timeout)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
-
-            curl.perform()
-            status = curl.getinfo(pycurl.RESPONSE_CODE)
-        finally:
-            curl.close()
-
-        raw = buf.getvalue().decode("utf-8")
+        raw = resp_body.decode("utf-8")
 
         if status != 200:
             raise RuntimeError(f"XFS API {endpoint} returned HTTP {status}")

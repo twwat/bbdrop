@@ -1,16 +1,20 @@
 """Factory for creating file manager clients.
 
 Routes host_id to the appropriate FileManagerClient subclass.
-Handles credential loading from the OS keyring.
+API-key hosts get a shared service client (keyring credentials, the host's proxy).
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from src.network.file_manager.client import FileManagerClient
 from src.network.file_manager.k2s_client import K2S_API_BASES
+from src.network.service_client import build_service_client
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 # Host IDs that support file management
 K2S_FAMILY = set(K2S_API_BASES.keys())
@@ -23,7 +27,6 @@ SUPPORTED_HOSTS = K2S_FAMILY | {"rapidgator", "katfile"} | SESSION_HOSTS
 
 def create_file_manager_client(
     host_id: str,
-    auth_token: Optional[str] = None,
     *,
     file_host_client: Optional["FileHostClient"] = None,
 ) -> FileManagerClient:
@@ -31,11 +34,13 @@ def create_file_manager_client(
 
     Args:
         host_id: Host identifier (e.g. 'keep2share', 'rapidgator').
-        auth_token: Pre-decrypted auth token/API key. If None, loads from keyring.
-        file_host_client: Required for filedot and filespace — the running
-            upload worker's FileHostClient. The file manager client delegates
-            all HTTP to it so proxy, bandwidth counter, session reuse, and
-            reauth flow through the same pipeline as uploads.
+        file_host_client: Required for filedot, filespace and filejoker — the
+            running upload worker's FileHostClient. The file manager client
+            delegates all HTTP to it so proxy, bandwidth counter, session
+            reuse, and reauth flow through the same pipeline as uploads. For
+            the API hosts (K2S family, RapidGator, Katfile) it is optional:
+            without it a service client is built from the keyring, with the
+            host's proxy and the app's bandwidth counter.
 
     Returns:
         A FileManagerClient instance.
@@ -58,28 +63,28 @@ def create_file_manager_client(
             "manager uses the upload worker's session."
         )
 
-    # Load credentials for hosts that still use the keyring-based path
-    # (k2s family, rapidgator, katfile). Session-based hosts short-
-    # circuited above via the SESSION_HOSTS guard.
-    if not auth_token and host_id not in SESSION_HOSTS:
-        auth_token = load_auth_token(host_id)
-    if not auth_token and host_id not in SESSION_HOSTS:
-        raise ValueError(f"No credentials available for {host_id}")
+    # API hosts (k2s family, rapidgator, katfile) don't need a worker: build
+    # the host's client from the keyring (raises ValueError without credentials).
+    if host_id not in SESSION_HOSTS:
+        fhc = file_host_client or build_service_client(host_id)
 
-    if host_id in K2S_FAMILY:
-        from src.network.file_manager.k2s_client import K2SFileManagerClient
-        return K2SFileManagerClient(host_id=host_id, access_token=auth_token)
+        if host_id in K2S_FAMILY:
+            from src.network.file_manager.k2s_client import K2SFileManagerClient
+            return K2SFileManagerClient(host_id=host_id, file_host_client=fhc)
 
-    if host_id == "rapidgator":
-        from src.network.file_manager.rapidgator_client import RapidgatorFileManagerClient
-        return RapidgatorFileManagerClient(
-            token=auth_token,
-            refresh_token=_refresh_rapidgator_token,
-        )
+        if host_id == "rapidgator":
+            from src.network.file_manager.rapidgator_client import RapidgatorFileManagerClient
 
-    if host_id == "katfile":
-        from src.network.file_manager.xfs_client import XFSFileManagerClient
-        return XFSFileManagerClient(host_id="katfile", api_key=auth_token)
+            def _refresh_token() -> Optional[str]:
+                # Clears the cached token, logs in again, stores the new one.
+                fhc._refresh_auth_token()
+                return fhc.auth_token
+
+            return RapidgatorFileManagerClient(fhc, refresh_token=_refresh_token)
+
+        if host_id == "katfile":
+            from src.network.file_manager.xfs_client import XFSFileManagerClient
+            return XFSFileManagerClient(host_id="katfile", file_host_client=fhc)
 
     if host_id == "filespace":
         from src.network.file_manager.filespace_client import FilespaceFileManagerClient
@@ -102,81 +107,19 @@ def create_file_manager_client(
 
 
 def load_auth_token(host_id: str) -> Optional[str]:
-    """Load and decrypt auth token from OS keyring.
+    """Return the host's API key / token, or None when it can't be built.
 
-    For K2S-family and Katfile (api_key auth), the decrypted credential IS the token.
-    For RapidGator (token_login), tries token cache first, then logs in.
+    Temporary: link scans still call this until they take a service client
+    themselves. It builds the same client the file manager now uses, so the
+    token comes from one place (keyring, token cache, then login).
     """
-    if host_id == "rapidgator":
-        return _load_rapidgator_token()
-
     try:
-        from src.utils.credentials import get_credential, decrypt_password
-
-        encrypted = get_credential(f"file_host_{host_id}_credentials")
-        if encrypted:
-            return decrypt_password(encrypted)
+        return build_service_client(host_id).auth_token
     except Exception as e:
         from src.core.host_registry import get_display_name
         log(f"{get_display_name(host_id)}: Failed to load credentials: {e}",
             level="warning", category="file_manager")
-
     return None
-
-
-def _load_rapidgator_token() -> Optional[str]:
-    """Load RapidGator token — cache first, then login with stored credentials."""
-    try:
-        from src.network.token_cache import get_token_cache
-        cached = get_token_cache().get_token("rapidgator")
-        if cached:
-            return cached
-    except Exception:
-        pass
-
-    # Fall back to login
-    try:
-        from src.utils.credentials import get_credential, decrypt_password
-        encrypted = get_credential("file_host_rapidgator_credentials")
-        if not encrypted:
-            return None
-
-        decrypted = decrypt_password(encrypted)
-        if not decrypted:
-            return None
-
-        from src.core.file_host_config import get_config_manager
-        config_mgr = get_config_manager()
-        rg_config = config_mgr.get_host("rapidgator")
-        if not rg_config:
-            return None
-
-        from src.network.file_host_client import FileHostClient
-        from src.core.engine import AtomicCounter
-        client = FileHostClient(rg_config, AtomicCounter(),
-                                credentials=decrypted, host_id="rapidgator")
-        if client.auth_token:
-            return client.auth_token
-    except Exception as e:
-        log(f"Rapidgator: Failed to get token: {e}",
-            level="warning", category="file_manager")
-
-    return None
-
-
-def _refresh_rapidgator_token() -> Optional[str]:
-    """Clear the cached RG token and re-login via stored credentials.
-
-    Passed to RapidgatorFileManagerClient as the refresh callback: the
-    client invokes it when a request fails with "Session doesn't exist"
-    / HTTP 401, then retries the request with the returned token.
-    """
-    try:
-        from src.network.token_cache import get_token_cache
-        get_token_cache().clear_token("rapidgator")
-    except Exception:
-        pass
-    return _load_rapidgator_token()
 
 
 def get_supported_hosts() -> list[str]:

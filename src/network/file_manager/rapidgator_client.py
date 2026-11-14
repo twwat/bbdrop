@@ -8,15 +8,11 @@ download counts, and access mode changes.
 from __future__ import annotations
 
 import json
-import pycurl
-import certifi
 from datetime import datetime, timezone
-from io import BytesIO
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 from urllib.parse import urlencode
 
 from src.network.file_manager.client import (
-    CHROME_UA,
     BatchResult,
     FileInfo,
     FileListResult,
@@ -27,6 +23,9 @@ from src.network.file_manager.client import (
     RemoteJobStatus,
 )
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 API_BASE = "https://rapidgator.net/api/v2"
 
@@ -78,22 +77,26 @@ class RapidgatorFileManagerClient(FileManagerClient):
 
     def __init__(
         self,
-        token: str,
+        file_host_client: "FileHostClient",
         timeout: int = 30,
         refresh_token: Optional[Callable[[], Optional[str]]] = None,
     ):
         """Create the client.
 
         Args:
-            token: Initial RG API v2 token.
+            file_host_client: RapidGator's shared client. All HTTP goes
+                through it (the host's proxy, the app's bandwidth counter,
+                same-site redirects); its ``auth_token`` is the initial
+                RG API v2 token.
             timeout: Per-request timeout in seconds.
             refresh_token: Optional callable returning a fresh token. Invoked
                 once per request on auth failure ("Session doesn't exist" /
                 HTTP 401). When it returns a new token, the failed call is
-                retried once. The factory wires this up to clear the token
-                cache and re-login via FileHostClient.
+                retried once. The factory wires this up to the client's own
+                token refresh (clear the cache, log in again).
         """
-        self.token = token
+        self._http = file_host_client
+        self.token = file_host_client.auth_token
         self.timeout = timeout
         self._refresh_token = refresh_token
 
@@ -138,25 +141,11 @@ class RapidgatorFileManagerClient(FileManagerClient):
 
         url = f"{API_BASE}/{endpoint}?{urlencode(query)}"
 
-        curl = pycurl.Curl()
-        buf = BytesIO()
+        status, _headers, resp_body = self._http.request(
+            "GET", url, timeout=self.timeout, reauth=False,
+        )
 
-        try:
-            curl.setopt(pycurl.URL, url)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.USERAGENT, CHROME_UA)
-            curl.setopt(pycurl.WRITEDATA, buf)
-            curl.setopt(pycurl.TIMEOUT, self.timeout)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
-
-            curl.perform()
-            status = curl.getinfo(pycurl.RESPONSE_CODE)
-        finally:
-            curl.close()
-
-        raw = buf.getvalue().decode("utf-8")
+        raw = resp_body.decode("utf-8")
 
         if status == 401:
             raise _RGAuthError(f"RG API {endpoint} HTTP 401")

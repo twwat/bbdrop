@@ -8,14 +8,10 @@ from __future__ import annotations
 
 import copy
 import json
-import pycurl
-import certifi
 from datetime import datetime, timezone
-from io import BytesIO
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from src.network.file_manager.client import (
-    CHROME_UA,
     BatchResult,
     FileInfo,
     FileListResult,
@@ -26,6 +22,9 @@ from src.network.file_manager.client import (
     RemoteJobStatus,
 )
 from src.utils.logger import log
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
 
 # API base URLs per host
 K2S_API_BASES = {
@@ -62,9 +61,18 @@ K2S_CAPABILITIES = FileManagerCapabilities(
 class K2SFileManagerClient(FileManagerClient):
     """File manager for Keep2Share, TezFiles, and FileBoom via API v2."""
 
-    def __init__(self, host_id: str, access_token: str, timeout: int = 30):
+    def __init__(self, host_id: str, file_host_client: "FileHostClient", timeout: int = 30):
+        """Create the client.
+
+        Args:
+            host_id: One of the K2S-family host ids.
+            file_host_client: The host's shared client. All HTTP goes through
+                it (the host's proxy, the app's bandwidth counter, same-site
+                redirects) and its ``auth_token`` is the API key.
+            timeout: Per-request timeout in seconds.
+        """
         self.host_id = host_id
-        self.access_token = access_token
+        self._http = file_host_client
         self.timeout = timeout
         self.api_base = K2S_API_BASES.get(host_id, "").rstrip("/")
         if not self.api_base:
@@ -89,30 +97,18 @@ class K2SFileManagerClient(FileManagerClient):
         """
         url = f"{self.api_base}/{endpoint}"
         payload = dict(body or {})
-        payload["access_token"] = self.access_token
+        payload["access_token"] = self._http.auth_token
 
-        curl = pycurl.Curl()
-        buf = BytesIO()
+        status, _headers, resp_body = self._http.request(
+            "POST",
+            url,
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(payload).encode("utf-8"),
+            timeout=self.timeout,
+            reauth=False,
+        )
 
-        try:
-            curl.setopt(pycurl.URL, url)
-            curl.setopt(pycurl.CAINFO, certifi.where())
-            curl.setopt(pycurl.SSL_VERIFYPEER, 1)
-            curl.setopt(pycurl.SSL_VERIFYHOST, 2)
-            curl.setopt(pycurl.POST, 1)
-            curl.setopt(pycurl.POSTFIELDS, json.dumps(payload))
-            curl.setopt(pycurl.HTTPHEADER, ["Content-Type: application/json"])
-            curl.setopt(pycurl.USERAGENT, CHROME_UA)
-            curl.setopt(pycurl.WRITEDATA, buf)
-            curl.setopt(pycurl.TIMEOUT, self.timeout)
-            curl.setopt(pycurl.FOLLOWLOCATION, True)
-
-            curl.perform()
-            status = curl.getinfo(pycurl.RESPONSE_CODE)
-        finally:
-            curl.close()
-
-        raw = buf.getvalue().decode("utf-8")
+        raw = resp_body.decode("utf-8")
 
         if status not in (200, 201, 202):
             # Include response body for diagnostics

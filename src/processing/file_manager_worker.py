@@ -82,7 +82,6 @@ class FileManagerWorker(QThread):
                 - op_id: str — unique ID for matching response to request
                 - action: str — operation name (list_files, list_folders, etc.)
                 - host_id: str — target host
-                - auth_token: str (optional) — pre-decrypted token
                 - ... action-specific params
         """
         self._queue.put(operation)
@@ -103,17 +102,15 @@ class FileManagerWorker(QThread):
     # Client management
     # ------------------------------------------------------------------
 
-    def _get_client(self, host_id: str, auth_token: Optional[str] = None, *,
+    def _get_client(self, host_id: str, *,
                     file_host_client: Optional[Any] = None) -> FileManagerClient:
         # Session-based hosts: never cache — always
         # construct fresh from the passed FileHostClient so the shared
         # cookie jar stays current.
         if host_id in SESSION_HOSTS and file_host_client is not None:
             return create_file_manager_client(host_id, file_host_client=file_host_client)
-        if host_id not in self._clients or auth_token:
-            self._clients[host_id] = create_file_manager_client(
-                host_id, auth_token=auth_token
-            )
+        if host_id not in self._clients:
+            self._clients[host_id] = create_file_manager_client(host_id)
         return self._clients[host_id]
 
     # ------------------------------------------------------------------
@@ -124,10 +121,9 @@ class FileManagerWorker(QThread):
         action = op["action"]
         op_id = op.get("op_id", "unknown")
         host_id = op["host_id"]
-        auth_token = op.get("auth_token")
         file_host_client = op.get("file_host_client")
         file_host_worker = op.get("file_host_worker")
-        client = self._get_client(host_id, auth_token, file_host_client=file_host_client)
+        client = self._get_client(host_id, file_host_client=file_host_client)
 
         handler = getattr(self, f"_do_{action}", None)
         if handler is None:

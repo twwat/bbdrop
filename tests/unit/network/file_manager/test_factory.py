@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import create_autospec, patch
 
 import pytest
+
+from src.network.file_host_client import FileHostClient
 
 from src.network.file_manager.factory import create_file_manager_client
 from src.network.file_manager.filedot_client import FiledotFileManagerClient
@@ -19,7 +22,8 @@ class _StubFileHostClient:
     """Minimal duck-type stub; no network calls made in factory tests."""
 
     def request(self, method, url, *, headers=None, body=None,
-                follow_redirects=True, count_bandwidth=True, timeout=60):
+                follow_redirects=True, count_bandwidth=True, timeout=60,
+                reauth=True):
         return 200, {}, b""
 
 
@@ -56,32 +60,66 @@ def test_factory_accepts_filespace_with_client():
     assert isinstance(client, FilespaceFileManagerClient)
 
 
-def test_factory_api_hosts_unchanged():
-    """API-key hosts (keep2share, katfile) still work without file_host_client."""
+def _fake_service_client(token="KEY"):
+    fake = create_autospec(FileHostClient, instance=True)
+    fake.auth_token = token
+    return fake
+
+
+@pytest.mark.parametrize("host_id", ["keep2share", "tezfiles", "fileboom", "katfile", "rapidgator"])
+def test_factory_api_hosts_use_service_client(host_id):
+    """API-key hosts are built from the shared service client for the host."""
+    fake = _fake_service_client()
     with patch(
-        "src.network.file_manager.factory.load_auth_token",
-        return_value="fake_token",
+        "src.network.file_manager.factory.build_service_client",
+        return_value=fake,
+    ) as build:
+        client = create_file_manager_client(host_id)
+    build.assert_called_once_with(host_id)
+    assert client._http is fake
+
+
+def test_factory_rg_refresh_uses_client_refresh():
+    """RapidGator's refresh callback is the client's own token refresh."""
+    fake = _fake_service_client("old")
+
+    def _refresh():
+        fake.auth_token = "new"
+
+    fake._refresh_auth_token.side_effect = _refresh
+    with patch(
+        "src.network.file_manager.factory.build_service_client",
+        return_value=fake,
     ):
-        k2s_client = create_file_manager_client("keep2share")
-        assert k2s_client is not None
+        client = create_file_manager_client("rapidgator")
+    assert client.token == "old"
+    assert client._refresh_token() == "new"
+    fake._refresh_auth_token.assert_called_once_with()
 
-        katfile_client = create_file_manager_client("katfile")
-        assert katfile_client is not None
+
+def test_factory_reuses_given_client():
+    fake = _fake_service_client()
+    with patch(
+        "src.network.file_manager.factory.build_service_client",
+    ) as build:
+        client = create_file_manager_client("keep2share", file_host_client=fake)
+    build.assert_not_called()
+    assert client._http is fake
 
 
-def test_rapidgator_login_fallback_builds_client():
-    """With no cached token, the RG login fallback must construct a real
-    FileHostClient (autospec enforces the constructor signature)."""
-    from src.network.file_manager.factory import load_auth_token
-    with patch("src.network.token_cache.get_token_cache") as gtc, \
-         patch("src.utils.credentials.get_credential", return_value="enc"), \
-         patch("src.utils.credentials.decrypt_password", return_value="u:p"), \
-         patch("src.core.file_host_config.get_config_manager"), \
-         patch("src.network.file_host_client.FileHostClient",
-               autospec=True) as FHC:
-        gtc.return_value.get_token.return_value = None
-        FHC.return_value.auth_token = "tok"
-        assert load_auth_token("rapidgator") == "tok"
+def test_factory_no_credentials_error_comes_from_service_client():
+    with patch(
+        "src.network.file_manager.factory.build_service_client",
+        side_effect=ValueError("No credentials available for keep2share"),
+    ):
+        with pytest.raises(ValueError, match="credentials"):
+            create_file_manager_client("keep2share")
+
+
+def test_no_file_manager_module_opens_its_own_connection():
+    root = Path(__file__).resolve().parents[4] / "src" / "network" / "file_manager"
+    for name in ("k2s_client.py", "rapidgator_client.py", "xfs_client.py"):
+        assert "import pycurl" not in (root / name).read_text(encoding="utf-8"), name
 
 
 def test_factory_rejects_filejoker_without_client():
