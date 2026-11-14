@@ -5,7 +5,7 @@
 **Version:** v0.9.0
 **Feature:** Secure storage and management of passwords and authentication keys
 **Storage:** Fernet encryption (AES-128-CBC + HMAC-SHA256) with CSPRNG master key, stored in OS Keyring
-**Supported Hosts:** 2 image hosts (IMX.to, TurboImageHost) + 7 file hosts
+**Supported Hosts:** 2 image hosts (IMX.to, TurboImageHost) + 8 file hosts
 **Last Updated:** 2026-02-13
 
 ---
@@ -100,7 +100,7 @@ BBDrop handles four types of credentials, each with different authentication met
 
 ### 4. Session-Based Cookies
 
-**Hosts:** Filedot (filedot.to), Filespace (filespace.com)
+**Hosts:** Filedot (filedot.to), FileJoker (filejoker.net), Filespace (filespace.com)
 
 **What it is:** Username/password for session-based login with optional CAPTCHA.
 
@@ -179,7 +179,7 @@ open /Applications/Utilities/Keychain\ Access.app
 4. Enter credentials:
    - **API Key hosts** (Fileboom, Keep2Share, Tezfiles, Katfile): Paste API key
    - **Token Login** (Rapidgator): Enter `username:password`
-   - **Session-Based** (Filedot, Filespace): Enter `username:password`
+   - **Session-Based** (Filedot, FileJoker, Filespace): Enter `username:password` (for FileJoker, the username is your account email)
 5. Click **Test Connection**
 
 ### Step 3: Test Connection

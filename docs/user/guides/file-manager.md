@@ -31,17 +31,17 @@ Folder listings are cached for 60 seconds. Press F5 to force a refresh.
 
 Not all operations are available on every host. The toolbar and context menu show only what the current host supports.
 
-| Operation | K2S / TezFiles / FileBoom | RapidGator | Katfile | Filespace | Filedot |
-|---|---|---|---|---|---|
-| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) |
-| Create folder | Yes | Yes | Yes | Yes | — |
-| Rename | Yes | Yes | Yes | Yes | — |
-| Move | Yes (batch) | Yes | Yes | Yes | — |
-| Copy | — | Yes | Clone | Clone | — |
-| Delete | Yes | Yes | Yes | Yes | Yes |
-| Trash / restore | — | Yes | — | — | — |
-| Remote URL upload | Yes | Yes | — | — | — |
-| File properties | — | — | — | — | Yes |
+| Operation | K2S / TezFiles / FileBoom | RapidGator | Katfile | Filespace | Filedot | FileJoker |
+|---|---|---|---|---|---|---|
+| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) | Yes (scraping) |
+| Create folder | Yes | Yes | Yes | Yes | — | Yes |
+| Rename | Yes | Yes | Yes | Yes | — | Yes |
+| Move | Yes (batch) | Yes | Yes | Yes | — | Yes |
+| Copy | — | Yes | Clone | Clone | — | — |
+| Delete | Yes | Yes | Yes | Yes | Yes | Yes |
+| Trash / restore | — | Yes | — | — | — | — |
+| Remote URL upload | Yes | Yes | — | — | — | — |
+| File properties | — | — | — | — | Yes | — |
 
 ### Rename
 
@@ -93,6 +93,7 @@ The file manager uses the same credentials as the upload workers. No separate lo
 | Katfile | API key |
 | Filespace | API key for browsing; session cookie for delete |
 | Filedot | Session cookie (web scraping) |
+| FileJoker | Session cookie (web scraping); uses the upload worker's login, so enable FileJoker in **File Hosts** settings first |
 
 ---
 

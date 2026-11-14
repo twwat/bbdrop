@@ -21,7 +21,7 @@ graph TD
     end
 
     image_hosts[/"IMX.to · Pixhost · TurboImageHost"/]
-    file_hosts[/"RapidGator · Keep2Share · FileBoom<br/>TezFiles · Filedot · Filespace · Katfile"/]
+    file_hosts[/"RapidGator · Keep2Share · FileBoom<br/>TezFiles · Filedot · FileJoker · Filespace · Katfile"/]
     keyring[("OS Keyring")]
 
     user --> gui
@@ -65,7 +65,7 @@ graph TD
   `PixhostClient` use pycurl with thread-local handles.
 
 - **File Host Client** (`src/network/file_host_client.py`) --- a single
-  pycurl-based client that handles all 7 file hosts. Upload flow, auth method,
+  pycurl-based client that handles all 8 file hosts. Upload flow, auth method,
   and response parsing are configured declaratively via JSON files in
   `assets/hosts/`.
 

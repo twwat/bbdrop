@@ -35,7 +35,7 @@ For running from source or building executables, see [Building from source](docs
 ## Features
 
 - **Upload engine** -- concurrent workers, drag-and-drop queue, batch processing, resume, duplicate detection, and real-time progress tracking
-- **Multi-host pipeline** -- 3 image hosts and 7 file hosts through a host-agnostic architecture; queue a gallery once, upload everywhere
+- **Multi-host pipeline** -- 3 image hosts and 8 file hosts through a host-agnostic architecture; queue a gallery once, upload everywhere
 - **File manager** -- in-app browser for remote file hosts; browse, rename, move, copy, delete, trash, and submit remote URL uploads across all supported hosts
 - **BBCode templates** -- 18+ placeholders, conditional blocks (`[if]...[else]...[/if]`), multiple templates, hot-swap without restarting
 - **Cover photos** -- automatic detection by filename pattern, dimensions, or file size; multi-cover support with deduplication, max-cover limiting, and per-host cover galleries
@@ -66,6 +66,7 @@ For running from source or building executables, see [Building from source](docs
 |------|------|---------------|---------|-------|
 | **FileBoom** | API | 10 GiB | 20 TiB\* | Multi-step, deduplication |
 | **Filedot** | Session | Varies | 10 TiB | CAPTCHA handling, CSRF protection |
+| **FileJoker** | Session | 15,240 MB | Varies (read from your account) | Email login, storage monitoring |
 | **Filespace** | Cookie | Varies | 50+ GiB (varies) | Cookie-based auth, storage monitoring |
 | **Katfile** | API | Varies | Varies | Session-based upload |
 | **Keep2Share** | API | 10 GiB | 20 TiB\* | Multi-step, deduplication |

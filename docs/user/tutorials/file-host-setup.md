@@ -6,7 +6,7 @@ In this tutorial, you enable a file host so that BBDrop automatically creates a 
 
 - BBDrop installed and running.
 - At least one image host configured and enabled (see [Setting Up IMX.to](imx-setup.md) or the [Quick Start](../getting-started/quick-start.md)).
-- An account on at least one file host. This tutorial uses **Keep2Share** as the example. The same steps apply to RapidGator, FileBoom, TezFiles, Filedot, Filespace, and KatFile --- though some hosts use username/password instead of an API key.
+- An account on at least one file host. This tutorial uses **Keep2Share** as the example. The same steps apply to RapidGator, FileBoom, TezFiles, Filedot, FileJoker, Filespace, and KatFile --- though some hosts use username/password instead of an API key. FileJoker signs in with your account email as the username.
 
 ## Step 1: Open the file host configuration
 

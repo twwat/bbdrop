@@ -8,7 +8,7 @@ Different hosts use different authentication mechanisms. These are host-imposed 
 
 - **API key auth** -- The host issues a permanent API key. BBDrop stores it encrypted and sends it with each request. No login step is needed. (Example: IMX.to API key mode.)
 - **Token-based login** -- BBDrop sends a username and password to the host's login endpoint and receives a session token. The token is cached (encrypted) with a configurable TTL and refreshed automatically when it expires. (Example: RapidGator, Keep2Share.)
-- **Session-based login** -- BBDrop posts credentials to a login form and receives session cookies. The cookies are reused across uploads within the same session. (Example: Filedot, Filespace.)
+- **Session-based login** -- BBDrop posts credentials to a login form and receives session cookies. The cookies are reused across uploads within the same session. (Example: Filedot, FileJoker, Filespace.)
 
 In all three cases, the underlying credential (API key or username/password pair) is stored using the same encryption layer described below. Session cookies and tokens are auth artifacts obtained from credentials -- they are cached for performance but regenerated when they expire.
 

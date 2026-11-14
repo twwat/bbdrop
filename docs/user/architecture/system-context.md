@@ -5,8 +5,8 @@ with it, the external services it uploads to, and the platform services it
 depends on.
 
 BBDrop communicates with three image hosts (IMX.to, Pixhost, TurboImageHost) and
-seven file hosts (RapidGator, Keep2Share, FileBoom, TezFiles, Filedot,
-Filespace, Katfile). IMX.to is accessed via `requests` over its JSON REST API;
+eight file hosts (RapidGator, Keep2Share, FileBoom, TezFiles, Filedot,
+FileJoker, Filespace, Katfile). IMX.to is accessed via `requests` over its JSON REST API;
 all other hosts use `pycurl` for bandwidth tracking and connection control. An
 optional proxy or Tor layer can route traffic through HTTP, SOCKS4, or SOCKS5
 proxies.
@@ -28,6 +28,7 @@ graph TD
         fileboom["FileBoom"]
         tezfiles["TezFiles"]
         filedot["Filedot"]
+        filejoker["FileJoker"]
         filespace["Filespace"]
         katfile["Katfile"]
     end
@@ -44,13 +45,14 @@ graph TD
     bbdrop -- "uploads files" --> fileboom
     bbdrop -- "uploads files" --> tezfiles
     bbdrop -- "uploads files" --> filedot
+    bbdrop -- "uploads files" --> filejoker
     bbdrop -- "uploads files" --> filespace
     bbdrop -- "uploads files" --> katfile
     bbdrop -- "stores/retrieves credentials" --> keyring
     bbdrop -.-> |"optional"| proxy
 ```
 
-The seven file hosts share a single `FileHostClient` implementation driven by
+The eight file hosts share a single `FileHostClient` implementation driven by
 JSON configuration files (`assets/hosts/*.json`). Each host's upload flow,
 authentication method, and response parsing are defined declaratively rather
 than in host-specific code.

@@ -7,7 +7,7 @@
 
 BBDrop stores credentials for 10+ hosts: API keys (IMX.to, RapidGator),
 username/password pairs (TurboImageHost, Keep2Share, FileBoom, TezFiles,
-Filedot, Filespace, Katfile), and proxy passwords. These credentials must be:
+Filedot, FileJoker, Filespace, Katfile), and proxy passwords. These credentials must be:
 
 - **Encrypted at rest** --- plaintext credentials in config files are
   unacceptable.

@@ -168,9 +168,9 @@ CREATE TABLE galleries (
 
 ## Multi-Host Upload System
 
-**Description:** Upload galleries to 7 file hosting services simultaneously.
+**Description:** Upload galleries to 8 file hosting services simultaneously.
 
-### Supported File Hosts (7 Total)
+### Supported File Hosts (8 Total)
 
 #### 1. **Fileboom** (fboom.me)
 - **Authentication:** API Key (permanent token)
@@ -290,6 +290,18 @@ CREATE TABLE galleries (
 
 ---
 
+#### 8. **FileJoker** (filejoker.net)
+- **Authentication:** Session login with your account email and password
+- **Max File Size:** 15,240 MB (what FileJoker's upload form stated in November 2026; it may differ by account type)
+- **Storage:** Read from the "Account Usage" line on your **My Files** page, so BBDrop shows the quota FileJoker reports for your account
+- **Connections:** Up to 2 simultaneous uploads
+- **Features:**
+  - Upload server and form fields read from the signed-in upload page
+  - An expired session signs in again before uploading, so files never land as anonymous uploads
+  - File manager and link scanning through FileJoker's web file panel
+
+---
+
 ### Authentication Methods
 
 #### Method 1: API Key (Permanent Token)
@@ -348,7 +360,7 @@ CREATE TABLE tokens (
 ---
 
 #### Method 3: Session-Based (Username/Password -> Cookies)
-**Hosts:** Filedot, Filespace
+**Hosts:** Filedot, FileJoker, Filespace
 
 **Features:**
 - **Cookie Persistence**: Cookies reused across uploads
@@ -711,7 +723,7 @@ python hooks/muh.py rapidgator "%z"
 
 ## File Host Integration
 
-**Description:** Comprehensive integration with 7 file hosting services.
+**Description:** Comprehensive integration with 8 file hosting services.
 
 ### Credential Management
 
@@ -829,6 +841,7 @@ TOKEN_TTL = {
   "keep2share": 0,       # Permanent (API key)
   "filedot": 3600,       # 1 hour (session)
   "filespace": 3600,     # 1 hour (session)
+  "filejoker": 3600,     # 1 hour (session)
   "tezfiles": 0,         # Permanent (API key)
   "katfile": 0           # Permanent (API key)
 }
@@ -853,7 +866,7 @@ class TokenCache:
 
 **Architecture:**
 
-`FileHostClient` is a single concrete class that handles all 7 file hosts via configuration.
+`FileHostClient` is a single concrete class that handles all 8 file hosts via configuration.
 Each host's behavior (authentication method, upload protocol, endpoint URLs) is driven by
 per-host config dictionaries rather than separate subclasses.
 
@@ -1618,21 +1631,21 @@ LOG_LEVELS = {
 
 **Description:** In-app browser for managing files stored on remote file hosts. Accessible via **Tools > File Manager** or the **File Manager** button in the quick settings panel. Non-modal — stays open while uploads run.
 
-**Supported Hosts:** K2S / TezFiles / FileBoom, RapidGator, Katfile, Filespace, Filedot
+**Supported Hosts:** K2S / TezFiles / FileBoom, RapidGator, Katfile, Filespace, Filedot, FileJoker
 
 **Operations by Host:**
 
-| Operation | K2S / Tez / FBoom | RapidGator | Katfile | Filespace | Filedot |
-|---|---|---|---|---|---|
-| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) |
-| Create folder | Yes | Yes | Yes | Yes | — |
-| Rename | Yes | Yes | Yes | Yes | — |
-| Move | Yes (batch) | Yes | Yes | Yes | — |
-| Copy | — | Yes | Clone | Clone | — |
-| Delete | Yes | Yes | Yes | Yes | Yes |
-| Trash / restore | — | Yes | — | — | — |
-| Remote URL upload | Yes | Yes | — | — | — |
-| File properties | — | — | — | — | Yes |
+| Operation | K2S / Tez / FBoom | RapidGator | Katfile | Filespace | Filedot | FileJoker |
+|---|---|---|---|---|---|---|
+| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) | Yes (scraping) |
+| Create folder | Yes | Yes | Yes | Yes | — | Yes |
+| Rename | Yes | Yes | Yes | Yes | — | Yes |
+| Move | Yes (batch) | Yes | Yes | Yes | — | Yes |
+| Copy | — | Yes | Clone | Clone | — | — |
+| Delete | Yes | Yes | Yes | Yes | Yes | Yes |
+| Trash / restore | — | Yes | — | — | — | — |
+| Remote URL upload | Yes | Yes | — | — | — | — |
+| File properties | — | — | — | — | Yes | — |
 
 **Keyboard Shortcuts:**
 - `Delete` — Remove selected files/folders

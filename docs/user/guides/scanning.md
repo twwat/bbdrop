@@ -74,7 +74,7 @@ After scanning, the gallery table's **online** column shows the status. You can 
 Scan statistics (total scans, galleries checked, online/offline counts) are available in **Tools > Statistics**.
 
 !!! note
-    The link scanner currently supports IMX.to galleries. Scanning runs in the background — you can close the dashboard and results will still be saved.
+    The link scanner checks IMX.to galleries, image-host thumbnails, and file-host downloads on Keep2Share, FileBoom, TezFiles, RapidGator, Filedot, Filespace, and FileJoker. For Filedot, Filespace, and FileJoker it signs in and walks your account's folders, so it needs the host's credentials saved. Katfile downloads are not checked. Scanning runs in the background — you can close the dashboard and results are still saved.
 
 ## Cover Photos
 

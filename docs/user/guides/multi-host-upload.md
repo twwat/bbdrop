@@ -6,7 +6,7 @@ File hosts let you distribute compressed archives of your galleries for download
 
 ## Available Hosts
 
-Seven file hosts are available: **RapidGator**, **FileBoom**, **Keep2Share**, **TezFiles**, **Filedot**, **Filespace**, and **KatFile**. All require credentials (username and password).
+Eight file hosts are available: **RapidGator**, **FileBoom**, **Keep2Share**, **TezFiles**, **Filedot**, **FileJoker**, **Filespace**, and **KatFile**. All require credentials (username and password).
 
 ## Setting Up a File Host
 

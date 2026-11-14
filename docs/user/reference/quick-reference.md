@@ -102,6 +102,7 @@ python bbdrop.py /path/to/folder --content-type 1
 |------|-----------|--------|
 | Fileboom | API Key | Supported |
 | Filedot | Session | Supported |
+| FileJoker | Session | Supported |
 | Filespace | Session | Supported |
 | Katfile | API Key | Supported |
 | Keep2Share | API Key | Supported |

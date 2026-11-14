@@ -14,7 +14,7 @@ Each image host has its own settings for thumbnails, content type, retries, and 
 
 ## File Hosts
 
-File hosts are optional. When enabled, BBDrop automatically creates a compressed archive (ZIP or 7Z) of your gallery and uploads it to one or more file hosts for download. Seven file hosts are available: RapidGator, FileBoom, Keep2Share, TezFiles, Filedot, Filespace, and KatFile.
+File hosts are optional. When enabled, BBDrop automatically creates a compressed archive (ZIP or 7Z) of your gallery and uploads it to one or more file hosts for download. Eight file hosts are available: RapidGator, FileBoom, Keep2Share, TezFiles, Filedot, FileJoker, Filespace, and KatFile.
 
 File hosts require credentials and track storage usage, upload metrics, and connection health.
 
