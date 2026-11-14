@@ -48,6 +48,8 @@ All HTTP connections use TLS 1.2 or later with certificate verification:
 
 Certificate verification is not optional or configurable. Every outbound connection validates the server's certificate chain.
 
+File host requests follow redirects one hop at a time. BBDrop follows a redirect only to the same host, or to the same site under another domain ending (a host that moved, such as `filedot.to` to `filedot.sc`), and never from `https` to `http`. A redirect anywhere else fails the request, so an API key, token or session cookie is never sent to an unrelated site. Error messages name only the site, never the full URL, because some hosts put the key or token in the URL.
+
 ## Token caching
 
 File hosts that use token-based authentication benefit from token caching to avoid repeated login requests. The `TokenCache` stores tokens with these properties:
