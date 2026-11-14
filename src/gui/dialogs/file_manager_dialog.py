@@ -464,6 +464,7 @@ class FileManagerDialog(QDialog):
         "katfile": "https://katfile.cloud/?op=my_files",
         "filespace": "https://filespace.com/?op=my_files",
         "filedot": "https://filedot.to/?op=my_files",
+        "filejoker": "https://filejoker.net/files",
     }
     _FILE_URL_BUILDERS = {
         "keep2share": lambda fid: f"https://k2s.cc/file/{fid}",
@@ -473,6 +474,7 @@ class FileManagerDialog(QDialog):
         "katfile": lambda fid: f"https://katfile.cloud/{fid}",
         "filespace": lambda fid: f"https://filespace.com/{fid}",
         "filedot": lambda fid: f"https://filedot.to/{fid}",
+        "filejoker": lambda fid: f"https://filejoker.net/{fid}",
     }
 
     def open_in_browser(self, selected=None):

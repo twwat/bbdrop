@@ -14,9 +14,11 @@ from src.utils.logger import log
 
 # Host IDs that support file management
 K2S_FAMILY = set(K2S_API_BASES.keys())
-SESSION_HOSTS = {"filespace", "filedot"}  # session-based auth
+# Session-based hosts: their file managers ride the upload worker's login.
+# The one list — the controller, worker and scan import it.
+SESSION_HOSTS = {"filespace", "filedot", "filejoker"}
 
-SUPPORTED_HOSTS = K2S_FAMILY | {"rapidgator", "katfile", "filespace", "filedot"}
+SUPPORTED_HOSTS = K2S_FAMILY | {"rapidgator", "katfile"} | SESSION_HOSTS
 
 
 def create_file_manager_client(
@@ -45,13 +47,13 @@ def create_file_manager_client(
     if host_id not in SUPPORTED_HOSTS:
         raise ValueError(f"File manager not supported for host: {host_id}")
 
-    # Filedot and Filespace both require a live FileHostClient from the
-    # running upload worker — without it, we have no authenticated
-    # session and would hit a login page.
+    # Session hosts require a live FileHostClient from the running upload
+    # worker — without it, we have no authenticated session and would hit
+    # a login page.
     if host_id in SESSION_HOSTS and file_host_client is None:
-        pretty = {"filedot": "Filedot", "filespace": "Filespace"}.get(
-            host_id, host_id
-        )
+        from src.core.file_host_config import get_config_manager
+        host_config = get_config_manager().get_host(host_id)
+        pretty = host_config.name if host_config else host_id
         raise ValueError(
             f"Enable {pretty} in File Hosts settings — the file "
             "manager uses the upload worker's session."
@@ -91,6 +93,11 @@ def create_file_manager_client(
         # file_host_client is guaranteed non-None by the early-return above
         assert file_host_client is not None
         return FiledotFileManagerClient(file_host_client=file_host_client)
+
+    if host_id == "filejoker":
+        from src.network.file_manager.filejoker_client import FilejokerFileManagerClient
+        assert file_host_client is not None
+        return FilejokerFileManagerClient(file_host_client=file_host_client)
 
     raise ValueError(f"No file manager client for host: {host_id}")
 

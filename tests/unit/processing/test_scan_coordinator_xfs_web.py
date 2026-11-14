@@ -141,3 +141,25 @@ def test_completion_fires_even_when_credential_load_raises():
     # finally-block fallback).
     assert "summary" in captured
     assert "elapsed" in captured["summary"]
+
+
+def test_filejoker_scan_walks_the_account(monkeypatch):
+    """FileJoker galleries are checked by the same account walk as Filedot."""
+    from src.processing.scan_coordinator import XFS_WEB_FAMILY_HOSTS
+    assert "filejoker" in XFS_WEB_FAMILY_HOSTS
+
+    coord = ScanCoordinator(store=MagicMock(), connection_limiter=MagicMock())
+    coord._xfs_clients["filejoker"] = object()
+    fake_fm = FakeFM({"w560fbvz3t4g": _file("w560fbvz3t4g", size=700)})
+    monkeypatch.setattr(
+        "src.network.file_manager.filejoker_client.FilejokerFileManagerClient",
+        lambda **kw: fake_fm,
+    )
+    job = HostScanJob(host_type="file", host_id="filejoker", galleries=[
+        {"db_id": 7, "file_ids": {"w560fbvz3t4g": "https://filejoker.net/w560fbvz3t4g"}},
+    ])
+
+    results = coord._run_xfs_web_job(job)
+
+    assert [(r[0], r[3]) for r in results] == [(7, "online")]
+    assert coord._xfs_storage_by_host["filejoker"] == 700

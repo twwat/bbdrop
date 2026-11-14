@@ -22,7 +22,7 @@ from src.network.file_manager.client import (
     OperationResult,
     RemoteJobStatus,
 )
-from src.network.file_manager.factory import create_file_manager_client
+from src.network.file_manager.factory import SESSION_HOSTS, create_file_manager_client
 from src.utils.logger import log
 
 
@@ -105,10 +105,10 @@ class FileManagerWorker(QThread):
 
     def _get_client(self, host_id: str, auth_token: Optional[str] = None, *,
                     file_host_client: Optional[Any] = None) -> FileManagerClient:
-        # Session-based hosts (filedot, filespace): never cache — always
+        # Session-based hosts: never cache — always
         # construct fresh from the passed FileHostClient so the shared
         # cookie jar stays current.
-        if host_id in ("filedot", "filespace") and file_host_client is not None:
+        if host_id in SESSION_HOSTS and file_host_client is not None:
             return create_file_manager_client(host_id, file_host_client=file_host_client)
         if host_id not in self._clients or auth_token:
             self._clients[host_id] = create_file_manager_client(

@@ -25,7 +25,7 @@ from src.network.file_manager.client import (
 )
 from src.core.file_host_config import get_config_manager
 from src.core.host_registry import get_display_name
-from src.network.file_manager.factory import get_supported_hosts, is_host_supported
+from src.network.file_manager.factory import SESSION_HOSTS, get_supported_hosts, is_host_supported
 from src.processing.file_manager_worker import FileManagerWorker
 from src.utils.logger import log
 
@@ -66,9 +66,8 @@ def _load_cache_ttl() -> float:
         return _DEFAULT_CACHE_TTL
 
 # Hosts whose file managers route through the running FileHostWorker's
-# session instead of loading credentials themselves. Must match the
-# factory's SESSION_HOSTS set.
-_SESSION_BASED_HOSTS = {"filedot", "filespace"}
+# session instead of loading credentials themselves: the factory's list.
+_SESSION_BASED_HOSTS = SESSION_HOSTS
 
 
 class FileManagerController(QObject):

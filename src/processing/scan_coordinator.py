@@ -34,7 +34,7 @@ K2S_API_BASES = {
 }
 
 # File hosts that share the XFS web-panel scraping path (no JSON API).
-XFS_WEB_FAMILY_HOSTS = frozenset({'filedot', 'filespace'})
+XFS_WEB_FAMILY_HOSTS = frozenset({'filedot', 'filespace', 'filejoker'})
 
 # File hosts with no checker implementation yet
 UNSUPPORTED_FILE_HOSTS = frozenset()
@@ -527,18 +527,11 @@ class ScanCoordinator:
                 level="warning", category="scanner")
             return []
 
-        # Build the file-manager subclass for this host
-        if job.host_id == 'filedot':
-            from src.network.file_manager.filedot_client import (
-                FiledotFileManagerClient,
-            )
-            fm = FiledotFileManagerClient(file_host_client=fhc)
-        elif job.host_id == 'filespace':
-            from src.network.file_manager.filespace_client import (
-                FilespaceFileManagerClient,
-            )
-            fm = FilespaceFileManagerClient(file_host_client=fhc)
-        else:
+        # Build the file-manager subclass for this host (the factory knows them)
+        from src.network.file_manager.factory import create_file_manager_client
+        try:
+            fm = create_file_manager_client(job.host_id, file_host_client=fhc)
+        except ValueError:
             log(f"{_host_label(job.host_id)}: Unknown XFS-web host",
                 level="error", category="scanner")
             return []

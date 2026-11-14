@@ -82,3 +82,28 @@ def test_rapidgator_login_fallback_builds_client():
         gtc.return_value.get_token.return_value = None
         FHC.return_value.auth_token = "tok"
         assert load_auth_token("rapidgator") == "tok"
+
+
+def test_factory_rejects_filejoker_without_client():
+    with pytest.raises(ValueError) as exc_info:
+        create_file_manager_client("filejoker")
+    assert "Enable FileJoker" in str(exc_info.value)
+
+
+def test_factory_accepts_filejoker_with_client():
+    from src.network.file_manager.filejoker_client import FilejokerFileManagerClient
+    fake = _StubFileHostClient()
+    client = create_file_manager_client("filejoker", file_host_client=fake)
+    assert isinstance(client, FilejokerFileManagerClient)
+    assert client._http is fake
+
+
+def test_session_host_lists_are_the_factory_list():
+    """The controller and the worker use the factory's session-host list,
+    so a new session host is added in one place."""
+    from src.gui import file_manager_controller
+    from src.network.file_manager.factory import SESSION_HOSTS
+    from src.processing import file_manager_worker
+    assert SESSION_HOSTS == {"filedot", "filespace", "filejoker"}
+    assert file_manager_controller._SESSION_BASED_HOSTS is SESSION_HOSTS
+    assert file_manager_worker.SESSION_HOSTS is SESSION_HOSTS
