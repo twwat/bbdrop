@@ -511,7 +511,9 @@ class FileHostsSettingsWidget(QWidget):
         if not is_enabled:
             # Check if credentials exist
             test_results = self._load_test_results_from_settings(host_id)
-            has_credentials = test_results and test_results.get('credentials_valid', False)
+            # A key whose last test couldn't be re-checked (unverified) is still entered
+            has_credentials = test_results and (test_results.get('credentials_valid', False)
+                                                or test_results.get('unverified', False))
 
             if not has_credentials and host_config.requires_auth:
                 return "Credentials Required"
@@ -521,7 +523,9 @@ class FileHostsSettingsWidget(QWidget):
         # Host is enabled — but are credentials actually configured?
         if host_config.requires_auth:
             test_results = self._load_test_results_from_settings(host_id)
-            has_credentials = test_results and test_results.get('credentials_valid', False)
+            # A key whose last test couldn't be re-checked (unverified) is still entered
+            has_credentials = test_results and (test_results.get('credentials_valid', False)
+                                                or test_results.get('unverified', False))
             if not has_credentials:
                 return "Credentials Required"
 
@@ -617,7 +621,9 @@ class FileHostsSettingsWidget(QWidget):
             'user_info_valid': self.settings.value(f"{prefix}/user_info_valid", False, type=bool),
             'upload_success': self.settings.value(f"{prefix}/upload_success", False, type=bool),
             'delete_success': self.settings.value(f"{prefix}/delete_success", False, type=bool),
-            'error_message': self.settings.value(f"{prefix}/error_message", '', type=str)
+            'error_message': self.settings.value(f"{prefix}/error_message", '', type=str),
+            # Set only by a credential test the host couldn't run (1fichier)
+            'unverified': self.settings.value(f"{prefix}/unverified", False, type=bool),
         }
 
     def _get_trigger_display_text(self, host_id):
