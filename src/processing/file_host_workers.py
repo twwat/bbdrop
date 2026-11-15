@@ -24,6 +24,7 @@ from src.core.file_host_config import (
     is_hash_copy_enabled,
 )
 from src.network.file_host_client import FileHostClient, get_clean_filename
+from src.network.hosts import supports_user_info
 from src.processing.file_host_coordinator import get_coordinator
 from src.proxy.resolver import ProxyResolver
 from src.proxy.models import ProxyContext
@@ -1696,7 +1697,7 @@ class FileHostWorker(QThread):
         """
         # Step 0: Check if host even supports storage info
         host_config = self.config_manager.get_host(self.host_id)
-        if not host_config or not host_config.user_info_url:
+        if not host_config or not supports_user_info(self.host_id, host_config):
             # Host doesn't have storage tracking - skip silently
             return
 
@@ -1883,7 +1884,7 @@ class FileHostWorker(QThread):
             self._log("Test #3: PASS - uploaded test file successfully", level="info")
             # Test 3: Delete (if host supports it)
             file_id = upload_result.get('file_id') or upload_result.get('upload_id')
-            if file_id and host_config.delete_url:
+            if file_id and client.supports_delete():
                 try:
                     #self._log("(Test 4/4): Testing delete functionality...", level="debug")
                     client.delete_file(file_id)

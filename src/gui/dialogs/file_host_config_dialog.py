@@ -21,6 +21,7 @@ from src.gui.widgets.info_button import InfoButton
 from src.gui.dialogs.connection_test_dialog import ConnectionTestDialog
 from src.gui.dialogs.bbcode_link_format_dialog import PlaceholderEditorDialog, LINK_PLACEHOLDERS
 from src.gui.dialogs.credential_test_dialog import CredentialTestDialog
+from src.network.hosts import network_check_url, supports_storage
 
 
 class AsteriskPasswordEdit(QLineEdit):
@@ -413,11 +414,7 @@ class FileHostConfigDialog(QDialog):
         from src.core.file_host_config import get_host_family
         is_k2s_family = get_host_family(self.host_id) == 'k2s'
 
-        has_storage_support = is_k2s_family or (
-            self.host_config.user_info_url and (
-                self.host_config.storage_left_path or self.host_config.storage_regex
-            )
-        )
+        has_storage_support = is_k2s_family or supports_storage(self.host_id, self.host_config)
 
         has_cached_data = False
         if is_k2s_family:
@@ -1362,9 +1359,7 @@ class FileHostConfigDialog(QDialog):
             result['ip'] = skip_reason
             return result
 
-        url = (getattr(host_config, 'user_info_url', None) or
-               getattr(host_config, 'login_url', None) or
-               getattr(host_config, 'upload_endpoint', None) or "")
+        url = network_check_url(self.host_id, host_config)
         if not url:
             result['error'] = "No URL available"
             return result

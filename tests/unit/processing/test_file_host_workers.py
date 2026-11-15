@@ -726,3 +726,43 @@ class TestSlotWaitLog:
             "Waiting for an upload slot: tezfiles already has 2 uploads running "
             "(limit 2)",
             level="debug")
+
+
+class TestConnectionTestDeletesThroughAdapter:
+    """The test-connection path decides "can this host delete" through the client,
+    so an adapter host with no delete_url in its config still gets cleaned up."""
+
+    @patch('src.processing.file_host_workers.get_config_manager')
+    @patch('src.processing.file_host_workers.get_coordinator')
+    @patch('src.processing.file_host_workers.get_archive_manager')
+    @patch('src.processing.file_host_workers.QSettings')
+    def _worker(self, supports_delete, mock_qsettings, mock_archive_mgr, mock_coord,
+                mock_config_mgr):
+        from src.core.file_host_config import HostConfig
+        config = HostConfig(name="Adapted")  # no delete_url
+        mock_config_mgr.return_value.get_host.return_value = config
+        worker = FileHostWorker("adapted", Mock())
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'user_info': {}}
+        client.test_upload.return_value = {'success': True, 'file_id': 'abc'}
+        client.supports_delete.return_value = supports_delete
+        worker._create_client = Mock(return_value=client)
+        worker._save_test_results = Mock()
+        worker._update_session_from_client = Mock()
+        worker.test_completed = Mock()
+        return worker, client
+
+    def test_deletes_when_client_supports_delete(self):
+        worker, client = self._worker(True)
+
+        worker.test_connection()
+
+        client.delete_file.assert_called_once_with('abc')
+        assert worker._save_test_results.call_args.args[0]['delete_success'] is True
+
+    def test_skips_delete_when_client_does_not_support_it(self):
+        worker, client = self._worker(False)
+
+        worker.test_connection()
+
+        client.delete_file.assert_not_called()

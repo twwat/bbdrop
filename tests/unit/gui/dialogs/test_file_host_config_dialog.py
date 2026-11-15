@@ -1528,3 +1528,33 @@ class TestCredentialTestsUseServiceClient:
         assert build.call_args.kwargs["host_config"] is config
         assert callable(build.call_args.kwargs["log_callback"])
         assert finished[0]['credentials_valid'] is True
+
+
+class TestAdapterHostStorageSection:
+    """A host whose jobs run in an adapter has no storage URLs in its config but
+    still gets a storage section."""
+
+    def test_storage_bar_for_adapter_host_without_config_urls(
+            self, qtbot, mock_host_config_no_auth, mock_worker_manager,
+            mock_main_widgets, dialog_patches_with_storage):
+        with patch('src.gui.dialogs.file_host_config_dialog.supports_storage',
+                   return_value=True):
+            dialog = FileHostConfigDialog(
+                None, "testhost", mock_host_config_no_auth,
+                mock_main_widgets, mock_worker_manager
+            )
+        qtbot.addWidget(dialog)
+
+        from src.gui.widgets.custom_widgets import StorageTrafficBar
+        assert isinstance(dialog.storage_bar, StorageTrafficBar)
+
+    def test_no_storage_bar_for_plain_host_without_config_urls(
+            self, qtbot, mock_host_config_no_auth, mock_worker_manager,
+            mock_main_widgets, dialog_patches_with_storage):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config_no_auth,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+
+        assert dialog.storage_bar is None

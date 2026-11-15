@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QFont
 
+from src.network.hosts import network_check_url
+
 
 class _CredentialTestWorker(QThread):
     log_line = pyqtSignal(str)
@@ -34,12 +36,7 @@ class _CredentialTestWorker(QThread):
             'error_message': '',
         }
 
-        url = (
-            getattr(self._host_config, 'user_info_url', None)
-            or getattr(self._host_config, 'login_url', None)
-            or getattr(self._host_config, 'upload_endpoint', None)
-            or ""
-        )
+        url = network_check_url(self._host_id, self._host_config)
 
         # A host behind a proxy is never contacted directly: the DNS/TCP/TLS
         # check below bypasses the proxy and would expose the user's IP.

@@ -14,7 +14,7 @@ import zipfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable, List, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Any, Optional, Callable, List, Sequence, Tuple, Union
 from io import BytesIO
 from urllib.parse import quote, urljoin, urlparse
 
@@ -25,6 +25,10 @@ from src.proxy.models import ProxyEntry
 from src.core.constants import CHROME_UA as _CHROME_UA
 from src.utils.format_utils import format_binary_size, parse_size
 from src.utils.paths import read_advanced_setting
+from src.network.hosts import get_adapter, supports_delete, supports_user_info
+
+if TYPE_CHECKING:
+    from src.network.hosts.base import FileHostAdapter
 
 
 _K2S_ACCESS_VALUES = ("public", "premium", "private")
@@ -273,6 +277,10 @@ class UploadRejectedError(ValueError):
 class FileHostClient:
     """pycurl-based file host uploader with bandwidth tracking."""
 
+    # Code that does this host's jobs instead of its JSON config (None for most
+    # hosts). A class-level default so clients built without __init__ still work.
+    adapter: Optional["FileHostAdapter"] = None
+
     def __init__(
         self,
         host_config: HostConfig,
@@ -304,6 +312,7 @@ class FileHostClient:
         self.host_id = host_id
         self._log_callback = log_callback
         self.proxy = proxy
+        self.adapter = get_adapter(host_id)
 
         # Load timeout settings from INI (overrides JSON defaults)
         from src.core.file_host_config import _HARDCODED_DEFAULTS
@@ -1220,6 +1229,9 @@ class FileHostClient:
                 "info",
             )
 
+        if self.adapter:
+            return self.adapter.upload(self, file_path)
+
         # Handle multi-step uploads (like RapidGator) with automatic token retry
         if self.config.upload_init_url:
             return self._with_token_retry(self._upload_multistep, file_path, md5_hash=md5_hash)
@@ -2135,6 +2147,9 @@ class FileHostClient:
         Raises:
             Exception: If delete fails or not supported
         """
+        if self.adapter:
+            return self.adapter.delete(self, file_id)
+
         if not self.config.delete_url:
             raise ValueError(f"{self.config.name} does not support file deletion")
 
@@ -2263,6 +2278,9 @@ class FileHostClient:
         Raises:
             ValueError: If user info retrieval fails or not supported
         """
+        if self.adapter:
+            return self.adapter.get_user_info(self)
+
         if not self.config.user_info_url:
             raise ValueError(f"{self.config.name} does not support user info retrieval")
 
@@ -2553,6 +2571,9 @@ class FileHostClient:
         Returns:
             Dictionary with test results: {success: bool, message: str, user_info: dict}
         """
+        if self.adapter:
+            return self.adapter.test_credentials(self)
+
         try:
             if self.config.requires_auth:
                 # Check authentication based on auth type
@@ -2630,10 +2651,12 @@ class FileHostClient:
                 download_url = result.get('url', '')
 
                 # Cleanup: delete the test file if requested and delete is supported
-                if cleanup and self.config.delete_url and file_id:
+                if cleanup and self.supports_delete() and file_id:
                     try:
-                        self.delete_file(file_id)
-                        cleanup_msg = " (test file deleted)"
+                        delete_result = self.delete_file(file_id)
+                        delete_note = (delete_result or {}).get('message')
+                        cleanup_msg = (f" (test file {delete_note})" if delete_note
+                                       else " (test file deleted)")
                     except Exception as e:
                         cleanup_msg = f" (cleanup failed: {e})"
                 else:
@@ -2668,6 +2691,14 @@ class FileHostClient:
                 "message": f"Upload test failed: {str(e)}",
                 "error": str(e)
             }
+
+    def supports_user_info(self) -> bool:
+        """Whether this host can report account info (adapter, else config)."""
+        return supports_user_info(self.host_id, self.config)
+
+    def supports_delete(self) -> bool:
+        """Whether this host can delete files (adapter, else config)."""
+        return supports_delete(self.host_id, self.config)
 
     def get_cached_storage_from_login(self) -> Optional[Dict[str, Any]]:
         """Get storage data that was opportunistically cached during login.

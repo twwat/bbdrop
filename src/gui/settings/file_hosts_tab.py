@@ -22,6 +22,7 @@ from src.core.file_host_config import (
     load_connection_limits,
 )
 from src.processing.file_host_coordinator import get_coordinator
+from src.network.hosts import supports_storage
 
 
 class FileHostsSettingsWidget(QWidget):
@@ -248,12 +249,7 @@ class FileHostsSettingsWidget(QWidget):
         unlimited_label = None
         from src.core.file_host_config import get_host_family
 
-        has_per_host_storage = (
-            hasattr(host_config, 'user_info_url')
-            and host_config.user_info_url
-            and (hasattr(host_config, 'storage_left_path') and host_config.storage_left_path
-                 or hasattr(host_config, 'storage_regex') and host_config.storage_regex)
-        )
+        has_per_host_storage = supports_storage(host_id, host_config)
         is_k2s_family = get_host_family(host_id) == 'k2s'
 
         if has_per_host_storage or is_k2s_family:
