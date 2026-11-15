@@ -14,7 +14,7 @@ import zipfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable, List, Tuple, Union
+from typing import Dict, Any, Optional, Callable, List, Sequence, Tuple, Union
 from io import BytesIO
 from urllib.parse import quote, urljoin, urlparse
 
@@ -601,6 +601,87 @@ class FileHostClient:
         response = _Response(status, body.getvalue(),
                              headers.getvalue().decode('utf-8', errors='replace'), effective_url)
         return response, location
+
+    def send_file(self, url: str, file_path: Path, *,
+                  file_field: str,
+                  extra_fields: Sequence[Tuple[str, str]] = (),
+                  headers: Optional[List[str]] = None,
+                  cookie_str: str = "",
+                  put: bool = False,
+                  follow_redirects: bool = True,
+                  http11: bool = False,
+                  what: str = "Upload") -> _Response:
+        """Stream one file to ``url``: the one place an upload is set up.
+
+        Sends a multipart POST (``file_field`` holds the file, then
+        ``extra_fields``) or, with ``put``, a PUT of the file. ``headers``
+        are sent along with ``Expect:`` (which stops curl's 1 s stall on
+        100-continue). Progress goes through ``_xferinfo_callback``.
+        ``follow_redirects`` follows same-site redirects by hand
+        (``_perform_following``); without it one request is made. ``http11``
+        forces HTTP/1.1 (the K2S CDN throttles HTTP/2).
+        """
+        header_list = [*(headers or []), "Expect:"]
+        file_size = file_path.stat().st_size
+
+        # FORM_FILE must be filesystem-encoded bytes — pycurl's str path goes
+        # through PyUnicode_AsEncodedString(ascii, strict) and blows up on
+        # non-ASCII paths (e.g. unicode parent dirs).
+        form_fields: List[Any] = [
+            (file_field, (
+                pycurl.FORM_FILE, os.fsencode(str(file_path)),
+                pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
+            )),
+            *extra_fields,
+        ]
+
+        put_file = None
+
+        def setup(curl, hop_url, as_get):
+            self._configure_upload_performance(curl)
+
+            if http11:
+                curl.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
+
+            # Optional total timeout (None = unlimited)
+            if self.config.upload_timeout:
+                curl.setopt(pycurl.TIMEOUT, self.config.upload_timeout)
+
+            # Inactivity timeout (abort if <1KB/s for this many seconds)
+            curl.setopt(pycurl.LOW_SPEED_TIME, self.config.inactivity_timeout)
+            curl.setopt(pycurl.LOW_SPEED_LIMIT, 1024)  # 1 KB/s minimum
+
+            curl.setopt(pycurl.USERAGENT, self._USER_AGENT)
+
+            # Set up progress callbacks
+            curl.setopt(pycurl.NOPROGRESS, False)
+            curl.setopt(pycurl.XFERINFOFUNCTION, self._xferinfo_callback)
+
+            curl.setopt(pycurl.HTTPHEADER, header_list)
+            if cookie_str:
+                curl.setopt(pycurl.COOKIE, cookie_str)
+
+            if as_get:
+                # After a 301/302/303 the file is not sent again.
+                curl.setopt(pycurl.HTTPGET, 1)
+            elif put_file is not None:
+                put_file.seek(0)  # a 307/308 repeats the upload from the start
+                curl.setopt(pycurl.UPLOAD, 1)
+                curl.setopt(pycurl.READDATA, put_file)
+                curl.setopt(pycurl.INFILESIZE, file_size)
+            else:
+                curl.setopt(pycurl.HTTPPOST, form_fields)
+
+        def run() -> _Response:
+            if follow_redirects:
+                return self._perform_following(
+                    url, setup, site_url=self._site_base_url(url), what=what)
+            return self._perform_once(url, setup)[0]
+
+        if put:
+            with open(file_path, 'rb') as put_file:
+                return run()
+        return run()
 
     def _login_session_based(self, credentials: str) -> None:
         """Login to establish session cookies.
@@ -1339,77 +1420,27 @@ class FileHostClient:
         if self.config.upload_form_regex and self._upload_form:
             upload_url, form_hidden = self._upload_form
 
-        # Prepare headers — suppress Expect: 100-continue to avoid 1s stall
+        # Prepare headers (send_file adds Expect: to avoid the 1s stall)
         headers = self._prepare_headers()
         header_list = [f"{k}: {v}" for k, v in headers.items()] if headers else []
-        header_list.append("Expect:")
 
         # Session cookies
         cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
 
-        # Upload file
-        file_size = file_path.stat().st_size
-
-        form_fields: List[Any] = []
+        extra_fields: List[Tuple[str, str]] = []
         if self.config.method != "PUT":
-            # POST with multipart form data
-            # FORM_FILE must be filesystem-encoded bytes — pycurl's str
-            # path goes through PyUnicode_AsEncodedString(ascii, strict)
-            # and blows up on non-ASCII paths (e.g. unicode parent dirs).
-            form_fields = [
-                (self.config.file_field, (
-                    pycurl.FORM_FILE, os.fsencode(str(file_path)),
-                    pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
-                )),
-                *[(k, v) for k, v in {**form_hidden, **self.config.extra_fields}.items()]
-            ]
+            extra_fields = list({**form_hidden, **self.config.extra_fields}.items())
 
             # Add session ID if extracted (from upload page HTML or get_server API)
             if sess_id:
-                form_fields.append(('sess_id', sess_id))
+                extra_fields.append(('sess_id', sess_id))
             elif server_sess_id:  # Katfile-style: sess_id from get_server API response
-                form_fields.append(('sess_id', server_sess_id))
+                extra_fields.append(('sess_id', server_sess_id))
 
-        put_file = None
-
-        def setup(curl, hop_url, as_get):
-            self._configure_upload_performance(curl)
-
-            # Optional total timeout (None = unlimited)
-            if self.config.upload_timeout:
-                curl.setopt(pycurl.TIMEOUT, self.config.upload_timeout)
-
-            # Inactivity timeout (abort if <1KB/s for this many seconds)
-            curl.setopt(pycurl.LOW_SPEED_TIME, self.config.inactivity_timeout)
-            curl.setopt(pycurl.LOW_SPEED_LIMIT, 1024)  # 1 KB/s minimum
-
-            curl.setopt(pycurl.USERAGENT, self._USER_AGENT)
-
-            # Set up progress callbacks
-            curl.setopt(pycurl.NOPROGRESS, False)
-            curl.setopt(pycurl.XFERINFOFUNCTION, self._xferinfo_callback)
-
-            curl.setopt(pycurl.HTTPHEADER, header_list)
-            if cookie_str:
-                curl.setopt(pycurl.COOKIE, cookie_str)
-
-            if as_get:
-                # After a 301/302/303 the file is not sent again.
-                curl.setopt(pycurl.HTTPGET, 1)
-            elif put_file is not None:
-                put_file.seek(0)  # a 307/308 repeats the upload from the start
-                curl.setopt(pycurl.UPLOAD, 1)
-                curl.setopt(pycurl.READDATA, put_file)
-                curl.setopt(pycurl.INFILESIZE, file_size)
-            else:
-                curl.setopt(pycurl.HTTPPOST, form_fields)
-
-        site_url = self._site_base_url(upload_url)
-        if self.config.method == "PUT":
-            with open(file_path, 'rb') as put_file:
-                response = self._perform_following(upload_url, setup, site_url=site_url, what="Upload")
-        else:
-            response = self._perform_following(upload_url, setup, site_url=site_url, what="Upload")
+        response = self.send_file(
+            upload_url, file_path, file_field=self.config.file_field,
+            extra_fields=extra_fields, headers=header_list,
+            cookie_str=cookie_str, put=self.config.method == "PUT")
 
         response_code = response.status
 
@@ -1782,50 +1813,14 @@ class FileHostClient:
 
         # Step 3: Upload file
 
-        # Build form fields: file + form_data (ajax, params, signature for K2S)
-        # FORM_FILE must be filesystem-encoded bytes (see note above).
-        form_fields: List[Any] = [
-            (file_field, (
-                pycurl.FORM_FILE, os.fsencode(str(file_path)),
-                pycurl.FORM_FILENAME, self._get_clean_filename(file_path.name)
-            ))
-        ]
-
-        # Add form_data fields if present (K2S: ajax, params, signature)
-        for key, value in form_data.items():
-            form_fields.append((key, str(value)))
-
-        def setup(curl, hop_url, as_get):
-            self._configure_upload_performance(curl)
-
-            # K2S family (Keep2Share, TezFiles, FileBoom) uploads go to the
-            # filestore.app CDN which throttles HTTP/2 via flow control to
-            # ~0.5 MB/s.  Force HTTP/1.1 to get full throughput.
-            if self.config.init_body_json:
-                curl.setopt(pycurl.HTTP_VERSION, pycurl.CURL_HTTP_VERSION_1_1)
-
-            # Optional total timeout (None = unlimited)
-            if self.config.upload_timeout:
-                curl.setopt(pycurl.TIMEOUT, self.config.upload_timeout)
-
-            # Inactivity timeout (abort if <1KB/s for this many seconds)
-            curl.setopt(pycurl.LOW_SPEED_TIME, self.config.inactivity_timeout)
-            curl.setopt(pycurl.LOW_SPEED_LIMIT, 1024)  # 1 KB/s minimum
-
-            curl.setopt(pycurl.USERAGENT, self._USER_AGENT)
-            curl.setopt(pycurl.HTTPHEADER, ["Expect:"])
-
-            curl.setopt(pycurl.NOPROGRESS, False)
-            curl.setopt(pycurl.XFERINFOFUNCTION, self._xferinfo_callback)
-
-            if as_get:
-                # After a 301/302/303 the file is not sent again.
-                curl.setopt(pycurl.HTTPGET, 1)
-            else:
-                curl.setopt(pycurl.HTTPPOST, form_fields)
-
-        response = self._perform_following(
-            upload_url, setup, site_url=self._site_base_url(upload_url), what="Upload")
+        # Form fields after the file: form_data (K2S: ajax, params, signature).
+        # K2S family (Keep2Share, TezFiles, FileBoom) uploads go to the
+        # filestore.app CDN which throttles HTTP/2 via flow control to
+        # ~0.5 MB/s, so HTTP/1.1 is forced for them.
+        response = self.send_file(
+            upload_url, file_path, file_field=file_field,
+            extra_fields=[(k, str(v)) for k, v in form_data.items()],
+            http11=bool(self.config.init_body_json))
 
         response_code = response.status
         if response_code not in [200, 201]:
