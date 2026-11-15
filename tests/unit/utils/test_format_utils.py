@@ -42,7 +42,12 @@ class TestTimestamp:
 
 
 class TestFormatBinarySize:
-    """Test binary size formatting with 1024 step"""
+    """Test binary size formatting with 1024 step.
+
+    The user's decision: sizes count in 1024 steps and are labelled
+    KiB/MiB/GiB/TiB, never KB/MB/GB (those mean powers of 10). Don't change
+    these expectations to KB/MB/GB.
+    """
 
     @pytest.mark.parametrize("bytes_value,expected", [
         # Bytes (no decimals)
@@ -401,8 +406,18 @@ class TestFormatQuotaCompact:
         assert format_quota_compact("", val) == f"9.8{NBSP}T"
 
     def test_k2s_family_1000_gib_rollover(self):
+        """The user's decision (commit 295c8a4): K2S's site shows the plan as
+        "10000 GB", so the K2S family rolls over at 1000 GiB and shows it as
+        10 TiB. Deliberate, to avoid confusing K2S users — don't remove."""
         val = 10000 * 1024 ** 3
         assert format_quota_compact("keep2share", val) == f"10{NBSP}T"
+
+    def test_k2s_family_full_label_shows_10_tib(self):
+        """Same decision as above, for the full-length storage label."""
+        from src.utils.format_utils import format_host_storage_size
+        val = 10000 * 1024 ** 3
+        assert format_host_storage_size("keep2share", val) == f"10.0{NBSP}TiB"
+        assert format_host_storage_size("rapidgator", val) == f"9.8{NBSP}TiB"
 
     def test_k2s_family_8_1_gib(self):
         val = 8741796761
@@ -421,7 +436,11 @@ class TestFormatQuotaCompact:
 
 
 class TestParseSize:
-    """parse_size reads host size strings ('2.4 GB', '1.0 Kb') as bytes (1024-based)."""
+    """parse_size reads host size strings ('2.4 GB', '1.0 Kb') as bytes (1024-based).
+
+    Kept on purpose (commit f3eb926: "plain two-group patterns keep reading GB
+    as before") — the user's decision; don't switch it to decimal unasked.
+    """
 
     @pytest.mark.parametrize("text,expected", [
         ("0.0 MB", 0),
