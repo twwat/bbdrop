@@ -808,3 +808,50 @@ class TestConnectionTestUnverifiedCredentials:
         worker = self._worker({'success': True, 'user_info': {}})
         worker.test_connection()
         assert "Test #1: PASS - Authenticated successfully using credentials" in self._lines(worker)
+
+    def test_unverified_is_not_saved_as_a_pass(self):
+        worker = self._worker({'success': True, 'message': self.MESSAGE, 'unverified': True})
+        worker.test_connection()
+        saved = worker._save_test_results.call_args.args[0]
+        assert saved['credentials_valid'] is False
+        assert saved['unverified'] is True
+        assert worker.test_completed.emit.call_args.args[1] is saved
+
+    def test_checked_credentials_results_are_unchanged(self):
+        worker = self._worker({'success': True, 'user_info': {}})
+        worker.test_connection()
+        saved = worker._save_test_results.call_args.args[0]
+        assert saved['credentials_valid'] is True
+        assert 'unverified' not in saved
+
+
+class TestSaveTestResultsUnverified:
+    """The unverified flag is stored next to the other results, so a reload
+    shows it; hosts that never set it store exactly what they did before."""
+
+    @patch('src.processing.file_host_workers.get_config_manager')
+    @patch('src.processing.file_host_workers.get_coordinator')
+    @patch('src.processing.file_host_workers.get_archive_manager')
+    @patch('src.processing.file_host_workers.QSettings')
+    def _worker(self, mock_qsettings, mock_archive_mgr, mock_coord, mock_config_mgr):
+        worker = FileHostWorker("adapted", Mock())
+        worker.settings = Mock()
+        return worker
+
+    RESULTS = {'timestamp': 1, 'credentials_valid': False, 'user_info_valid': False,
+               'upload_success': True, 'delete_success': False, 'error_message': ''}
+
+    def _set(self, worker):
+        return {c.args[0]: c.args[1] for c in worker.settings.setValue.call_args_list}
+
+    def test_unverified_is_saved(self):
+        worker = self._worker()
+        worker._save_test_results({**self.RESULTS, 'unverified': True})
+        assert self._set(worker)["FileHosts/TestResults/adapted/unverified"] is True
+
+    def test_other_results_save_the_same_keys_as_before(self):
+        worker = self._worker()
+        worker._save_test_results(dict(self.RESULTS))
+        assert sorted(self._set(worker)) == sorted(
+            f"FileHosts/TestResults/adapted/{k}" for k in self.RESULTS)
+        worker.settings.remove.assert_called_once_with("FileHosts/TestResults/adapted/unverified")

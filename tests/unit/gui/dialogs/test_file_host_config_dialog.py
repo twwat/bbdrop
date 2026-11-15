@@ -1751,3 +1751,91 @@ class TestUnverifiedCredentialTestIsNotAPass:
         assert texts[-1] == f"○ {self.MESSAGE}"
         assert not any(t.startswith("Pass") for t in texts)
         assert dialog.settings.value("FileHosts/TestResults/testhost/credentials_valid") is False
+
+
+class TestWorkerTestUnverifiedIsNotAPass:
+    """With the host enabled, Test runs in the worker: an unverified credential
+    result shows "○ Not re-checked", live and when the saved results reload."""
+
+    RESULTS = {'timestamp': 1_800_000_000, 'credentials_valid': False, 'user_info_valid': False,
+               'upload_success': True, 'delete_success': True, 'error_message': ''}
+
+    def _dialog(self, qtbot, mock_host_config, mock_main_widgets, mock_worker_manager):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        dialog._test_dialog = Mock()
+        return dialog
+
+    def _texts(self, dialog):
+        return [c.args[0] for c in dialog._test_dialog.test_credentials_label.setText.call_args_list]
+
+    def test_live_completion_shows_not_rechecked(self, qtbot, mock_host_config, mock_worker_manager,
+                                                 mock_main_widgets, dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        dialog._on_worker_test_completed("testhost", {**self.RESULTS, 'unverified': True})
+        texts = self._texts(dialog)
+        assert texts[-1] == "○ Not re-checked"
+        assert "Pass" not in texts
+        label = dialog._test_dialog.test_credentials_label
+        assert label.setProperty.call_args_list[-1].args == ("class", "status-warning-light")
+
+    def test_live_completion_without_unverified_is_unchanged(self, qtbot, mock_host_config,
+                                                             mock_worker_manager, mock_main_widgets,
+                                                             dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        dialog._on_worker_test_completed("testhost", {**self.RESULTS, 'credentials_valid': True})
+        assert self._texts(dialog) == ["Pass"]
+
+    def _save(self, dialog, results):
+        prefix = "FileHosts/TestResults/testhost"
+        for key, value in results.items():
+            dialog.settings.setValue(f"{prefix}/{key}", value)
+
+    def test_reload_shows_not_rechecked(self, qtbot, mock_host_config, mock_worker_manager,
+                                        mock_main_widgets, dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        self._save(dialog, {**self.RESULTS, 'unverified': True})
+        dialog._load_dialog_test_results()
+        texts = self._texts(dialog)
+        assert texts[-1] == "○ Not re-checked"
+        assert "Pass" not in texts
+
+    def test_reload_without_unverified_is_unchanged(self, qtbot, mock_host_config,
+                                                    mock_worker_manager, mock_main_widgets,
+                                                    dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        self._save(dialog, {**self.RESULTS, 'credentials_valid': True})
+        dialog._load_dialog_test_results()
+        assert self._texts(dialog) == ["Pass"]
+
+    def _standalone(self, dialog, mock_host_config, result):
+        client = Mock()
+        client.test_credentials.return_value = result
+        manager = Mock()
+        manager.get_host.return_value = mock_host_config
+        with patch('src.network.service_client.build_service_client', return_value=client), \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch.object(dialog, '_run_network_check',
+                          return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
+            dialog._run_standalone_test("KEY")
+
+    def test_standalone_unverified_reloads_as_not_rechecked(self, qtbot, mock_host_config,
+                                                            mock_worker_manager, mock_main_widgets,
+                                                            dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        self._standalone(dialog, mock_host_config,
+                         {'success': True, 'message': "Key not re-checked", 'unverified': True})
+        assert dialog.settings.value("FileHosts/TestResults/testhost/unverified") is True
+        dialog._test_dialog = Mock()
+        dialog._load_dialog_test_results()
+        assert self._texts(dialog)[-1] == "○ Not re-checked"
+
+    def test_standalone_checked_clears_the_flag(self, qtbot, mock_host_config, mock_worker_manager,
+                                                mock_main_widgets, dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        dialog.settings.setValue("FileHosts/TestResults/testhost/unverified", True)
+        self._standalone(dialog, mock_host_config, {'success': True})
+        assert not dialog.settings.contains("FileHosts/TestResults/testhost/unverified")

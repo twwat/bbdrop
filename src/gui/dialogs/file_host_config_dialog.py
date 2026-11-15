@@ -1020,6 +1020,8 @@ class FileHostConfigDialog(QDialog):
             self._test_dialog.set_timestamp(f"{time_str} ({passed}/{total} tests passed)")
 
             self._set_dialog_test_label('credentials', test_results.get('credentials_valid'))
+            if self.settings.value(f"{prefix}/unverified", False, type=bool):
+                self._set_dialog_not_rechecked()
             self._set_dialog_test_label('userinfo', test_results.get('user_info_valid'))
             self._set_dialog_test_label('upload', test_results.get('upload_success'))
 
@@ -1070,6 +1072,14 @@ class FileHostConfigDialog(QDialog):
             label.setProperty("class", "status-warning-light")
         label.style().unpolish(label)
         label.style().polish(label)
+
+    def _set_dialog_not_rechecked(self):
+        """Show a credential test the host couldn't run now (1fichier: one
+        account check per 5 minutes): neither a pass nor a fail."""
+        if not self._test_dialog:
+            return
+        self._set_dialog_test_label('credentials', None)
+        self._test_dialog.test_credentials_label.setText("○ Not re-checked")
 
     def _load_host_logo(self, host_id: str) -> Optional[QLabel]:
         """Load and create a clickable QLabel with the host's logo.
@@ -1499,6 +1509,11 @@ class FileHostConfigDialog(QDialog):
         self.settings.setValue(f"{prefix}/upload_success", results['upload_success'])
         self.settings.setValue(f"{prefix}/delete_success", results['delete_success'])
         self.settings.setValue(f"{prefix}/error_message", results['error_message'])
+        # Only a credential test the host couldn't run stores this flag
+        if unverified_message:
+            self.settings.setValue(f"{prefix}/unverified", True)
+        else:
+            self.settings.remove(f"{prefix}/unverified")
         self.settings.sync()
 
         # Re-enable buttons
@@ -1618,6 +1633,8 @@ class FileHostConfigDialog(QDialog):
         if self._test_dialog:
             self._test_dialog.test_btn.setEnabled(True)
             self._set_dialog_test_label('credentials', results.get('credentials_valid', False))
+            if results.get('unverified'):
+                self._set_dialog_not_rechecked()
             self._set_dialog_test_label('userinfo', results.get('user_info_valid', False))
             self._set_dialog_test_label('upload', results.get('upload_success', False))
             self._set_dialog_test_label('delete', results.get('delete_success', False))

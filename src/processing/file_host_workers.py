@@ -1824,14 +1824,15 @@ class FileHostWorker(QThread):
                 self._log("Test #1: FAIL - Unable authenticate using credentials", level="warning")
                 return
 
-            results['credentials_valid'] = True
             results['user_info_valid'] = bool(cred_result.get('user_info'))
             if cred_result.get('unverified'):
                 # The host couldn't check the credentials now (1fichier: one
-                # account check per 5 minutes): not a pass
+                # account check per 5 minutes): not a pass, and not saved as one
+                results['unverified'] = True
                 self._log(f"Test #1: not re-checked - {cred_result.get('message', '')}",
                           level="debug")
             else:
+                results['credentials_valid'] = True
                 self._log("Test #1: PASS - Authenticated successfully using credentials", level="debug")
 
             # Cache storage info if available (opportunistic caching during test)
@@ -2034,6 +2035,11 @@ class FileHostWorker(QThread):
         self.settings.setValue(f"{prefix}/upload_success", results['upload_success'])
         self.settings.setValue(f"{prefix}/delete_success", results['delete_success'])
         self.settings.setValue(f"{prefix}/error_message", results['error_message'])
+        # Only a credential test the host couldn't run stores this flag
+        if results.get('unverified'):
+            self.settings.setValue(f"{prefix}/unverified", True)
+        else:
+            self.settings.remove(f"{prefix}/unverified")
         self.settings.sync()
 
     def load_test_results(self) -> Optional[Dict[str, Any]]:
