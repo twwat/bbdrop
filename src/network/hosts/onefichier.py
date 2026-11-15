@@ -17,6 +17,10 @@ process-wide, and are keyed by sha256(API key) -- never the key itself:
 - user/info.cgi answers are cached 300 s, one fetch at a time per key, and the
   time of the last call is saved in the INI before it is sent, so a restart
   doesn't call again inside 5 minutes.
+- a 404/410 is never retried: from the upload node or its report (end.pl) it
+  ends the upload, and on a path that carries no id (get_upload_server,
+  user/info, file/ls) it is remembered until restart, so queued galleries
+  don't each get one more.
 
 The API key and the account email never reach a log line, an exception
 message, the cache keys or raw_response.
@@ -120,6 +124,12 @@ _known_folders: Dict[str, Dict[str, Tuple[str, Optional[str]]]] = {}
 _folder_locks: Dict[str, threading.Lock] = {}       # digest -> one folder listing at a time
 # (digest, "file"|"folder", id) -> the message of the 404/410 answer that made it gone
 _gone: Dict[Tuple[str, str, str], str] = {}
+# (digest, path) -> the message of the 404/410 answer an id-less path gave. Such a
+# path has nothing in it that can be gone but the endpoint itself, so it is not
+# asked again until the app restarts.
+_gone_paths: Dict[Tuple[str, str], str] = {}
+# The paths that carry no file or folder id
+_ID_LESS_PATHS = frozenset({"upload/get_upload_server.cgi", "user/info.cgi", "file/ls.cgi"})
 
 
 class OneFichierError(UploadRejectedError):
@@ -184,8 +194,8 @@ def _record_rejection(client: "FileHostClient", digest: str) -> None:
         _log(client, f"Could not save 1fichier's key rejection: {type(e).__name__}", "warning")
 
 
-def _check_allowed(digest: str, account: bool) -> None:
-    """Raise when no request may be made with this key right now."""
+def _check_allowed(digest: str, account: bool, path: Optional[str] = None) -> None:
+    """Raise when no request may be made with this key (to ``path``) right now."""
     bucket = "account" if account else "other"
     with _state_lock:
         rejected = digest in _rejected
@@ -197,7 +207,10 @@ def _check_allowed(digest: str, account: bool) -> None:
     if rejected:
         raise OneFichierError(KEY_REJECTED)
     with _state_lock:
+        gone = _gone_paths.get((digest, path)) if path else None
         until = _cooldown_until.get((digest, bucket), 0.0)
+    if gone is not None:
+        raise OneFichierGone(gone)
     if time.time() < until:
         raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT if account else RATE_LIMITED, until)
 
@@ -225,14 +238,15 @@ def api_call(client: "FileHostClient", path: str, payload: Dict[str, Any], *,
     ``account`` marks user/info.cgi, which has its own cool-down.
 
     Raises:
-        OneFichierError: no key; key rejected (401/403); 404/410.
+        OneFichierError: no key; key rejected (401/403); 404/410 (on an
+            id-less path, remembered until restart).
         OneFichierRateLimited: inside a cool-down, or a rate-limit answer.
         Exception: any other status or an unreadable answer (retryable).
     """
     global _last_call
     key = _key(client)
     digest = key_digest(key)
-    _check_allowed(digest, account)
+    _check_allowed(digest, account, path)
 
     body = json.dumps(payload).encode("utf-8")
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -245,7 +259,7 @@ def api_call(client: "FileHostClient", path: str, payload: Dict[str, Any], *,
             time.sleep(wait)
         # Checked again right before sending: another thread's answer may
         # have rejected the key or started a cool-down while this one waited.
-        _check_allowed(digest, account)
+        _check_allowed(digest, account, path)
         _last_call = time.monotonic()
         status, _headers, answer = client.request(
             "POST", API + path, headers=headers, body=body,
@@ -275,7 +289,15 @@ def _read_answer(client: "FileHostClient", path: str, digest: str, account: bool
         _log(client, "1fichier rejected the API key; no more requests with it", "warning")
         raise OneFichierError(KEY_REJECTED)
     if status in (404, 410):
-        raise OneFichierGone(STOPPED_STATUS.format(status=status))
+        message = STOPPED_STATUS.format(status=status)
+        if path in _ID_LESS_PATHS:
+            # The endpoint itself is gone: asking again, once per queued
+            # gallery, is the repeated-404 pattern 1fichier bans for.
+            with _state_lock:
+                _gone_paths[(digest, path)] = message
+            _log(client, f"1fichier {path} answered {status}; not asked again until restart",
+                 "warning")
+        raise OneFichierGone(message)
     if status != 200:
         raise Exception(f"1fichier API answered {status}")
     if not isinstance(parsed, dict):
@@ -327,7 +349,7 @@ def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[fl
     """Account info and, when it came from the cache, the time it was fetched."""
     digest = key_digest(_key(client))
     with _account_lock(digest):
-        _check_allowed(digest, account=True)
+        _check_allowed(digest, account=True, path="user/info.cgi")
         now = time.time()
         with _state_lock:
             cached = _account_cache.get(digest)
@@ -621,7 +643,7 @@ def _read_end_page(client: "FileHostClient", node: str, upload_id: str,
 
     A failed read counts as an empty one: the file is already on its way to
     1fichier, so nothing here may raise something the worker would retry (which
-    would send the file again).
+    would send the file again). A 404/410 ends the reading at once.
     """
     for attempt in range(tries):
         if attempt:
@@ -630,6 +652,11 @@ def _read_end_page(client: "FileHostClient", node: str, upload_id: str,
             status, _headers, body = client.request(
                 "GET", f"https://{node}/end.pl?xid={upload_id}", headers={"JSON": "1"},
                 follow_redirects=False, reauth=False, timeout=_TIMEOUT)
+            if status in (404, 410):
+                # Asking again would repeat the error 1fichier bans for
+                _log(client, f"1fichier upload report answered {status}; not asked again",
+                     "warning")
+                return None
             data = json.loads(body.decode("utf-8")) if status == 200 and body else None
             links = data.get("links") if isinstance(data, dict) else None
             first = links[0] if isinstance(links, list) and links else None
@@ -707,6 +734,9 @@ class OneFichierAdapter(FileHostAdapter):
             _record_rejection(client, digest)
             _log(client, "1fichier rejected the API key; no more requests with it", "warning")
             raise OneFichierError(KEY_REJECTED)
+        if status in (404, 410):
+            # Not retried: 1fichier bans for repeated 404/410, from the node too
+            raise OneFichierGone(STOPPED_STATUS.format(status=status))
         if status not in (200, 302):
             raise Exception(f"1fichier upload answered {status}")
 
@@ -775,8 +805,9 @@ class OneFichierAdapter(FileHostAdapter):
             if last and now - last < INVENTORY_TTL:
                 raise ListingNotAllowedYet(last + INVENTORY_TTL)
 
-            # A listing refused here (rejected key, cool-down) must not use up the hour.
-            _check_allowed(digest, account=False)
+            # A listing refused here (rejected key, cool-down, gone endpoint)
+            # must not use up the hour.
+            _check_allowed(digest, account=False, path="file/ls.cgi")
             # Saved before the request, so a crash or restart mid-call still counts it.
             save_file_host_setting(HOST_ID, "last_full_listing", int(now))
             answer = api_call(client, "file/ls.cgi", {"folder_id": -1})

@@ -109,6 +109,7 @@ def clear_state():
     onefichier._known_folders.clear()
     onefichier._folder_locks.clear()
     onefichier._gone.clear()
+    onefichier._gone_paths.clear()
 
 
 @contextmanager

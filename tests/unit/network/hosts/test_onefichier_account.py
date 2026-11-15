@@ -526,3 +526,73 @@ def test_adapter_facts():
 def test_errors_are_non_retryable_upload_rejections():
     assert issubclass(OneFichierError, UploadRejectedError)
     assert issubclass(OneFichierRateLimited, OneFichierError)
+
+
+# ------------------------------------- an endpoint that has gone away (404/410)
+
+@pytest.mark.parametrize("status", [404, 410])
+@pytest.mark.parametrize("path,account", [("upload/get_upload_server.cgi", False),
+                                          ("user/info.cgi", True),
+                                          ("file/ls.cgi", False)])
+def test_404_on_an_id_less_path_is_remembered_until_restart(path, account, status):
+    c = FakeClient([(status, {}, b"")])
+    stopped = STOPPED_STATUS.format(status=status)
+    with pytest.raises(onefichier.OneFichierGone, match=stopped):
+        api_call(c, path, {}, account=account)
+    for _ in range(3):                    # 50 queued galleries: no more requests
+        with pytest.raises(onefichier.OneFichierGone) as exc:
+            api_call(c, path, {}, account=account)
+        assert str(exc.value) == stopped
+    assert len(c.calls) == 1
+    assert onefichier._rejected == set()
+
+
+def test_remembered_404_path_is_per_key_and_per_path():
+    c = FakeClient([(404, {}, b""), _ok(status="OK"), _ok(status="OK")])
+    with pytest.raises(onefichier.OneFichierGone):
+        api_call(c, "upload/get_upload_server.cgi", {})
+    assert api_call(c, "file/ls.cgi", {}) == {"status": "OK"}          # another path
+    c.auth_token = "OTHERKEY"
+    assert api_call(c, "upload/get_upload_server.cgi", {}) == {"status": "OK"}  # another key
+    assert len(c.calls) == 3
+
+
+def test_remembered_404_path_is_forgotten_on_restart():
+    c = FakeClient([(404, {}, b""), _ok(status="OK")])
+    with pytest.raises(onefichier.OneFichierGone):
+        api_call(c, "upload/get_upload_server.cgi", {})
+    _restart()
+    assert api_call(c, "upload/get_upload_server.cgi", {}) == {"status": "OK"}
+    assert len(c.calls) == 2
+
+
+def test_404_on_a_path_with_ids_is_not_remembered():
+    c = FakeClient([(404, {}, b""), _ok(status="OK")])
+    with pytest.raises(onefichier.OneFichierGone):
+        api_call(c, "file/mv.cgi", {})
+    assert api_call(c, "file/mv.cgi", {}) == {"status": "OK"}
+    assert len(c.calls) == 2
+
+
+def test_account_check_on_a_gone_endpoint_makes_no_request_and_saves_no_time(clock):
+    c = FakeClient([(404, {}, b"")])
+    adapter = OneFichierAdapter()
+    assert adapter.test_credentials(c)["success"] is False
+    saved = get_file_host_setting("1fichier", "last_account_check", "int")
+    clock.advance(ACCOUNT_TTL + 1)
+    r = adapter.test_credentials(c)
+    msg = STOPPED_STATUS.format(status=404)
+    assert r == {"success": False, "message": msg, "error": msg}
+    assert get_file_host_setting("1fichier", "last_account_check", "int") == saved
+    assert len(c.calls) == 1
+
+
+def test_upload_on_a_gone_upload_server_endpoint_makes_no_request(tmp_path):
+    f = tmp_path / "a.zip"
+    f.write_bytes(b"data")
+    c = FakeClient([(404, {}, b"")])
+    adapter = OneFichierAdapter()
+    for _ in range(3):
+        with pytest.raises(onefichier.OneFichierGone):
+            adapter.upload(c, f)
+    assert len(c.calls) == 1 and c.sent == []

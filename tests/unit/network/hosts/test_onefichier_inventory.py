@@ -289,3 +289,18 @@ def test_scan_refused_locally_does_not_use_up_the_hour():
         OneFichierAdapter().get_inventory(c)
     assert c.calls == []
     assert not _saved()
+
+
+def test_listing_on_a_gone_endpoint_makes_no_request_and_keeps_the_hour_free(clock):
+    from src.network.hosts.onefichier import OneFichierGone
+
+    c = FakeClient([(404, {}, b"")])
+    adapter = OneFichierAdapter()
+    with pytest.raises(OneFichierGone):
+        adapter.get_inventory(c)
+    clock.advance(INVENTORY_TTL + 1)
+    saved = _saved()
+    with pytest.raises(OneFichierGone):
+        adapter.get_inventory(c)
+    assert _saved() == saved          # refused locally: the hour is not used up
+    assert len(c.calls) == 1

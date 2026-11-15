@@ -367,3 +367,29 @@ def test_client_upload_file_reaches_adapter(f):
     send.assert_called_once()
     assert send.call_args.kwargs["headers"] == ["Authorization: Bearer KEY123"]
     assert req.call_count == 2
+
+
+# ------------------------------------------- 404/410 never repeat (ban rule)
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_upload_node_404_410_stops_and_is_not_retried(f, status):
+    from src.network.hosts.onefichier import STOPPED_STATUS, OneFichierGone
+
+    c = FakeClient([_node()], send_results=[Sent(status)])
+    with pytest.raises(OneFichierGone) as e:
+        _upload(c, f)
+    assert str(e.value) == STOPPED_STATUS.format(status=status)
+    assert isinstance(e.value, UploadRejectedError)     # the worker never retries it
+    assert onefichier._rejected == set()
+    assert (len(c.calls), len(c.sent)) == (1, 1)        # no end.pl read either
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_end_pl_404_410_stops_at_the_first_answer(f, clock, status):
+    c = FakeClient([_node(), (status, {}, b"")], send_results=[Sent(302)])
+    with pytest.raises(OneFichierError) as e:
+        _upload(c, f)
+    assert str(e.value) == NO_LINK
+    assert sum(1 for call in c.calls if "end.pl" in call.url) == 1
+    assert clock.sleeps.count(2) == 0
+    assert len(c.sent) == 1
