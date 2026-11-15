@@ -5,7 +5,7 @@
 
 ## Context
 
-BBDrop stores credentials for 10+ hosts: API keys (IMX.to, RapidGator),
+BBDrop stores credentials for 10+ hosts: API keys (IMX.to, RapidGator, 1fichier),
 username/password pairs (TurboImageHost, Keep2Share, FileBoom, TezFiles,
 Filedot, FileJoker, Filespace, Katfile), and proxy passwords. These credentials must be:
 

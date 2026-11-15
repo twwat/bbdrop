@@ -6,7 +6,7 @@ In this tutorial, you enable a file host so that BBDrop automatically creates a 
 
 - BBDrop installed and running.
 - At least one image host configured and enabled (see [Setting Up IMX.to](imx-setup.md) or the [Quick Start](../getting-started/quick-start.md)).
-- An account on at least one file host. This tutorial uses **Keep2Share** as the example. The same steps apply to RapidGator, FileBoom, TezFiles, Filedot, FileJoker, Filespace, and KatFile --- though some hosts use username/password instead of an API key. FileJoker signs in with your account email as the username.
+- An account on at least one file host. This tutorial uses **Keep2Share** as the example. The same steps apply to RapidGator, FileBoom, TezFiles, Filedot, FileJoker, Filespace, KatFile, and 1fichier --- though some hosts use username/password instead of an API key. FileJoker signs in with your account email as the username.
 
 ## Step 1: Open the file host configuration
 
@@ -30,6 +30,9 @@ Credentials are encrypted and stored in your operating system's keyring.
 
 !!! note
     Some file hosts (such as FileBoom and Filedot) use username and password instead of an API key. The credential fields adapt based on the host.
+
+!!! tip "Using 1fichier"
+    1fichier uses an API key, and the key works on free accounts. On 1fichier's site, open **Account Parameters** and copy your **API key**. Paste it into the key field of the 1fichier configuration dialog, then click **Test Connection**. BBDrop stores the key encrypted in your operating system's keyring. 1fichier allows one account check every 5 minutes, so a second test inside that time can answer "Key not re-checked — 1fichier allows one account check every 5 minutes (next at HH:MM)". If 1fichier rejects the key, BBDrop shows "API key rejected — check it in 1fichier's Account Parameters" and makes no further requests with that key until you change it. See [File Hosts](../guides/multi-host-upload.md) for the limits BBDrop applies to 1fichier.
 
 ## Step 3: Test the connection
 

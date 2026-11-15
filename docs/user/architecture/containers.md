@@ -14,14 +14,14 @@ graph TD
         engine["Upload Engine<br/><small>Host-agnostic orchestration, ThreadPoolExecutor</small>"]
         queue["Queue Store<br/><small>SQLite WAL, QMutex-protected state</small>"]
         img_clients["Image Host Clients<br/><small>ImageHostClient ABC, factory pattern</small>"]
-        file_client["File Host Client<br/><small>Config-driven pycurl, 7 hosts</small>"]
+        file_client["File Host Client<br/><small>Config-driven pycurl, 8 hosts</small>"]
         archive["Archive Manager<br/><small>ZIP/7Z creation, split sizes</small>"]
         creds["Credential Manager<br/><small>Fernet encryption, CSPRNG master key</small>"]
         proxy_pool["Proxy Pool<br/><small>3-level resolver, health checks, Tor</small>"]
     end
 
     image_hosts[/"IMX.to · Pixhost · TurboImageHost"/]
-    file_hosts[/"RapidGator · Keep2Share · FileBoom<br/>TezFiles · Filedot · FileJoker · Filespace · Katfile"/]
+    file_hosts[/"RapidGator · Keep2Share · FileBoom<br/>TezFiles · Filedot · FileJoker · Filespace · Katfile · 1fichier"/]
     keyring[("OS Keyring")]
 
     user --> gui
@@ -65,7 +65,7 @@ graph TD
   `PixhostClient` use pycurl with thread-local handles.
 
 - **File Host Client** (`src/network/file_host_client.py`) --- a single
-  pycurl-based client that handles all 8 file hosts. Upload flow, auth method,
+  pycurl-based client that handles all 9 file hosts. Upload flow, auth method,
   and response parsing are configured declaratively via JSON files in
   `assets/hosts/`.
 

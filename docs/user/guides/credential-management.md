@@ -5,7 +5,7 @@
 **Version:** v0.9.0
 **Feature:** Secure storage and management of passwords and authentication keys
 **Storage:** Fernet encryption (AES-128-CBC + HMAC-SHA256) with CSPRNG master key, stored in OS Keyring
-**Supported Hosts:** 2 image hosts (IMX.to, TurboImageHost) + 8 file hosts
+**Supported Hosts:** 2 image hosts (IMX.to, TurboImageHost) + 9 file hosts
 **Last Updated:** 2026-02-13
 
 ---
@@ -46,7 +46,7 @@ BBDrop handles four types of credentials, each with different authentication met
 
 ### 2. File Host API Keys
 
-**Hosts:** Fileboom, Keep2Share, Tezfiles, Katfile
+**Hosts:** Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier
 
 **What it is:** Permanent authentication token from your file host account.
 
@@ -68,6 +68,7 @@ BBDrop handles four types of credentials, each with different authentication met
 - **Keep2Share** (k2s.cc): Account → API → Show API Key
 - **Tezfiles** (tezfiles.com): Account → My API Key
 - **Katfile** (katfile.com): Account → API Settings
+- **1fichier** (1fichier.com): **Account Parameters → API key**. The key works on free accounts.
 
 ---
 
@@ -177,7 +178,7 @@ open /Applications/Utilities/Keychain\ Access.app
 2. Select a host from the dropdown (e.g., "Rapidgator")
 3. Enable the host with the checkbox
 4. Enter credentials:
-   - **API Key hosts** (Fileboom, Keep2Share, Tezfiles, Katfile): Paste API key
+   - **API Key hosts** (Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier): Paste API key
    - **Token Login** (Rapidgator): Enter `username:password`
    - **Session-Based** (Filedot, FileJoker, Filespace): Enter `username:password` (for FileJoker, the username is your account email)
 5. Click **Test Connection**

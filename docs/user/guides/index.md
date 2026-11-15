@@ -9,7 +9,7 @@ Essential guides for everyday use.
 - [GUI Guide](./gui-guide.md) - Complete interface walkthrough including tabs, queue management, and progress tracking
 - [Customize the Layout](./layout-customization.md) - Show, hide, rearrange, float, and tab the dockable panels around the Upload Queue
 - [Image Hosts](./image-hosts.md) - Configure IMX.to, Pixhost, and TurboImageHost
-- [Multi-Host Upload](./multi-host-upload.md) - Upload to 8 file hosting services: FileBoom, Filedot, FileJoker, Filespace, Katfile, Keep2Share, RapidGator, and TezFiles
+- [Multi-Host Upload](./multi-host-upload.md) - Upload to 9 file hosting services: 1fichier, FileBoom, Filedot, FileJoker, Filespace, Katfile, Keep2Share, RapidGator, and TezFiles
 - [File Manager](./file-manager.md) - Browse and manage files on remote file hosts
 - [Queue Management](./queue-management.md) - Queue operations, tabs, columns, and context menu
 - [Scanning](./scanning.md) - Image scanning, link checking, and cover photos

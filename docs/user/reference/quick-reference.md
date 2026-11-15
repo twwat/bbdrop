@@ -100,6 +100,7 @@ python bbdrop.py /path/to/folder --content-type 1
 
 | Host | Auth Type | Status |
 |------|-----------|--------|
+| 1fichier | API Key | Supported |
 | Fileboom | API Key | Supported |
 | Filedot | Session | Supported |
 | FileJoker | Session | Supported |

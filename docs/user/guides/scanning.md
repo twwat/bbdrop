@@ -71,10 +71,23 @@ Quick actions:
 
 After scanning, the gallery table's **online** column shows the status. You can also check individual galleries by right-clicking and selecting **Check Online Status**.
 
+#### 1fichier scans
+
+1fichier allows one full file list per hour. BBDrop reads the whole 1fichier file list at most once per hour and checks each gallery's links against it.
+
+| Situation | What BBDrop does |
+|---|---|
+| A second scan inside the hour | Reuses the file list it already read |
+| You restart BBDrop inside the hour | Waits, and says when the next scan is possible: "1fichier allows one full listing per hour — next scan possible at HH:MM" |
+| The scan waits | Marks no gallery offline because of the wait |
+| Files you uploaded in the current session | Always count as online |
+
+1fichier links come on 11 domains, depending on your account's default domain: 1fichier.com, alterupload.com, cjoint.net, desfichiers.com, dfichiers.com, megadl.fr, mesfichiers.org, piecejointe.net, pjointe.com, tenvoi.com, and dl4free.com. BBDrop recognises all of them.
+
 Scan statistics (total scans, galleries checked, online/offline counts) are available in **Tools > Statistics**.
 
 !!! note
-    The link scanner checks IMX.to galleries, image-host thumbnails, and file-host downloads on Keep2Share, FileBoom, TezFiles, RapidGator, Filedot, Filespace, and FileJoker. For Filedot, Filespace, and FileJoker it signs in and walks your account's folders, so it needs the host's credentials saved. Katfile downloads are not checked. Scanning runs in the background — you can close the dashboard and results are still saved.
+    The link scanner checks IMX.to galleries, image-host thumbnails, and file-host downloads on Keep2Share, FileBoom, TezFiles, RapidGator, Filedot, Filespace, FileJoker, and 1fichier. For Filedot, Filespace, and FileJoker it signs in and walks your account's folders, so it needs the host's credentials saved. Katfile downloads are not checked. Scanning runs in the background — you can close the dashboard and results are still saved.
 
 ## Cover Photos
 

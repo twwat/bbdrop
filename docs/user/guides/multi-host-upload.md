@@ -6,7 +6,7 @@ File hosts let you distribute compressed archives of your galleries for download
 
 ## Available Hosts
 
-Eight file hosts are available: **RapidGator**, **FileBoom**, **Keep2Share**, **TezFiles**, **Filedot**, **FileJoker**, **Filespace**, and **KatFile**. All require credentials (username and password).
+Nine file hosts are available: **RapidGator**, **FileBoom**, **Keep2Share**, **TezFiles**, **Filedot**, **FileJoker**, **Filespace**, **KatFile**, and **1fichier**. All require credentials. 1fichier uses an API key instead of a username and password.
 
 ## Setting Up a File Host
 
@@ -25,6 +25,25 @@ Enter your username and password for the host. Credentials are encrypted and sto
 2. **User info** — Can retrieve account information
 3. **Upload test** — Can upload a small test file
 4. **Delete test** — Can delete the test file
+
+### Setting up 1fichier
+
+1fichier uses an API key, and the key works on free accounts.
+
+1. On 1fichier's site, open **Account Parameters** and copy your **API key**.
+2. In BBDrop, open the 1fichier configuration dialog.
+3. Paste the key into the API key field.
+4. Click **Test Connection**.
+
+BBDrop stores the key encrypted in your operating system's keyring, like the API keys of the other hosts. The file manager and the link scan work without the 1fichier upload worker running.
+
+If the test succeeds, BBDrop shows your account tier (Free, Premium, and so on) and the storage you use. If 1fichier reports no remaining space, BBDrop shows only the storage used.
+
+1fichier allows one account check every 5 minutes. If you click **Test Connection** again inside that time, BBDrop answers "Key not re-checked — 1fichier allows one account check every 5 minutes (next at HH:MM)".
+
+If 1fichier rejects the key, BBDrop shows "API key rejected — check it in 1fichier's Account Parameters". BBDrop then makes no further requests with that key until you change it in BBDrop's settings. This protects your account, because 1fichier temporarily bans accounts and IP addresses that keep sending failing requests.
+
+1fichier limits each file to 300 GB, and BBDrop splits larger archives. An upload must finish within 4 hours, which is 1fichier's limit.
 
 ### Storage Monitoring
 

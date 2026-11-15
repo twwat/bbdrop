@@ -168,9 +168,9 @@ CREATE TABLE galleries (
 
 ## Multi-Host Upload System
 
-**Description:** Upload galleries to 8 file hosting services simultaneously.
+**Description:** Upload galleries to 9 file hosting services simultaneously.
 
-### Supported File Hosts (8 Total)
+### Supported File Hosts (9 Total)
 
 #### 1. **Fileboom** (fboom.me)
 - **Authentication:** API Key (permanent token)
@@ -302,10 +302,25 @@ CREATE TABLE galleries (
 
 ---
 
+#### 9. **1fichier** (1fichier.com)
+- **Authentication:** API key (**Account Parameters → API key** on 1fichier's site); works on free accounts
+- **Max File Size:** 300 GB per file (BBDrop splits larger archives)
+- **Upload time limit:** An upload must finish within 4 hours (1fichier's limit)
+- **Storage:** Storage used and the account tier (Free, Premium, and so on); if 1fichier reports no remaining space, only storage used is shown
+- **Connections:** Up to 2 simultaneous uploads
+- **Features:**
+  - One account check every 5 minutes (1fichier's limit); a **Test Connection** inside that time answers "Key not re-checked"
+  - A rejected key stops all requests with that key until you change it in BBDrop's settings, because 1fichier temporarily bans accounts and IPs that keep sending failing requests
+  - File manager: browse, rename, move, copy (files only), delete to 1fichier's Trash, new folder; works without the upload worker running
+  - Link scanning against one full file list per hour (1fichier's limit)
+  - Links recognised on 11 domains
+
+---
+
 ### Authentication Methods
 
 #### Method 1: API Key (Permanent Token)
-**Hosts:** Fileboom, Keep2Share, Tezfiles, Katfile
+**Hosts:** Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier
 
 **Advantages:**
 - No login required per session
@@ -723,7 +738,7 @@ python hooks/muh.py rapidgator "%z"
 
 ## File Host Integration
 
-**Description:** Comprehensive integration with 8 file hosting services.
+**Description:** Comprehensive integration with 9 file hosting services.
 
 ### Credential Management
 
@@ -770,7 +785,7 @@ encrypted = cipher.encrypt(b"username:password")
 - Custom API endpoints
 
 **Authentication Setup:**
-- API key input (Fileboom, Keep2Share, Tezfiles, Katfile)
+- API key input (Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier)
 - Username/password format: `username:password`
 - Token TTL configuration
 
@@ -866,7 +881,7 @@ class TokenCache:
 
 **Architecture:**
 
-`FileHostClient` is a single concrete class that handles all 8 file hosts via configuration.
+`FileHostClient` is a single concrete class that handles all 9 file hosts via configuration.
 Each host's behavior (authentication method, upload protocol, endpoint URLs) is driven by
 per-host config dictionaries rather than separate subclasses.
 
@@ -1631,21 +1646,21 @@ LOG_LEVELS = {
 
 **Description:** In-app browser for managing files stored on remote file hosts. Accessible via **Tools > File Manager** or the **File Manager** button in the quick settings panel. Non-modal — stays open while uploads run.
 
-**Supported Hosts:** K2S / TezFiles / FileBoom, RapidGator, Katfile, Filespace, Filedot, FileJoker
+**Supported Hosts:** K2S / TezFiles / FileBoom, RapidGator, Katfile, Filespace, Filedot, FileJoker, 1fichier
 
 **Operations by Host:**
 
-| Operation | K2S / Tez / FBoom | RapidGator | Katfile | Filespace | Filedot | FileJoker |
-|---|---|---|---|---|---|---|
-| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) | Yes (scraping) |
-| Create folder | Yes | Yes | Yes | Yes | — | Yes |
-| Rename | Yes | Yes | Yes | Yes | — | Yes |
-| Move | Yes (batch) | Yes | Yes | Yes | — | Yes |
-| Copy | — | Yes | Clone | Clone | — | — |
-| Delete | Yes | Yes | Yes | Yes | Yes | Yes |
-| Trash / restore | — | Yes | — | — | — | — |
-| Remote URL upload | Yes | Yes | — | — | — | — |
-| File properties | — | — | — | — | Yes | — |
+| Operation | K2S / Tez / FBoom | RapidGator | Katfile | Filespace | Filedot | FileJoker | 1fichier |
+|---|---|---|---|---|---|---|---|
+| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) | Yes (scraping) | Yes |
+| Create folder | Yes | Yes | Yes | Yes | — | Yes | Yes |
+| Rename | Yes | Yes | Yes | Yes | — | Yes | Yes |
+| Move | Yes (batch) | Yes | Yes | Yes | — | Yes | Yes |
+| Copy | — | Yes | Clone | Clone | — | — | Files only |
+| Delete | Yes | Yes | Yes | Yes | Yes | Yes | Yes (to Trash) |
+| Trash / restore | — | Yes | — | — | — | — | Restore on 1fichier's site (30 days) |
+| Remote URL upload | Yes | Yes | — | — | — | — | — |
+| File properties | — | — | — | — | Yes | — | — |
 
 **Keyboard Shortcuts:**
 - `Delete` — Remove selected files/folders

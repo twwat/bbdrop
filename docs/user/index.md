@@ -33,7 +33,7 @@ Task-oriented instructions for specific features.
 - [GUI Guide](guides/gui-guide.md) — Interface walkthrough, tabs, and queue management
 - [Customize the Layout](guides/layout-customization.md) — Rearrange, float, and tab the dockable panels
 - [Image Hosts](guides/image-hosts.md) — IMX.to, Pixhost, and TurboImageHost configuration
-- [Multi-Host Upload](guides/multi-host-upload.md) — Upload to 7 premium file hosts
+- [Multi-Host Upload](guides/multi-host-upload.md) — Upload to 8 premium file hosts
 - [File Manager](guides/file-manager.md) — Browse and manage files on remote file hosts
 - [Queue Management](guides/queue-management.md) — Queue operations, tabs, columns, context menu
 - [Scanning & Link Checking](guides/scanning.md) — Image scanning, link checker, cover photos

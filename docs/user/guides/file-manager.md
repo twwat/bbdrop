@@ -25,23 +25,25 @@ Use the host dropdown at the top of the dialog to switch between hosts. The fold
 
 Folder listings are cached for 60 seconds. Press F5 to force a refresh.
 
+1fichier lists a folder at most once every 30 seconds. If you refresh a 1fichier folder inside that time, the file manager shows the list from moments ago. Dates in the 1fichier file manager appear in your local time.
+
 ---
 
 ## Operations
 
 Not all operations are available on every host. The toolbar and context menu show only what the current host supports.
 
-| Operation | K2S / TezFiles / FileBoom | RapidGator | Katfile | Filespace | Filedot | FileJoker |
-|---|---|---|---|---|---|---|
-| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) | Yes (scraping) |
-| Create folder | Yes | Yes | Yes | Yes | — | Yes |
-| Rename | Yes | Yes | Yes | Yes | — | Yes |
-| Move | Yes (batch) | Yes | Yes | Yes | — | Yes |
-| Copy | — | Yes | Clone | Clone | — | — |
-| Delete | Yes | Yes | Yes | Yes | Yes | Yes |
-| Trash / restore | — | Yes | — | — | — | — |
-| Remote URL upload | Yes | Yes | — | — | — | — |
-| File properties | — | — | — | — | Yes | — |
+| Operation | K2S / TezFiles / FileBoom | RapidGator | Katfile | Filespace | Filedot | FileJoker | 1fichier |
+|---|---|---|---|---|---|---|---|
+| Browse files | Yes | Yes | Yes | Yes | Yes (scraping) | Yes (scraping) | Yes |
+| Create folder | Yes | Yes | Yes | Yes | — | Yes | Yes |
+| Rename | Yes | Yes | Yes | Yes | — | Yes | Yes |
+| Move | Yes (batch) | Yes | Yes | Yes | — | Yes | Yes |
+| Copy | — | Yes | Clone | Clone | — | — | Files only |
+| Delete | Yes | Yes | Yes | Yes | Yes | Yes | Yes (to Trash) |
+| Trash / restore | — | Yes | — | — | — | — | Restore on 1fichier's site |
+| Remote URL upload | Yes | Yes | — | — | — | — | — |
+| File properties | — | — | — | — | Yes | — | — |
 
 ### Rename
 
@@ -53,11 +55,13 @@ Select one or more files, then drag them to the destination folder in the tree, 
 
 ### Copy / Clone
 
-On RapidGator, copy creates a true duplicate. On Katfile and Filespace, the clone operation creates a reference to the same underlying file rather than duplicating storage.
+On RapidGator, copy creates a true duplicate. On Katfile and Filespace, the clone operation creates a reference to the same underlying file rather than duplicating storage. On 1fichier, you can copy files but not folders.
 
 ### Delete
 
-Select files and press **Delete**, or right-click and choose **Delete**. On RapidGator, deleted files go to the trash and can be restored. On all other hosts, deletion is permanent.
+Select files and press **Delete**, or right-click and choose **Delete**. On RapidGator, deleted files go to the trash and can be restored. On 1fichier, deleted files go to 1fichier's Trash, and you can restore them on 1fichier's site for 30 days. BBDrop says so after a delete. On all other hosts, deletion is permanent.
+
+On 1fichier, a delete fails if **Confirm Deletion of Multiple Files** is switched on in your 1fichier account. The BBDrop message names that setting. Switch it off on 1fichier's site and try again.
 
 ### Remote Upload (K2S family and RapidGator)
 
@@ -94,6 +98,7 @@ The file manager uses the same credentials as the upload workers. No separate lo
 | Filespace | API key for browsing; session cookie for delete |
 | Filedot | Session cookie (web scraping) |
 | FileJoker | Session cookie (web scraping); uses the upload worker's login, so enable FileJoker in **File Hosts** settings first |
+| 1fichier | API key; works without the 1fichier upload worker running |
 
 ---
 
@@ -101,4 +106,4 @@ The file manager uses the same credentials as the upload workers. No separate lo
 
 - The file manager opens without blocking the main window — uploads keep running while you browse
 - On Filedot, folder navigation is not supported; all files appear in a flat list
-- RapidGator's trash is the only host with a recoverable delete — use it before removing files you might need back
+- RapidGator's trash and 1fichier's Trash are the only recoverable deletes — use them before removing files you might need back
