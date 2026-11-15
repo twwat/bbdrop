@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from src.network.hosts.onefichier import (
+    ACCOUNT_REFUSED,
     KEY_REJECTED,
     KEY_REJECTED_TEST,
     NO_KEY,
@@ -22,6 +23,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("msg", [KEY_REJECTED_TEST, KEY_REJECTED, RATE_LIMITED_ACCOUNT, RATE_LIMITED, NO_KEY,
-                                 STOPPED_STATUS.format(status=404)])
+                                 STOPPED_STATUS.format(status=404),
+                                 ACCOUNT_REFUSED.format(message="Account locked")])
 def test_1fichier_messages_never_retry_spinup(msg):
     assert FileHostWorker._is_spinup_network_error(Mock(), None, msg) is False

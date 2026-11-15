@@ -9,7 +9,9 @@ process-wide, and are keyed by sha256(API key) -- never the key itself:
   each one checks the key's state just before it is sent, so a request queued
   behind a 401/403 or a rate-limit answer is never sent;
 - after a 401/403 that isn't a rate limit, the key is remembered as rejected
-  and no further request is made with it until the key changes;
+  (in memory and, as its digest, in the INI's rejected_key_digest, so a
+  restart doesn't try it again) and no further request is made with it until
+  the key changes;
 - after a rate-limit answer, no request with that key for 300 s on
   user/info.cgi and 60 s on other paths;
 - user/info.cgi answers are cached 300 s, one fetch at a time per key, and the
@@ -58,6 +60,7 @@ NO_LINK = ("1fichier finished the upload but returned no link — check your 1fi
            "before uploading again")
 BAD_NODE = "1fichier gave an upload server outside 1fichier.com ({site}) — not uploading"
 SCAN_WAIT = "1fichier allows one full listing per hour — next scan possible at {hhmm}"
+ACCOUNT_REFUSED = "1fichier refused the account check: {message}"
 TEST_OK = "API key accepted — {tier} account"
 TEST_OK_CACHED = " (checked {n} min ago)"
 
@@ -78,6 +81,8 @@ TIERS = {
 }
 
 _RATE_LIMIT_RE = re.compile(r"flood|too many|rate limit", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"\S+@\S+")
+_SCRUB_MAX = 200
 
 # ---------------------------------------------------------------- module state
 # All guarded by _state_lock, except _last_call (guarded by _gap_lock).
@@ -117,12 +122,39 @@ def _key(client: "FileHostClient") -> str:
     return key
 
 
+def _scrub(text: str) -> str:
+    """1fichier's own text, safe to show: email-shaped strings replaced by
+    [email], cut to 200 characters."""
+    return _EMAIL_RE.sub("[email]", text or "")[:_SCRUB_MAX]
+
+
+def _saved_rejection() -> str:
+    return get_file_host_setting(HOST_ID, "rejected_key_digest") or ""
+
+
+def _record_rejection(client: "FileHostClient", digest: str) -> None:
+    """Remember a rejected key in memory and in the INI (for restarts)."""
+    with _state_lock:
+        _rejected.add(digest)
+    try:
+        save_file_host_setting(HOST_ID, "rejected_key_digest", digest)
+    except Exception as e:  # the in-memory record still stops further requests
+        _log(client, f"Could not save 1fichier's key rejection: {type(e).__name__}", "warning")
+
+
 def _check_allowed(digest: str, account: bool) -> None:
     """Raise when no request may be made with this key right now."""
     bucket = "account" if account else "other"
     with _state_lock:
-        if digest in _rejected:
-            raise OneFichierError(KEY_REJECTED)
+        rejected = digest in _rejected
+    if not rejected and _saved_rejection() == digest:
+        # Rejected before a restart
+        with _state_lock:
+            _rejected.add(digest)
+        rejected = True
+    if rejected:
+        raise OneFichierError(KEY_REJECTED)
+    with _state_lock:
         until = _cooldown_until.get((digest, bucket), 0.0)
     if time.time() < until:
         raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT if account else RATE_LIMITED, until)
@@ -197,8 +229,7 @@ def _read_answer(client: "FileHostClient", path: str, digest: str, account: bool
              "warning")
         raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT if account else RATE_LIMITED, until)
     if status in (401, 403):
-        with _state_lock:
-            _rejected.add(digest)
+        _record_rejection(client, digest)
         _log(client, "1fichier rejected the API key; no more requests with it", "warning")
         raise OneFichierError(KEY_REJECTED)
     if status in (404, 410):
@@ -268,6 +299,9 @@ def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[fl
         # Saved before the request, so a crash or restart mid-call still counts it.
         save_file_host_setting(HOST_ID, "last_account_check", int(now))
         answer = api_call(client, "user/info.cgi", {}, account=True)
+        if str(answer.get("status", "")).upper() == "KO":
+            raise OneFichierError(ACCOUNT_REFUSED.format(
+                message=_scrub(str(answer.get("message") or ""))))
         info = _map_account(answer)
         with _state_lock:
             _account_cache[digest] = (now, copy.deepcopy(info))

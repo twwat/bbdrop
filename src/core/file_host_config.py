@@ -9,6 +9,7 @@ Loads host configurations from JSON files in:
 
 import os
 import json
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple, Union
 from dataclasses import dataclass, field
@@ -235,6 +236,8 @@ class HostConfig:
 # ============================================================================
 
 # Hardcoded default values (used as final fallback)
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
 _HARDCODED_DEFAULTS = {
     "max_connections": 2,
     "max_file_size_mb": None,
@@ -249,6 +252,8 @@ _HARDCODED_DEFAULTS = {
     # Epoch seconds of the last call 1fichier rate-limits; 0 = never
     "last_full_listing": 0,
     "last_account_check": 0,
+    # sha256 hex of the API key 1fichier last rejected (401/403); "" = none
+    "rejected_key_digest": "",
 }
 
 
@@ -340,7 +345,8 @@ def save_file_host_setting(host_id: str, key: str, value: Any) -> None:
     valid_keys = {"enabled", "trigger", "max_connections", "max_file_size_mb",
                   "auto_retry", "max_retries", "inactivity_timeout", "upload_timeout",
                   "bbcode_format", "spinup_retry_enabled", "spinup_retry_max_time",
-                  "connect_timeout", "last_full_listing", "last_account_check"}
+                  "connect_timeout", "last_full_listing", "last_account_check",
+                  "rejected_key_digest"}
     if key not in valid_keys:
         raise ValueError(f"Invalid setting key: {key}")
 
@@ -375,6 +381,10 @@ def save_file_host_setting(host_id: str, key: str, value: Any) -> None:
             raise ValueError(f"{key} must be int, not bool")
         if not isinstance(value, int) or value < 0:
             raise ValueError(f"{key} must be int >= 0, got {value}")
+    elif key == "rejected_key_digest":
+        # A sha256 hex digest, never the key; the value is not echoed in the error
+        if not isinstance(value, str) or not (value == "" or _SHA256_HEX.fullmatch(value)):
+            raise ValueError(f"{key} must be '' or 64 lowercase hex characters")
     elif key in {"max_file_size_mb", "upload_timeout"}:
         # Reject booleans explicitly (bool is subclass of int in Python)
         if isinstance(value, bool):

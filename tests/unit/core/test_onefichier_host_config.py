@@ -63,3 +63,37 @@ def test_check_time_accepts_zero(key, temp_ini):
 def test_check_time_rejects_negative_and_bool(key, bad, temp_ini):
     with pytest.raises(ValueError):
         save_file_host_setting("1fichier", key, bad)
+
+
+# The digest of the API key 1fichier last rejected, so a restart doesn't try it again.
+DIGEST = "0123456789abcdef" * 4
+
+
+def test_rejected_key_digest_defaults_to_empty(temp_ini):
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+
+
+def test_rejected_key_digest_round_trips_through_ini(temp_ini):
+    save_file_host_setting("1fichier", "rejected_key_digest", DIGEST)
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == DIGEST
+    save_file_host_setting("1fichier", "rejected_key_digest", "")
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+
+
+@pytest.mark.parametrize("bad", [
+    DIGEST[:-1],                 # too short
+    DIGEST + "0",                # too long
+    DIGEST.upper(),              # not lowercase
+    "g" * 64,                    # not hex
+    "KEY123",                    # a key, not a digest
+    None, 0, True,
+])
+def test_rejected_key_digest_rejects_anything_but_sha256_hex(bad, temp_ini):
+    with pytest.raises(ValueError):
+        save_file_host_setting("1fichier", "rejected_key_digest", bad)
+
+
+def test_rejected_key_digest_error_does_not_echo_the_value(temp_ini):
+    with pytest.raises(ValueError) as exc:
+        save_file_host_setting("1fichier", "rejected_key_digest", "MY-SECRET-KEY")
+    assert "MY-SECRET-KEY" not in str(exc.value)

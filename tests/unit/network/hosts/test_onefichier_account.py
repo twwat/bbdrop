@@ -17,6 +17,7 @@ from src.core.file_host_config import get_file_host_setting, save_file_host_sett
 from src.network.file_host_client import UploadRejectedError
 from src.network.hosts import get_adapter
 from src.network.hosts.onefichier import (
+    ACCOUNT_REFUSED,
     ACCOUNT_TTL,
     KEY_REJECTED,
     KEY_REJECTED_TEST,
@@ -28,9 +29,11 @@ from src.network.hosts.onefichier import (
     OneFichierAdapter,
     OneFichierError,
     OneFichierRateLimited,
+    _scrub,
     api_call,
     key_digest,
 )
+from tests.unit.network.hosts.conftest import _clear_state
 from tests.unit.network.hosts.fake_client import FakeClient
 
 pytestmark = pytest.mark.unit
@@ -272,6 +275,61 @@ def test_rejection_beats_a_cached_account_answer(clock):
     assert len(c.calls) == 2
 
 
+def _restart():
+    """What an app restart keeps: the INI, not the module state."""
+    _clear_state()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_rejection_is_saved_in_the_ini(status):
+    c = FakeClient([(status, {}, b"")])
+    with pytest.raises(OneFichierError):
+        api_call(c, "file/ls.cgi", {})
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == key_digest("KEY123")
+
+
+def test_rejected_key_is_not_tried_after_a_restart():
+    c = FakeClient([(401, {}, b"")])
+    with pytest.raises(OneFichierError):
+        api_call(c, "file/ls.cgi", {})
+    _restart()
+    with pytest.raises(OneFichierError) as exc:
+        api_call(c, "file/ls.cgi", {})
+    assert str(exc.value) == KEY_REJECTED
+    with pytest.raises(OneFichierError, match=KEY_REJECTED):
+        OneFichierAdapter().get_user_info(c)
+    assert len(c.calls) == 1
+
+
+def test_rejected_key_after_a_restart_fails_the_test_not_unverified(clock):
+    # Inside 5 minutes of the last check: without the saved rejection this
+    # would be an unverified success.
+    c = FakeClient([(401, {}, b"")])
+    assert OneFichierAdapter().test_credentials(c)["success"] is False
+    _restart()
+    clock.advance(60)
+    r = OneFichierAdapter().test_credentials(c)
+    assert r == {"success": False, "message": KEY_REJECTED_TEST, "error": KEY_REJECTED_TEST}
+    assert len(c.calls) == 1
+
+
+def test_new_key_after_a_restart_is_tried():
+    c = FakeClient([(401, {}, b""), _ok(status="OK")])
+    with pytest.raises(OneFichierError):
+        api_call(c, "file/ls.cgi", {})
+    _restart()
+    c.auth_token = "OTHERKEY"
+    assert api_call(c, "file/ls.cgi", {}) == {"status": "OK"}
+    assert len(c.calls) == 2
+
+
+def test_rate_limit_is_not_saved_as_a_rejection():
+    flood = (403, {}, b'{"status":"KO","message":"Flood detected: IP Locked #12"}')
+    with pytest.raises(OneFichierRateLimited):
+        api_call(FakeClient([flood]), "file/ls.cgi", {})
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+
+
 def test_new_key_after_rejection_is_tried():
     c = FakeClient([(401, {}, b""), _ok(status="OK")])
     with pytest.raises(OneFichierError):
@@ -363,6 +421,29 @@ def test_no_wait_when_the_last_call_was_long_ago(clock):
     clock.sleeps.clear()
     api_call(c, "file/ls.cgi", {})
     assert all(s <= 0 for s in clock.sleeps)
+
+
+def test_refused_account_check_is_an_error_and_not_cached():
+    c = FakeClient([_ok(status="KO", message="Account locked")])
+    with pytest.raises(OneFichierError) as exc:
+        OneFichierAdapter().get_user_info(c)
+    assert str(exc.value) == ACCOUNT_REFUSED.format(message="Account locked")
+    assert not isinstance(exc.value, OneFichierRateLimited)
+    assert onefichier._account_cache == {}
+
+
+def test_refused_account_check_scrubs_the_email():
+    c = FakeClient([_ok(status="KO", message="Account john.doe+x@mail.example.com is locked")])
+    r = OneFichierAdapter().test_credentials(c)
+    msg = ACCOUNT_REFUSED.format(message="Account [email] is locked")
+    assert r == {"success": False, "message": msg, "error": msg}
+    assert onefichier._account_cache == {}
+
+
+def test_scrub_replaces_emails_and_cuts_to_200():
+    assert _scrub("mail a@b.co and c.d@e.fr now") == "mail [email] and [email] now"
+    assert _scrub("x" * 300) == "x" * 200
+    assert _scrub("") == ""
 
 
 # ------------------------------------------------------------ credential test
