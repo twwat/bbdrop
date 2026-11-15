@@ -35,3 +35,15 @@ def test_open_my_files_uses_live_domain(filedot_moved):
     with patch("webbrowser.open") as opened:
         FileManagerDialog.open_in_browser(dialog_for("filedot"), None)
     opened.assert_called_once_with("https://filedot.sc/?op=my_files")
+
+
+@pytest.mark.unit
+def test_open_in_browser_1fichier_file_and_panel(qtbot):
+    selected = [SimpleNamespace(id="abcde12345", is_folder=False)]
+    with patch("webbrowser.open") as opened:
+        FileManagerDialog.open_in_browser(dialog_for("1fichier"), selected)
+    opened.assert_called_once_with("https://1fichier.com/?abcde12345")
+
+    with patch("webbrowser.open") as opened:
+        FileManagerDialog.open_in_browser(dialog_for("1fichier"), None)
+    opened.assert_called_once_with("https://1fichier.com/console/index.pl")

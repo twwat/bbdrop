@@ -163,3 +163,25 @@ def test_load_files_cached_path_populates_gallery_map(qtbot, monkeypatch):
     sf_idx = next(i for i, call in enumerate(c._dialog.file_list.mock_calls)
                   if call[0] == "set_files")
     assert gm_idx < sf_idx
+
+
+def _batch_status(result, action="delete"):
+    c = _make_controller()
+    c.refresh = MagicMock()
+    c._pending_ops["op1"] = action
+    c._on_operation_complete("op1", result)
+    return c._dialog.show_status.call_args
+
+
+def test_status_line_appends_batch_message(qtbot):
+    from src.network.file_manager.client import BatchResult
+    from src.network.hosts.onefichier import TRASH_NOTE
+    args, kwargs = _batch_status(BatchResult(["a"], message=TRASH_NOTE))
+    assert args[0] == f"1 item(s) deleted \u2014 {TRASH_NOTE}"
+    assert args[0].startswith("1 item(s) deleted \u2014 moved to 1fichier's Trash")
+
+
+def test_status_line_unchanged_without_batch_message(qtbot):
+    from src.network.file_manager.client import BatchResult
+    args, kwargs = _batch_status(BatchResult(["a", "b"]))
+    assert args[0] == "2 item(s) deleted"

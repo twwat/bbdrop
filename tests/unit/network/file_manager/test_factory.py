@@ -145,3 +145,40 @@ def test_session_host_lists_are_the_factory_list():
     assert SESSION_HOSTS == {"filedot", "filespace", "filejoker"}
     assert file_manager_controller._SESSION_BASED_HOSTS is SESSION_HOSTS
     assert file_manager_worker.SESSION_HOSTS is SESSION_HOSTS
+
+
+# ---------------------------------------------------------------------------
+# 1fichier: an adapter host with a file manager
+# ---------------------------------------------------------------------------
+
+def test_factory_builds_1fichier_client():
+    from src.network.file_manager.onefichier_client import OneFichierFileManagerClient
+    fake = _StubFileHostClient()
+    client = create_file_manager_client("1fichier", file_host_client=fake)
+    assert isinstance(client, OneFichierFileManagerClient)
+
+
+def test_factory_builds_service_client_when_no_worker():
+    from src.network.file_manager.onefichier_client import OneFichierFileManagerClient
+    fake = _StubFileHostClient()
+    with patch("src.network.file_manager.factory.build_service_client",
+               return_value=fake) as build:
+        client = create_file_manager_client("1fichier")
+    build.assert_called_once_with("1fichier")
+    assert isinstance(client, OneFichierFileManagerClient)
+
+
+def test_1fichier_is_supported():
+    from src.network.file_manager.factory import get_supported_hosts, is_host_supported
+    assert is_host_supported("1fichier")
+    assert "1fichier" in get_supported_hosts()
+
+
+def test_existing_hosts_still_supported_and_unknown_rejected():
+    from src.network.file_manager.factory import (
+        SUPPORTED_HOSTS, get_supported_hosts, is_host_supported,
+    )
+    assert set(SUPPORTED_HOSTS) <= set(get_supported_hosts())
+    assert not is_host_supported("nonesuch")
+    with pytest.raises(ValueError):
+        create_file_manager_client("nonesuch")

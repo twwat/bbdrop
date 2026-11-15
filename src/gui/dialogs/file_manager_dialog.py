@@ -490,20 +490,29 @@ class FileManagerDialog(QDialog):
         import webbrowser
 
         from src.network.file_host_client import _site_url
+        from src.network.hosts import get_adapter
 
         host_id = self._host_combo.currentData()
         if not host_id:
             return
 
+        # A host with an adapter supplies its own URLs.
+        adapter = get_adapter(host_id)
+        if adapter is not None:
+            file_builder = adapter.file_url
+            my_files_url = adapter.panel_url
+        else:
+            file_builder = self._FILE_URL_BUILDERS.get(host_id)
+            my_files_url = self._MYFILES_URLS.get(host_id, "")
+
         if selected and len(selected) == 1 and not selected[0].is_folder:
-            builder = self._FILE_URL_BUILDERS.get(host_id)
+            builder = file_builder
             if builder:
                 webbrowser.open(_site_url(builder(selected[0].id)))
                 return
 
-        url = self._MYFILES_URLS.get(host_id, "")
-        if url:
-            webbrowser.open(_site_url(url))
+        if my_files_url:
+            webbrowser.open(_site_url(my_files_url))
 
     # ------------------------------------------------------------------
     # Lifecycle

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Optional
 
 from src.network.file_manager.client import FileManagerClient
 from src.network.file_manager.k2s_client import K2S_API_BASES
+from src.network.hosts import adapter_host_ids, get_adapter
 from src.network.service_client import build_service_client
 
 if TYPE_CHECKING:
@@ -22,6 +23,12 @@ K2S_FAMILY = set(K2S_API_BASES.keys())
 SESSION_HOSTS = {"filespace", "filedot", "filejoker"}
 
 SUPPORTED_HOSTS = K2S_FAMILY | {"rapidgator", "katfile"} | SESSION_HOSTS
+
+
+def _adapter_fm_hosts() -> set[str]:
+    """Hosts whose adapter has a file manager. Call inside functions only:
+    the registry must not run while this package is being imported."""
+    return {h for h in adapter_host_ids() if get_adapter(h).has_file_manager}
 
 
 def create_file_manager_client(
@@ -48,6 +55,12 @@ def create_file_manager_client(
         ValueError: If host is unsupported, credentials missing, or a
             session-based host was requested without a live FileHostClient.
     """
+    adapter = get_adapter(host_id)
+    if adapter is not None and adapter.has_file_manager:
+        return adapter.create_file_manager(
+            file_host_client or build_service_client(host_id)
+        )
+
     if host_id not in SUPPORTED_HOSTS:
         raise ValueError(f"File manager not supported for host: {host_id}")
 
@@ -107,9 +120,9 @@ def create_file_manager_client(
 
 def get_supported_hosts() -> list[str]:
     """Return list of host IDs that support file management."""
-    return sorted(SUPPORTED_HOSTS)
+    return sorted(SUPPORTED_HOSTS | _adapter_fm_hosts())
 
 
 def is_host_supported(host_id: str) -> bool:
     """Check if a host supports file management."""
-    return host_id in SUPPORTED_HOSTS
+    return host_id in SUPPORTED_HOSTS | _adapter_fm_hosts()

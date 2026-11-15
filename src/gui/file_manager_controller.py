@@ -973,9 +973,10 @@ class FileManagerController(QObject):
 
         elif isinstance(result, BatchResult):
             if result.all_succeeded:
-                self._dialog.show_status(
-                    f"{len(result.succeeded)} item(s) {action}d"
-                )
+                status = f"{len(result.succeeded)} item(s) {action}d"
+                if result.message:
+                    status += f" — {result.message}"
+                self._dialog.show_status(status)
             else:
                 failed_count = len(result.failed)
                 self._dialog.show_status(
