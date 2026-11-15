@@ -731,3 +731,10 @@ def test_rejection_is_not_re_added_by_a_check_between_ini_and_memory(monkeypatch
     monkeypatch.setattr(onefichier, "save_file_host_setting", real_save)
     assert api_call(c, "file/ls.cgi", {}) == {"status": "OK"}
     assert len(c.calls) == 2
+
+
+@pytest.mark.parametrize("answer", [_ok(status="KO"), _ok(status="KO", message="")])
+def test_refused_account_check_without_a_message_says_so(answer):
+    r = OneFichierAdapter().test_credentials(FakeClient([answer]))
+    msg = ACCOUNT_REFUSED.format(message="no reason given")
+    assert r == {"success": False, "message": msg, "error": msg}

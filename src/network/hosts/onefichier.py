@@ -70,6 +70,7 @@ BAD_NODE = "1fichier gave an upload server outside 1fichier.com ({site}) — not
 SCAN_WAIT = "1fichier allows one full listing per hour — next scan possible at {hhmm}"
 PARTIAL_LISTING = "1fichier returned {n} of {m} files — not marking anything offline"
 ACCOUNT_REFUSED = "1fichier refused the account check: {message}"
+NO_REASON = "no reason given"
 TEST_OK = "API key accepted — {tier} account"
 TEST_OK_CACHED = " (checked {n} min ago)"
 FOLDER_WAIT = "1fichier allows one listing per folder every 30 seconds — try again shortly"
@@ -185,6 +186,12 @@ def _scrub(text: str) -> str:
     """1fichier's own text, safe to show: email-shaped strings replaced by
     [email], cut to 200 characters."""
     return _EMAIL_RE.sub("[email]", text or "")[:_SCRUB_MAX]
+
+
+def _reason(text: Any) -> str:
+    """1fichier's reason made safe to show (see _scrub), or NO_REASON when it
+    gave none, so a message never ends in a bare colon."""
+    return _scrub(str(text or "")).strip() or NO_REASON
 
 
 def _saved_rejection() -> str:
@@ -389,8 +396,7 @@ def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[fl
         save_file_host_setting(HOST_ID, "last_account_check", int(now))
         answer = api_call(client, "user/info.cgi", {}, account=True)
         if str(answer.get("status", "")).upper() == "KO":
-            raise OneFichierError(ACCOUNT_REFUSED.format(
-                message=_scrub(str(answer.get("message") or ""))))
+            raise OneFichierError(ACCOUNT_REFUSED.format(message=_reason(answer.get("message"))))
         info = _map_account(answer)
         with _state_lock:
             _account_cache[digest] = (now, copy.deepcopy(info))
@@ -752,8 +758,7 @@ class OneFichierAdapter(FileHostAdapter):
         _check_allowed(digest, account=False, path=_UPLOAD_PATH)
         answer = api_call(client, "upload/get_upload_server.cgi", {})
         if str(answer.get("status", "")).upper() == "KO":
-            raise OneFichierError(
-                "1fichier refused the upload: " + _scrub(str(answer.get("message") or "")))
+            raise OneFichierError("1fichier refused the upload: " + _reason(answer.get("message")))
         site = answer.get("url")
         node = site.lower() if isinstance(site, str) else ""
         upload_id = answer.get("id")
@@ -788,7 +793,8 @@ class OneFichierAdapter(FileHostAdapter):
         if data is None:
             if status == 200:
                 raise OneFichierError(
-                    "1fichier refused the upload: " + _page_text(response.body or b"", key))
+                    "1fichier refused the upload: "
+                    + (_page_text(response.body or b"", key) or NO_REASON))
             raise OneFichierError(NO_LINK)
 
         first = data["links"][0]

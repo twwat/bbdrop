@@ -449,3 +449,19 @@ def test_node_404_stop_is_per_key_and_forgotten_on_restart(f):
     clear_state()                                       # an app restart
     assert _upload(c, f)["url"] == LINK
     assert len(c.sent) == 3
+
+
+@pytest.mark.parametrize("answer", [_ok(status="KO"), _ok(status="KO", message=""),
+                                    _ok(status="KO", message=None)])
+def test_refused_upload_server_without_a_message_says_so(f, answer):
+    c = FakeClient([answer], send_results=[])
+    with pytest.raises(OneFichierError) as e:
+        _upload(c, f)
+    assert str(e.value) == "1fichier refused the upload: no reason given"
+
+
+def test_upload_page_200_without_text_says_no_reason_given(f):
+    c = FakeClient([_node(), _no_links()], send_results=[Sent(200, b"<html><body> </body></html>")])
+    with pytest.raises(OneFichierError) as e:
+        _upload(c, f)
+    assert str(e.value) == "1fichier refused the upload: no reason given"
