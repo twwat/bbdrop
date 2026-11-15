@@ -118,6 +118,8 @@ _folder_cache: Dict[Tuple[str, int], Tuple[float, Optional[Dict[str, Any]]]] = {
 # digest -> {folder id -> (name, parent id)}, in the file manager's ids ("/" is the root)
 _known_folders: Dict[str, Dict[str, Tuple[str, Optional[str]]]] = {}
 _folder_locks: Dict[str, threading.Lock] = {}       # digest -> one folder listing at a time
+# (digest, "file"|"folder", id) -> the message of the 404/410 answer that made it gone
+_gone: Dict[Tuple[str, str, str], str] = {}
 
 
 class OneFichierError(UploadRejectedError):
@@ -143,6 +145,11 @@ class OneFichierRateLimited(OneFichierError):
     def __init__(self, message: str, retry_at: Optional[float] = None):
         super().__init__(message)
         self.retry_at = retry_at
+
+
+class OneFichierGone(OneFichierError):
+    """1fichier answered 404 or 410 for a request. The id it was about is
+    remembered as gone (see mark_gone) and nothing more is sent for it."""
 
 
 def key_digest(key: str) -> str:
@@ -268,7 +275,7 @@ def _read_answer(client: "FileHostClient", path: str, digest: str, account: bool
         _log(client, "1fichier rejected the API key; no more requests with it", "warning")
         raise OneFichierError(KEY_REJECTED)
     if status in (404, 410):
-        raise OneFichierError(STOPPED_STATUS.format(status=status))
+        raise OneFichierGone(STOPPED_STATUS.format(status=status))
     if status != 200:
         raise Exception(f"1fichier API answered {status}")
     if not isinstance(parsed, dict):
@@ -350,6 +357,64 @@ def link_id(url: Any) -> Optional[str]:
         return None
     candidate = url.split("?", 1)[1].split("&", 1)[0]
     return candidate if _LINK_ID_RE.fullmatch(candidate) else None
+
+
+def link_ids(urls: Any, field: str = "url") -> Set[str]:
+    """The file ids a list of links names, on any link domain. An entry is a
+    link or a dict holding one under ``field``. The one "which files did
+    1fichier act on" match."""
+    found = {link_id(u.get(field) if isinstance(u, dict) else u)
+             for u in (urls if isinstance(urls, list) else [])}
+    found.discard(None)
+    return found
+
+
+def listed_file_id(item: Any) -> Optional[str]:
+    """The file id of a folder listing's ``items`` entry."""
+    return link_id(item.get("url")) if isinstance(item, dict) else None
+
+
+def listed_folder_id(sub: Any) -> Optional[int]:
+    """The folder number of a folder listing's ``sub_folders`` entry."""
+    return _as_int(sub.get("id"), None) if isinstance(sub, dict) else None
+
+
+def drop_file(listings: Dict[int, Dict[str, Any]], file_id: str) -> None:
+    """Remove a file from every cached listing."""
+    for answer in listings.values():
+        if isinstance(answer.get("items"), list):
+            answer["items"] = [i for i in answer["items"] if listed_file_id(i) != file_id]
+
+
+def drop_folder(listings: Dict[int, Dict[str, Any]], number: int) -> None:
+    """Remove a folder from every cached listing."""
+    for answer in listings.values():
+        if isinstance(answer.get("sub_folders"), list):
+            answer["sub_folders"] = [s for s in answer["sub_folders"] if listed_folder_id(s) != number]
+
+
+def gone_message(client: "FileHostClient", kind: str, ident: str) -> Optional[str]:
+    """1fichier's earlier 404/410 text for this file or folder id, or None."""
+    with _state_lock:
+        return _gone.get((key_digest(_key(client)), kind, ident))
+
+
+def mark_gone(client: "FileHostClient", kind: str, ids: Sequence[str], message: str) -> None:
+    """Remember ids ("file" or "folder") that 1fichier answered 404/410 for:
+    nothing more is sent for them, and they leave the cached listings and the
+    known folders."""
+    digest = key_digest(_key(client))
+    with _state_lock:
+        listings = {number: entry[1] for (d, number), entry in _folder_cache.items()
+                    if d == digest and entry[1] is not None}
+        known = _known_folders.setdefault(digest, {})
+        for ident in ids:
+            _gone[(digest, kind, ident)] = message
+            if kind == "folder":
+                drop_folder(listings, int(ident))
+                known.pop(ident, None)
+            else:
+                drop_file(listings, ident)
 
 
 def _last_sunday(year: int, month: int) -> date:
@@ -437,8 +502,7 @@ def remove_files(client: "FileHostClient",
         return set(), {}
     answer = api_call(client, "file/rm.cgi",
                       {"files": [{"url": f"https://1fichier.com/?{fid}"} for fid in ids]})
-    urls = answer.get("urls")
-    listed = {link_id(u) for u in urls} if isinstance(urls, list) else set()
+    listed = link_ids(answer.get("urls"))
     removed = {fid for fid in ids if fid in listed}
     if len(ids) == 1 and _as_int(answer.get("removed")) >= 1:
         removed.add(ids[0])
@@ -493,6 +557,9 @@ def folder_listing(client: "FileHostClient", folder_id: int) -> Dict[str, Any]:
     """
     digest = key_digest(_key(client))
     key = (digest, folder_id)
+    gone = gone_message(client, "folder", str(folder_id))
+    if gone is not None:
+        raise OneFichierGone(gone)
     with _folder_lock(digest):
         now = time.time()
         with _state_lock:
@@ -511,9 +578,11 @@ def folder_listing(client: "FileHostClient", folder_id: int) -> Dict[str, Any]:
                     isinstance(answer.get(k), list) for k in ("sub_folders", "items")):
                 # Never read a bad answer as "an empty folder".
                 raise OneFichierError("1fichier sent an unreadable folder list")
-        except Exception:
+        except Exception as e:
             with _state_lock:
                 _folder_cache[key] = (time.time(), None)
+            if isinstance(e, OneFichierGone):
+                mark_gone(client, "folder", [str(folder_id)], str(e))
             raise
         with _state_lock:
             _folder_cache[key] = (time.time(), answer)

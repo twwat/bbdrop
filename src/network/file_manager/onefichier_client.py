@@ -30,6 +30,7 @@ from src.network.hosts.onefichier import (
     DELETE_REFUSED,
     TRASH_NOTE,
     OneFichierError,
+    OneFichierGone,
     _as_int,
     _client_folder_id,
     _file_info_from_item,
@@ -37,8 +38,15 @@ from src.network.hosts.onefichier import (
     _scrub,
     api_call,
     cache_edit,
+    drop_file,
+    drop_folder,
     folder_listing,
+    gone_message,
     link_id,
+    link_ids,
+    listed_file_id,
+    listed_folder_id,
+    mark_gone,
     paris_time,
     remove_files,
 )
@@ -73,16 +81,6 @@ def _link(file_id: str) -> str:
     return f"https://1fichier.com/?{file_id}"
 
 
-def _ids_in(urls: Any, field: str) -> set:
-    """The file ids an answer's ``urls`` list names, on any link domain. An
-    entry is a link or a dict holding one under ``field``."""
-    found = set()
-    for entry in urls if isinstance(urls, list) else []:
-        found.add(link_id(entry.get(field) if isinstance(entry, dict) else entry))
-    found.discard(None)
-    return found
-
-
 def _refusal(answer: Dict[str, Any], default: str) -> str:
     return _scrub(str(answer.get("message") or "")) or default
 
@@ -91,20 +89,12 @@ def _ok(answer: Dict[str, Any]) -> bool:
     return str(answer.get("status", "")).upper() == "OK"
 
 
-def _item_id(item: Any) -> Optional[str]:
-    return link_id(item.get("url")) if isinstance(item, dict) else None
-
-
-def _sub_id(sub: Any) -> Optional[int]:
-    return _as_int(sub.get("id"), None) if isinstance(sub, dict) else None
-
-
 # -- edits of the cached listings (all inside cache_edit) -----------------------
 
 def _find_file(listings: Dict[int, Dict], file_id: str) -> Optional[Dict]:
     for answer in listings.values():
         for item in answer.get("items") or []:
-            if _item_id(item) == file_id:
+            if listed_file_id(item) == file_id:
                 return copy.deepcopy(item)
     return None
 
@@ -112,21 +102,9 @@ def _find_file(listings: Dict[int, Dict], file_id: str) -> Optional[Dict]:
 def _find_folder(listings: Dict[int, Dict], number: int) -> Optional[Dict]:
     for answer in listings.values():
         for sub in answer.get("sub_folders") or []:
-            if _sub_id(sub) == number:
+            if listed_folder_id(sub) == number:
                 return copy.deepcopy(sub)
     return None
-
-
-def _drop_file(listings: Dict[int, Dict], file_id: str) -> None:
-    for answer in listings.values():
-        if isinstance(answer.get("items"), list):
-            answer["items"] = [i for i in answer["items"] if _item_id(i) != file_id]
-
-
-def _drop_folder(listings: Dict[int, Dict], number: int) -> None:
-    for answer in listings.values():
-        if isinstance(answer.get("sub_folders"), list):
-            answer["sub_folders"] = [s for s in answer["sub_folders"] if _sub_id(s) != number]
 
 
 def _add_file(listings: Dict[int, Dict], dest: int, item: Dict) -> None:
@@ -134,7 +112,7 @@ def _add_file(listings: Dict[int, Dict], dest: int, item: Dict) -> None:
     if answer is None:
         return
     items = answer.setdefault("items", [])
-    if not any(_item_id(i) == _item_id(item) for i in items):
+    if not any(listed_file_id(i) == listed_file_id(item) for i in items):
         items.append(item)
 
 
@@ -143,7 +121,7 @@ def _add_folder(listings: Dict[int, Dict], dest: int, sub: Dict) -> None:
     if answer is None:
         return
     subs = answer.setdefault("sub_folders", [])
-    if not any(_sub_id(s) == _sub_id(sub) for s in subs):
+    if not any(listed_folder_id(s) == listed_folder_id(sub) for s in subs):
         subs.append(sub)
 
 
@@ -161,7 +139,7 @@ class OneFichierFileManagerClient(FileManagerClient):
         parent = _client_folder_id(number)
         folders: List[FileInfo] = []
         for sub in answer.get("sub_folders") or []:
-            sub_id = _sub_id(sub)
+            sub_id = listed_folder_id(sub)
             if sub_id is None:
                 continue
             folders.append(FileInfo(
@@ -232,11 +210,43 @@ class OneFichierFileManagerClient(FileManagerClient):
         return files, folders
 
     # -- changing -----------------------------------------------------------------
+    #
+    # 1fichier bans for repeated 404/410, so an action stops at the first
+    # OneFichierError (a 404/410, a rejected key, a rate limit): the items not
+    # yet sent fail with its message and nothing more is requested. Ids that
+    # got a 404/410 are remembered as gone (mark_gone) and fail locally.
+
+    def _gone(self, kind: str, ident: str) -> Optional[str]:
+        return gone_message(self._client, kind, ident)
+
+    def _stopped(self, error: OneFichierError, kind: str, ids: List[str]) -> str:
+        """Remember ids a 404/410 was about; return the message to fail them with."""
+        if isinstance(error, OneFichierGone):
+            mark_gone(self._client, kind, ids, str(error))
+        return str(error)
+
+    def _not_gone(self, kind: str, ids: List[str], failed: List[Tuple[str, str]]) -> List[str]:
+        """The ids not known to be gone; the gone ones are added to ``failed``."""
+        live: List[str] = []
+        for ident in ids:
+            gone = self._gone(kind, ident)
+            if gone is None:
+                live.append(ident)
+            else:
+                failed.append((ident, gone))
+        return live
 
     def create_folder(self, name: str, parent_id: str = "/",
                       access: str = "public") -> OperationResult:
         parent = _folder_number(parent_id)
-        answer = api_call(self._client, "folder/mkdir.cgi", {"name": name, "folder_id": parent})
+        gone = self._gone("folder", str(parent))
+        if gone is not None:
+            return OperationResult(False, gone)
+        try:
+            answer = api_call(self._client, "folder/mkdir.cgi",
+                              {"name": name, "folder_id": parent})
+        except OneFichierGone as e:
+            return OperationResult(False, self._stopped(e, "folder", [str(parent)]))
         if not _ok(answer):
             return OperationResult(False, _refusal(answer, "1fichier did not create the folder"))
         new_id = _as_int(answer.get("folder_id"), None)
@@ -249,16 +259,23 @@ class OneFichierFileManagerClient(FileManagerClient):
         return OperationResult(True, "Folder created", data={"id": str(new_id)})
 
     def rename(self, item_id: str, new_name: str) -> OperationResult:
-        if self._is_folder(item_id):
+        kind = "folder" if self._is_folder(item_id) else "file"
+        gone = self._gone(kind, item_id)
+        if gone is not None:
+            return OperationResult(False, gone)
+        if kind == "folder":
             number = int(item_id)
-            answer = api_call(self._client, "folder/mv.cgi",
-                              {"folder_id": number, "rename": new_name})
+            try:
+                answer = api_call(self._client, "folder/mv.cgi",
+                                  {"folder_id": number, "rename": new_name})
+            except OneFichierGone as e:
+                return OperationResult(False, self._stopped(e, kind, [item_id]))
             if not _ok(answer):
                 return OperationResult(False, _refusal(answer, "1fichier did not rename the folder"))
             with cache_edit(self._client) as (listings, known):
                 for listing_number, listing in listings.items():
                     for sub in listing.get("sub_folders") or []:
-                        if _sub_id(sub) == number:
+                        if listed_folder_id(sub) == number:
                             sub["name"] = new_name
                     if listing_number == number:
                         listing["name"] = new_name
@@ -266,14 +283,17 @@ class OneFichierFileManagerClient(FileManagerClient):
                     known[item_id] = (new_name, known[item_id][1])
             return OperationResult(True, "Renamed")
 
-        answer = api_call(self._client, "file/rename.cgi", {
-            "urls": [{"url": _link(item_id), "filename": new_name}]})
-        if item_id not in _ids_in(answer.get("urls"), "url"):
+        try:
+            answer = api_call(self._client, "file/rename.cgi", {
+                "urls": [{"url": _link(item_id), "filename": new_name}]})
+        except OneFichierGone as e:
+            return OperationResult(False, self._stopped(e, kind, [item_id]))
+        if item_id not in link_ids(answer.get("urls")):
             return OperationResult(False, _refusal(answer, "1fichier did not rename the file"))
         with cache_edit(self._client) as (listings, _known):
             for listing in listings.values():
                 for item in listing.get("items") or []:
-                    if _item_id(item) == item_id:
+                    if listed_file_id(item) == item_id:
                         item["filename"] = new_name
         return OperationResult(True, "Renamed")
 
@@ -282,15 +302,24 @@ class OneFichierFileManagerClient(FileManagerClient):
         files, folders = self._split(item_ids)
         succeeded: List[str] = []
         failed: List[Tuple[str, str]] = []
+        # Set by the first stopping error; everything after it fails without a request.
+        halted = self._gone("folder", str(dest))
+        if halted is not None:
+            return BatchResult(succeeded=[], failed=[(i, halted) for i in files + folders])
+        files = self._not_gone("file", files, failed)
+        folders = self._not_gone("folder", folders, failed)
 
         if files:
             try:
                 answer = api_call(self._client, "file/mv.cgi", {
                     "urls": [_link(i) for i in files], "destination_folder_id": dest})
+            except OneFichierError as e:
+                halted = self._stopped(e, "file", files)
+                failed += [(i, halted) for i in files]
             except Exception as e:
                 failed += [(i, str(e)) for i in files]
             else:
-                moved = _ids_in(answer.get("urls"), "url")
+                moved = link_ids(answer.get("urls"))
                 reason = _refusal(answer, "1fichier did not move the file")
                 with cache_edit(self._client) as (listings, _known):
                     for file_id in files:
@@ -299,15 +328,22 @@ class OneFichierFileManagerClient(FileManagerClient):
                             continue
                         succeeded.append(file_id)
                         item = _find_file(listings, file_id)
-                        _drop_file(listings, file_id)
+                        drop_file(listings, file_id)
                         if item is not None:
                             _add_file(listings, dest, item)
 
         for folder in folders:
+            if halted is not None:
+                failed.append((folder, halted))
+                continue
             number = int(folder)
             try:
                 answer = api_call(self._client, "folder/mv.cgi", {
                     "folder_id": number, "destination_folder_id": dest})
+            except OneFichierError as e:
+                halted = self._stopped(e, "folder", [folder])
+                failed.append((folder, halted))
+                continue
             except Exception as e:
                 failed.append((folder, str(e)))
                 continue
@@ -317,7 +353,7 @@ class OneFichierFileManagerClient(FileManagerClient):
             succeeded.append(folder)
             with cache_edit(self._client) as (listings, known):
                 sub = _find_folder(listings, number)
-                _drop_folder(listings, number)
+                drop_folder(listings, number)
                 if sub is not None:
                     _add_folder(listings, dest, sub)
                 if folder in known:
@@ -329,10 +365,17 @@ class OneFichierFileManagerClient(FileManagerClient):
         files, folders = self._split(item_ids)
         failed: List[Tuple[str, str]] = [(i, NO_COPY_FOLDERS) for i in folders]
         succeeded: List[str] = []
+        halted = self._gone("folder", str(dest))
+        if halted is not None:
+            return BatchResult(succeeded=[], failed=failed + [(i, halted) for i in files])
+        files = self._not_gone("file", files, failed)
         if files:
             try:
                 answer = api_call(self._client, "file/cp.cgi", {
                     "urls": [_link(i) for i in files], "folder_id": dest})
+            except OneFichierError as e:
+                message = self._stopped(e, "file", files)
+                failed += [(i, message) for i in files]
             except Exception as e:
                 failed += [(i, str(e)) for i in files]
             else:
@@ -360,10 +403,16 @@ class OneFichierFileManagerClient(FileManagerClient):
         succeeded: List[str] = []
         failed: List[Tuple[str, str]] = []
         message = ""
+        halted: Optional[str] = None
+        files = self._not_gone("file", files, failed)
+        folders = self._not_gone("folder", folders, failed)
 
         if files:
             try:
                 removed, answer = remove_files(self._client, files)
+            except OneFichierError as e:
+                halted = self._stopped(e, "file", files)
+                failed += [(i, halted) for i in files]
             except Exception as e:
                 failed += [(i, str(e)) for i in files]
             else:
@@ -372,7 +421,7 @@ class OneFichierFileManagerClient(FileManagerClient):
                     for file_id in files:
                         if file_id in removed:
                             succeeded.append(file_id)
-                            _drop_file(listings, file_id)
+                            drop_file(listings, file_id)
                         else:
                             failed.append((file_id, reason))
                 if removed:
@@ -380,9 +429,16 @@ class OneFichierFileManagerClient(FileManagerClient):
                     _log(self._client, f"{len(removed)} file(s) {TRASH_NOTE}", "info")
 
         for folder in folders:
+            if halted is not None:
+                failed.append((folder, halted))
+                continue
             number = int(folder)
             try:
                 answer = api_call(self._client, "folder/rm.cgi", {"folder_id": number})
+            except OneFichierError as e:
+                halted = self._stopped(e, "folder", [folder])
+                failed.append((folder, halted))
+                continue
             except Exception as e:
                 failed.append((folder, str(e)))
                 continue
@@ -391,7 +447,7 @@ class OneFichierFileManagerClient(FileManagerClient):
                 continue
             succeeded.append(folder)
             with cache_edit(self._client) as (listings, known):
-                _drop_folder(listings, number)
+                drop_folder(listings, number)
                 known.pop(folder, None)
         return BatchResult(succeeded=succeeded, failed=failed, message=message)
 

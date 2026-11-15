@@ -436,3 +436,122 @@ def test_account_info_is_the_clients_guarded_user_info():
 def test_adapter_creates_the_client():
     c = FakeClient([])
     assert isinstance(get_adapter("1fichier").create_file_manager(c), OneFichierFileManagerClient)
+
+
+# ------------------------------------------- 404/410 stop the action, ids are remembered
+
+GONE = (404, {}, b"")
+STOPPED = "1fichier answered 404 — stopped so repeated errors don't lock the account"
+
+
+def test_delete_stops_at_the_first_404():
+    fm, c = _fm([GONE, GONE, GONE])
+    result = fm.delete(["12", "13", "14"])
+    assert len(c.calls) == 1
+    assert result.succeeded == [] and result.failed == [
+        ("12", STOPPED), ("13", STOPPED), ("14", STOPPED)]
+
+
+def test_move_stops_at_the_first_404_of_the_file_call():
+    fm, c = _fm([GONE, GONE, GONE])
+    result = fm.move(["aaaaa11111", "12", "13"], "/")
+    assert len(c.calls) == 1
+    assert result.succeeded == [] and result.failed == [
+        ("aaaaa11111", STOPPED), ("12", STOPPED), ("13", STOPPED)]
+
+
+def test_delete_404_in_the_middle_sends_nothing_after_it():
+    fm, c = _fm([_ok(status="OK", removed=1, urls=["https://1fichier.com/?aaaaa11111"]),
+                 GONE, GONE])
+    result = fm.delete(["aaaaa11111", "12", "13"])
+    assert [p for p, _ in _bodies(c)] == ["file/rm.cgi", "folder/rm.cgi"]
+    assert result.succeeded == ["aaaaa11111"]
+    assert result.failed == [("12", STOPPED), ("13", STOPPED)]
+    assert result.message == TRASH_NOTE
+
+
+def test_move_404_in_the_middle_sends_nothing_after_it():
+    fm, c = _fm([_ok(status="OK"), GONE, GONE])
+    result = fm.move(["12", "13", "14"], "20")
+    assert [b["folder_id"] for _, b in _bodies(c)] == [12, 13]
+    assert result.succeeded == ["12"]
+    assert result.failed == [("13", STOPPED), ("14", STOPPED)]
+
+
+def test_rejected_key_stops_a_batch_too():
+    fm, c = _fm([(401, {}, b""), GONE])
+    result = fm.delete(["12", "13"])
+    assert len(c.calls) == 1
+    assert result.failed == [("12", onefichier.KEY_REJECTED), ("13", onefichier.KEY_REJECTED)]
+
+
+def test_a_folder_that_answered_404_is_not_listed_again(clock):
+    fm, c = _fm([GONE])
+    with pytest.raises(OneFichierError, match="stopped"):
+        fm.list_files("12")
+    clock.advance(FOLDER_TTL + 1)
+    with pytest.raises(OneFichierError, match="stopped"):
+        fm.list_files("12")
+    assert len(c.calls) == 1
+
+
+def test_a_gone_folder_leaves_its_parents_listing_and_breadcrumb(clock):
+    fm, c = _fm([_ls(0, "", subs=[_sub(12, "Photos"), _sub(13, "Docs")]), GONE])
+    fm.list_files("/")
+    with pytest.raises(OneFichierError):
+        fm.list_files("12")
+    assert [f.name for f in fm.list_files("/").files] == ["Docs"]
+    assert fm.list_folders("/").breadcrumb == [("/", "Root")]
+    assert [f.name for f in fm.list_folders("/").folders] == ["Docs"]
+    assert len(c.calls) == 2
+
+
+def test_a_file_that_answered_404_on_rename_is_not_sent_again():
+    fm, c = _fm([_ls(0, "", items=[_item("aaaaa11111", "a")]), GONE])
+    fm.list_files("/")
+    first = fm.rename("aaaaa11111", "n")
+    second = fm.rename("aaaaa11111", "m")
+    assert (first.success, second.success) == (False, False)
+    assert STOPPED in first.message and STOPPED in second.message
+    assert len(c.calls) == 2
+    assert fm.list_files("/").files == []
+
+
+def test_a_folder_that_answered_404_on_rename_is_not_sent_again():
+    fm, c = _fm([GONE])
+    assert not fm.rename("12", "x").success
+    assert not fm.rename("12", "y").success
+    assert fm.move(["12"], "13").failed == [("12", STOPPED)]
+    assert fm.delete(["12"]).failed == [("12", STOPPED)]
+    assert len(c.calls) == 1
+
+
+def test_files_of_a_404_batch_are_not_sent_again():
+    fm, c = _fm([GONE])
+    fm.copy(["aaaaa11111", "bbbbb11111"], "12")
+    assert fm.copy(["aaaaa11111"], "12").failed == [("aaaaa11111", STOPPED)]
+    assert fm.delete(["bbbbb11111"]).failed[0][1] == STOPPED
+    assert len(c.calls) == 1
+
+
+def test_a_gone_destination_fails_the_move_without_a_request(clock):
+    fm, c = _fm([GONE])
+    with pytest.raises(OneFichierError):
+        fm.list_files("13")
+    result = fm.move(["aaaaa11111", "12"], "13")
+    assert result.failed == [("aaaaa11111", STOPPED), ("12", STOPPED)]
+    assert len(c.calls) == 1
+
+
+def test_gone_ids_are_per_key():
+    fm, _ = _fm([GONE])
+    fm.rename("12", "x")
+    other = OneFichierFileManagerClient(FakeClient([_ok(status="OK")], key="OTHER"))
+    assert other.rename("12", "x").success
+
+
+def test_link_ids_matches_on_any_domain_for_links_and_dicts():
+    assert onefichier.link_ids(["https://cjoint.net/?aaaaa11111", "junk"]) == {"aaaaa11111"}
+    assert onefichier.link_ids([{"from_url": "https://1fichier.com/?bbbbb11111"}],
+                               "from_url") == {"bbbbb11111"}
+    assert onefichier.link_ids(None) == set()
