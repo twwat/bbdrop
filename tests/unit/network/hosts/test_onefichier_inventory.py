@@ -304,3 +304,31 @@ def test_listing_on_a_gone_endpoint_makes_no_request_and_keeps_the_hour_free(clo
         adapter.get_inventory(c)
     assert _saved() == saved          # refused locally: the hour is not used up
     assert len(c.calls) == 1
+
+
+# ------------------------------------- a capped listing marks nothing offline
+
+def test_listing_shorter_than_its_count_is_refused_and_not_cached(clock):
+    from src.network.hosts.onefichier import OneFichierError
+
+    answer = _ok(status="OK", count=5, items=[_item("aaaaa11111"), _item("bbbbb22222")])
+    c = FakeClient([answer])
+    adapter = OneFichierAdapter()
+    with pytest.raises(OneFichierError) as e:
+        adapter.get_inventory(c)
+    assert str(e.value) == "1fichier returned 2 of 5 files — not marking anything offline"
+    assert onefichier._inventory == {}
+    assert _saved() == int(clock.time())      # the hour is used: no second listing
+    clock.advance(60)
+    with pytest.raises(ListingNotAllowedYet):
+        adapter.get_inventory(c)
+    assert len(c.calls) == 1
+
+
+@pytest.mark.parametrize("count", [2, 1, "9", None, True, 9.0])
+def test_listing_count_not_above_items_or_not_an_int_is_accepted(count):
+    fields = {"status": "OK", "items": [_item("aaaaa11111"), _item("bbbbb22222")]}
+    if count is not None:
+        fields["count"] = count
+    inventory, age = OneFichierAdapter().get_inventory(FakeClient([_ok(**fields)]))
+    assert set(inventory) == {"aaaaa11111", "bbbbb22222"} and age == 0.0

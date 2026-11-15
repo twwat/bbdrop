@@ -68,6 +68,7 @@ NO_LINK = ("1fichier finished the upload but returned no link — check your 1fi
            "before uploading again")
 BAD_NODE = "1fichier gave an upload server outside 1fichier.com ({site}) — not uploading"
 SCAN_WAIT = "1fichier allows one full listing per hour — next scan possible at {hhmm}"
+PARTIAL_LISTING = "1fichier returned {n} of {m} files — not marking anything offline"
 ACCOUNT_REFUSED = "1fichier refused the account check: {message}"
 TEST_OK = "API key accepted — {tier} account"
 TEST_OK_CACHED = " (checked {n} min ago)"
@@ -796,6 +797,7 @@ class OneFichierAdapter(FileHostAdapter):
         Raises:
             ListingNotAllowedYet: listed less than an hour ago and the list
                 isn't held in memory; no request is made.
+            OneFichierError: the answer holds fewer files than its ``count``.
             Exception: the listing request or its answer failed.
         """
         digest = key_digest(_key(client))
@@ -832,6 +834,11 @@ class OneFichierAdapter(FileHostAdapter):
                 raise OneFichierError(
                     "1fichier sent an unreadable file list: "
                     + _scrub(str(answer.get("message") or answer.get("status") or "")))
+            count = answer.get("count")
+            if isinstance(count, int) and not isinstance(count, bool) and count > len(items):
+                # A capped list: the files left out would read as offline.
+                # Nothing is kept, and the saved time still stands.
+                raise OneFichierError(PARTIAL_LISTING.format(n=len(items), m=count))
             listed: Dict[str, "FileInfo"] = {}
             for item in items:
                 entry = _file_info_from_item(item)

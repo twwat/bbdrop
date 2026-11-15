@@ -94,3 +94,20 @@ def test_k2s_and_xfs_jobs_unchanged():
         assert coord._run_job(HostScanJob("file", "filedot", [])) == ["x"]
     k2s.assert_called_once()
     xfs.assert_called_once()
+
+
+def test_capped_listing_marks_nothing_and_says_why(tmp_path):
+    import json
+
+    from tests.unit.network.hosts.fake_client import FakeClient, onefichier_isolated
+
+    answer = (200, {}, json.dumps({"status": "OK", "count": 3, "items": [
+        {"url": "https://1fichier.com/?aaaaa11111", "filename": "a"}]}).encode())
+    with onefichier_isolated(tmp_path):
+        client = FakeClient([answer])
+        coord = _coord(client=client)
+        with patch("src.processing.scan_coordinator.log") as log:
+            assert coord._run_job(_job()) == []
+    assert any("1fichier returned 1 of 3 files — not marking anything offline" in str(c.args[0])
+               and c.kwargs["level"] == "error" for c in log.call_args_list)
+    assert len(client.calls) == 1
