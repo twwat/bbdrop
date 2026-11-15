@@ -41,7 +41,7 @@ If the test succeeds, BBDrop shows your account tier (Free, Premium, and so on) 
 
 1fichier allows one account check every 5 minutes. If you click **Test Connection** again inside that time, BBDrop answers "Key not re-checked — 1fichier allows one account check every 5 minutes (next at HH:MM)".
 
-If 1fichier rejects the key, BBDrop shows "API key rejected — check it in 1fichier's Account Parameters". BBDrop then makes no further requests with that key until you change it in BBDrop's settings. This protects your account, because 1fichier temporarily bans accounts and IP addresses that keep sending failing requests.
+If 1fichier rejects the key, BBDrop shows "API key rejected — check it in 1fichier's Account Parameters". BBDrop then makes no further requests with that key until you change it or save it again in BBDrop's settings. This protects your account, because 1fichier temporarily bans accounts and IP addresses that keep sending failing requests.
 
 1fichier limits each file to 300 GB, which is the host's default **Max file size**. BBDrop splits a gallery archive only when you turn on **Enable split archives** in **Settings > Archive**. To split only archives that exceed the host's limit, set **Split mode** to **Only when exceeding host's file size limit**. A single file larger than the host's **Max file size** is split automatically, whatever the split setting. An upload must finish within 4 hours, which is 1fichier's limit.
 

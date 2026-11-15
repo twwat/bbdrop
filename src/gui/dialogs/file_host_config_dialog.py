@@ -21,7 +21,7 @@ from src.gui.widgets.info_button import InfoButton
 from src.gui.dialogs.connection_test_dialog import ConnectionTestDialog
 from src.gui.dialogs.bbcode_link_format_dialog import PlaceholderEditorDialog, LINK_PLACEHOLDERS
 from src.gui.dialogs.credential_test_dialog import CredentialTestDialog
-from src.network.hosts import network_check_url, supports_storage
+from src.network.hosts import get_adapter, network_check_url, supports_storage
 
 
 class AsteriskPasswordEdit(QLineEdit):
@@ -2141,6 +2141,11 @@ class FileHostConfigDialog(QDialog):
                     # Update worker with new credentials (thread-safe via signal)
                     if self.worker:
                         self.worker.credentials_update_requested.emit(credentials)
+
+                    # Let the host's adapter react (e.g. forget a rejected key)
+                    adapter = get_adapter(self.host_id)
+                    if adapter:
+                        adapter.on_credentials_saved()
                 except (ValueError, TypeError) as e:
                     errors.append(f"Credentials encryption failed: {str(e)}")
                 except IOError as e:

@@ -61,3 +61,7 @@ class FileHostAdapter(ABC):
     def get_inventory(self, client: "FileHostClient") -> Tuple[Dict[str, "FileInfo"], float]:
         """Every file on the account (by file id) and the age of that list in seconds."""
         raise NotImplementedError(f"{self.host_id} has no inventory scan")
+
+    def on_credentials_saved(self) -> None:
+        """Called after the user saves this host's credentials in the settings.
+        Does nothing unless the host keeps state about its credentials."""

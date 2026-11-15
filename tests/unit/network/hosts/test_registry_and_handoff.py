@@ -122,6 +122,10 @@ def test_base_defaults():
     assert not adapter.has_file_manager and not adapter.has_inventory_scan
 
 
+def test_base_on_credentials_saved_does_nothing():
+    assert FakeAdapter().on_credentials_saved() is None
+
+
 def test_client_hands_upload_to_adapter(fake_registered, tmp_path):
     client = _client()
     assert client.upload_file(tmp_path / "a.zip")["status"] == "success"

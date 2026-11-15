@@ -310,7 +310,7 @@ CREATE TABLE galleries (
 - **Connections:** Up to 2 simultaneous uploads
 - **Features:**
   - One account check every 5 minutes (1fichier's limit); a **Test Connection** inside that time answers "Key not re-checked"
-  - A rejected key stops all requests with that key until you change it in BBDrop's settings, because 1fichier temporarily bans accounts and IPs that keep sending failing requests
+  - A rejected key stops all requests with that key until you change it or save it again in BBDrop's settings, because 1fichier temporarily bans accounts and IPs that keep sending failing requests
   - File manager: browse, rename, move, copy (files only), delete to 1fichier's Trash, new folder; works without the upload worker running
   - Link scanning against one full file list per hour (1fichier's limit)
   - Links recognised on 11 domains

@@ -1625,3 +1625,53 @@ class TestCredentialTestShowsHostMessage:
 
         label = dialog._test_dialog.test_credentials_label
         assert label.setText.call_args.args[0] == f"Pass — {self.MESSAGE}"
+
+
+# ============================================================================
+# SAVING CREDENTIALS TELLS THE HOST'S ADAPTER
+# ============================================================================
+
+class TestApplyTellsTheAdapter:
+    """Saving credentials is the user's deliberate "try this key again"."""
+
+    def _dialog(self, qtbot, mock_host_config, mock_main_widgets, mock_worker_manager):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        dialog.creds_username_input.setText("user")
+        dialog.creds_password_input.setText("pass")
+        dialog.saved_credentials = None
+        return dialog
+
+    def test_apply_calls_on_credentials_saved(self, qtbot, mock_host_config,
+                                              mock_worker_manager, mock_main_widgets,
+                                              dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        adapter = Mock()
+        with patch('src.gui.dialogs.file_host_config_dialog.get_adapter',
+                   return_value=adapter) as get:
+            dialog._on_apply_clicked()
+        get.assert_called_with("testhost")
+        adapter.on_credentials_saved.assert_called_once_with()
+
+    def test_apply_for_a_host_without_adapter_is_unchanged(self, qtbot, mock_host_config,
+                                                           mock_worker_manager, mock_main_widgets,
+                                                           dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        with patch('src.gui.dialogs.file_host_config_dialog.get_adapter',
+                   return_value=None), \
+             patch('PyQt6.QtWidgets.QMessageBox.warning') as warn:
+            dialog._on_apply_clicked()
+        warn.assert_not_called()
+
+    def test_no_credentials_no_hook(self, qtbot, mock_host_config, mock_worker_manager,
+                                    mock_main_widgets, dialog_patches):
+        dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
+        adapter = Mock()
+        with patch.object(dialog, 'get_credentials', return_value=None), \
+             patch('src.gui.dialogs.file_host_config_dialog.get_adapter',
+                   return_value=adapter):
+            dialog._on_apply_clicked()
+        adapter.on_credentials_saved.assert_not_called()

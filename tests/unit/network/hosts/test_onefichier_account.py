@@ -596,3 +596,34 @@ def test_upload_on_a_gone_upload_server_endpoint_makes_no_request(tmp_path):
         with pytest.raises(onefichier.OneFichierGone):
             adapter.upload(c, f)
     assert len(c.calls) == 1 and c.sent == []
+
+
+# ------------------------------------- saving the key again clears a rejection
+
+def test_saving_credentials_clears_the_rejection_and_the_same_key_is_tried_again():
+    c = FakeClient([(403, {}, b""), _ok(status="OK")])
+    with pytest.raises(OneFichierError, match=KEY_REJECTED):
+        api_call(c, "file/ls.cgi", {})
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == key_digest("KEY123")
+    OneFichierAdapter().on_credentials_saved()
+    assert onefichier._rejected == set()
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+    assert api_call(c, "file/ls.cgi", {}) == {"status": "OK"}     # same key, one request
+    assert len(c.calls) == 2
+
+
+def test_saving_credentials_after_a_restart_clears_the_saved_rejection():
+    c = FakeClient([(401, {}, b""), _ok(status="OK")])
+    with pytest.raises(OneFichierError):
+        api_call(c, "file/ls.cgi", {})
+    _restart()
+    get_adapter("1fichier").on_credentials_saved()
+    assert api_call(c, "file/ls.cgi", {}) == {"status": "OK"}
+    assert len(c.calls) == 2
+
+
+def test_saving_credentials_without_a_rejection_sends_nothing():
+    c = FakeClient([])
+    OneFichierAdapter().on_credentials_saved()
+    assert c.calls == []
+    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""

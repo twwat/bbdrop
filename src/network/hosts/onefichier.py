@@ -11,7 +11,8 @@ process-wide, and are keyed by sha256(API key) -- never the key itself:
 - after a 401/403 that isn't a rate limit, the key is remembered as rejected
   (in memory and, as its digest, in the INI's rejected_key_digest, so a
   restart doesn't try it again) and no further request is made with it until
-  the key changes;
+  the key changes or the user saves it again in the settings
+  (on_credentials_saved);
 - after a rate-limit answer, no request with that key for 300 s on
   user/info.cgi and 60 s on other paths;
 - user/info.cgi answers are cached 300 s, one fetch at a time per key, and the
@@ -828,6 +829,15 @@ class OneFichierAdapter(FileHostAdapter):
                 merged.update(listed)
                 _inventory[digest] = (now, dict(merged))
             return merged, 0.0
+
+    def on_credentials_saved(self) -> None:
+        """The user saved the key, possibly the same one, on purpose: forget
+        the remembered rejection (memory and INI), so the next request tries
+        it once more. One deliberate action, so never a loop of 401s."""
+        with _state_lock:
+            _rejected.clear()
+        if _saved_rejection():
+            save_file_host_setting(HOST_ID, "rejected_key_digest", "")
 
     def create_file_manager(self, client: "FileHostClient") -> Optional["FileManagerClient"]:
         # Imported here: the file manager imports this module.
