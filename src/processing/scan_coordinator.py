@@ -20,6 +20,9 @@ from src.network.thumbnail_checker import ThumbnailChecker
 from src.network.k2s_file_checker import K2SFileChecker
 from src.network.rapidgator_file_checker import RapidgatorFileChecker
 from src.network.connection_limiter import ConnectionLimiter
+from src.network.hosts import adapter_host_ids, get_adapter
+from src.network.hosts.onefichier import ListingNotAllowedYet
+from src.network.inventory_check import check_gallery_from_inventory
 from src.network.service_client import build_service_client
 from src.utils.logger import log
 
@@ -55,6 +58,11 @@ class HostScanJob:
     # For RapidGator: each gallery has 'db_id', 'download_urls' (list)
 
 
+def _adapter_scan_hosts() -> Set[str]:
+    """Hosts whose adapter lists the whole account for the link scan."""
+    return {h for h in adapter_host_ids() if get_adapter(h).has_inventory_scan}
+
+
 def _host_label(host_id: str) -> str:
     """Display name used as the 'Host: message' log prefix."""
     from src.core.host_registry import get_display_name
@@ -73,7 +81,7 @@ def _load_file_host_credentials(
     Returns:
         (api_clients, xfs_clients):
         - api_clients: host_id -> client holding an API key / token
-          (K2S family + RapidGator)
+          (K2S family + RapidGator + adapter hosts with an inventory scan)
         - xfs_clients: host_id -> live client with a session login
           (Filedot/Filespace/FileJoker; required because XFS-web mgrs
           delegate HTTP through the live client)
@@ -81,7 +89,8 @@ def _load_file_host_credentials(
     api_clients: Dict[str, "FileHostClient"] = {}
     xfs_clients: Dict[str, "FileHostClient"] = {}
 
-    for host_id in sorted(host_ids & (K2S_FAMILY_HOSTS | {'rapidgator'})):
+    api_hosts = K2S_FAMILY_HOSTS | {'rapidgator'} | _adapter_scan_hosts()
+    for host_id in sorted(host_ids & api_hosts):
         try:
             client = build_service_client(host_id)
         except Exception as e:
@@ -315,7 +324,12 @@ class ScanCoordinator:
             return self._run_imx_job(job)
         elif job.host_type == 'image':
             return self._run_image_host_job(job)
-        elif job.host_id in K2S_FAMILY_HOSTS:
+
+        adapter = get_adapter(job.host_id)
+        if adapter is not None and adapter.has_inventory_scan:
+            return self._run_adapter_inventory_job(job, adapter)
+
+        if job.host_id in K2S_FAMILY_HOSTS:
             return self._run_k2s_job(job)
         elif job.host_id == 'rapidgator':
             return self._run_rapidgator_job(job)
@@ -407,7 +421,21 @@ class ScanCoordinator:
                     f"{self._k2s_storage_by_host[job.host_id]} bytes used",
                     level="info", category="scanner")
 
-        results = []
+        return self._check_galleries(job, inventory, checker.check_gallery_from_inventory)
+
+    def _check_galleries(
+        self,
+        job: HostScanJob,
+        inventory: Any,
+        check: Callable[[Dict[str, str], Any], Dict[str, Any]],
+    ) -> List[Tuple]:
+        """Check each gallery's files against an already-fetched inventory.
+
+        ``check(file_ids, inventory)`` is the host's matcher. Reports progress
+        after every gallery and returns one result tuple per gallery:
+        (db_id, host_type, host_id, status, online, total, checked_at, detail).
+        """
+        results: List[Tuple] = []
         now = int(time.time())
         gallery_count = len(job.galleries)
         cumulative_online = 0
@@ -420,8 +448,7 @@ class ScanCoordinator:
             file_ids = gallery.get('file_ids', {})
             db_id = gallery['db_id']
 
-            check_result = checker.check_gallery_from_inventory(
-                file_ids, inventory)
+            check_result = check(file_ids, inventory)
 
             cumulative_online += check_result.get('online', 0)
             cumulative_items += check_result.get('total', 0)
@@ -446,6 +473,30 @@ class ScanCoordinator:
             ))
 
         return results
+
+    def _run_adapter_inventory_job(self, job: HostScanJob, adapter: Any) -> List[Tuple]:
+        """Check galleries of an adapter host against its account listing.
+
+        A host that limits full listings (1fichier: one an hour) may answer
+        "not yet" or fail; either way no gallery is marked, because a missing
+        list must never read as "every file is offline".
+        """
+        label = _host_label(job.host_id)
+        client = self._api_clients.get(job.host_id)
+        if client is None:
+            log(f"{label}: No credentials — skipping", level="warning", category="scanner")
+            return []
+
+        try:
+            inventory, _age = adapter.get_inventory(client)
+        except ListingNotAllowedYet as e:
+            log(f"{label}: {e}", level="info", category="scanner")
+            return []
+        except Exception as e:
+            log(f"{label}: File list failed: {e}", level="error", category="scanner")
+            return []
+
+        return self._check_galleries(job, inventory, check_gallery_from_inventory)
 
     def _run_rapidgator_job(self, job: HostScanJob) -> List[Tuple]:
         client = self._api_clients.get('rapidgator')
@@ -536,47 +587,7 @@ class ScanCoordinator:
                     level="info", category="scanner",
                 )
 
-        results: List[Tuple] = []
-        now = int(time.time())
-        gallery_count = len(job.galleries)
-        cumulative_online = 0
-        cumulative_items = 0
-
-        for i, gallery in enumerate(job.galleries):
-            if self._cancelled.is_set():
-                break
-
-            file_codes = gallery.get('file_ids', {})
-            db_id = gallery['db_id']
-
-            check_result = checker.check_gallery_from_inventory(
-                file_codes, inventory
-            )
-
-            cumulative_online += check_result.get('online', 0)
-            cumulative_items += check_result.get('total', 0)
-            if self._progress_callback:
-                self._progress_callback(
-                    job.host_type, job.host_id, i + 1, gallery_count,
-                    cumulative_online, cumulative_items,
-                )
-
-            detail = None
-            if check_result.get('offline_urls'):
-                detail = json.dumps({'offline_urls': check_result['offline_urls']})
-
-            results.append((
-                db_id,
-                job.host_type,
-                job.host_id,
-                check_result['status'],
-                check_result['online'],
-                check_result['total'],
-                now,
-                detail,
-            ))
-
-        return results
+        return self._check_galleries(job, inventory, checker.check_gallery_from_inventory)
 
     def _build_imx_job(self, galleries: List[Dict[str, Any]]) -> Optional[HostScanJob]:
         """Build a single IMX job if there are IMX galleries to scan."""

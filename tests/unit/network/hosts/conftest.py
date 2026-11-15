@@ -50,6 +50,7 @@ def _clear_state():
     onefichier._cooldown_until.clear()
     onefichier._account_cache.clear()
     onefichier._account_locks.clear()
+    onefichier._listing_locks.clear()
     onefichier._inventory.clear()
     onefichier._session_uploads.clear()
 

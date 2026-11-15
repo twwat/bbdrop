@@ -30,6 +30,7 @@ import json
 import re
 import threading
 import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Set, Tuple
 
@@ -67,6 +68,7 @@ TEST_OK_CACHED = " (checked {n} min ago)"
 API = "https://api.1fichier.com/v1/"
 _MIN_GAP = 1 / 3          # seconds between api.1fichier.com calls (3 per second)
 ACCOUNT_TTL = 300         # user/info.cgi: once per 5 minutes per account
+INVENTORY_TTL = 3600      # file/ls.cgi {"folder_id": -1}: once per hour per account
 COOLDOWN_ACCOUNT = 300    # after a rate-limit answer on user/info.cgi
 COOLDOWN_OTHER = 60       # after a rate-limit answer on any other path
 _TIMEOUT = 30
@@ -101,6 +103,7 @@ _rejected: Set[str] = set()                         # digests 1fichier answered 
 _cooldown_until: Dict[Tuple[str, str], float] = {}  # (digest, "account"|"other") -> time.time()
 _account_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # digest -> (time.time(), info)
 _account_locks: Dict[str, threading.Lock] = {}      # digest -> one user/info fetch at a time
+_listing_locks: Dict[str, threading.Lock] = {}      # digest -> one full listing at a time
 # digest -> (time.time() of the listing, files by id). Filled by the inventory scan.
 _inventory: Dict[str, Tuple[float, Dict[str, "FileInfo"]]] = {}
 # digest -> files uploaded by this process, by id
@@ -110,6 +113,17 @@ _session_uploads: Dict[str, Dict[str, "FileInfo"]] = {}
 class OneFichierError(UploadRejectedError):
     """1fichier refused the request. Never retried: a repeat is what gets the
     account locked."""
+
+
+class ListingNotAllowedYet(Exception):
+    """The full listing was made less than an hour ago (possibly before a
+    restart) and its result isn't held in memory. ``next_allowed`` is the wall
+    clock time the next listing may be requested."""
+
+    def __init__(self, next_allowed: float):
+        super().__init__(SCAN_WAIT.format(
+            hhmm=time.strftime("%H:%M", time.localtime(next_allowed))))
+        self.next_allowed = next_allowed
 
 
 class OneFichierRateLimited(OneFichierError):
@@ -328,6 +342,73 @@ def link_id(url: Any) -> Optional[str]:
     return candidate if _LINK_ID_RE.fullmatch(candidate) else None
 
 
+def _last_sunday(year: int, month: int) -> date:
+    """The last Sunday of a 31-day month (March or October)."""
+    last = date(year, month, 31)
+    return last - timedelta(days=(last.weekday() + 1) % 7)
+
+
+def paris_to_utc(text: Optional[str]) -> Optional[datetime]:
+    """1fichier's dates ("YYYY-MM-DD HH:MM:SS", French time) as an aware UTC
+    datetime, or None when missing or unreadable.
+
+    French time is CEST (UTC+2) from 01:00 UTC on the last Sunday of March to
+    01:00 UTC on the last Sunday of October, and CET (UTC+1) otherwise. The
+    October hour that happens twice reads as CEST (the first one). Done here
+    because the venv has no time zone database.
+    """
+    if not isinstance(text, str):
+        return None
+    try:
+        wall = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    start = datetime(wall.year, 3, _last_sunday(wall.year, 3).day, 1)
+    end = datetime(wall.year, 10, _last_sunday(wall.year, 10).day, 1)
+    as_cest = wall - timedelta(hours=2)
+    utc = as_cest if start <= as_cest < end else wall - timedelta(hours=1)
+    return utc.replace(tzinfo=timezone.utc)
+
+
+def paris_time(text: Optional[str]) -> Optional[datetime]:
+    """The same moment as ``paris_to_utc``, as a naive datetime in this
+    machine's local time (what FileInfo.created holds for 1fichier)."""
+    utc = paris_to_utc(text)
+    if utc is None:
+        return None
+    try:
+        return utc.astimezone().replace(tzinfo=None)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _listing_lock(digest: str) -> threading.Lock:
+    with _state_lock:
+        lock = _listing_locks.get(digest)
+        if lock is None:
+            lock = _listing_locks[digest] = threading.Lock()
+        return lock
+
+
+def _last_full_listing(now: float) -> int:
+    saved = _as_int(get_file_host_setting(HOST_ID, "last_full_listing", "int"))
+    if saved > now:      # a clock that went backwards: treat as never
+        return 0
+    return saved
+
+
+def _file_info_from_item(item: Any) -> Optional[Tuple[str, "FileInfo"]]:
+    from src.network.file_manager.client import FileInfo
+
+    if not isinstance(item, dict):
+        return None
+    fid = link_id(item.get("url"))
+    if fid is None:
+        return None
+    return fid, FileInfo(id=fid, name=str(item.get("filename") or ""), is_folder=False,
+                         size=_as_int(item.get("size")), created=paris_time(item.get("date")))
+
+
 def remove_files(client: "FileHostClient",
                  file_ids: Sequence[str]) -> Tuple[Set[str], Dict[str, Any]]:
     """Ask 1fichier to remove files (it moves them to its Trash).
@@ -336,9 +417,11 @@ def remove_files(client: "FileHostClient",
     removed is read from the answer's ``urls`` (matched by id, on any link
     domain), not from ``status``. With a single id, ``removed >= 1`` is enough.
     Returns (ids removed, the answer). Removed ids leave the in-process
-    inventory.
+    inventory and the session's uploads. No ids, no request.
     """
     ids = list(file_ids)
+    if not ids:
+        return set(), {}
     answer = api_call(client, "file/rm.cgi",
                       {"files": [{"url": f"https://1fichier.com/?{fid}"} for fid in ids]})
     urls = answer.get("urls")
@@ -350,9 +433,12 @@ def remove_files(client: "FileHostClient",
         digest = key_digest(_key(client))
         with _state_lock:
             listing = _inventory.get(digest)
-            if listing:
-                for fid in removed:
+            uploads = _session_uploads.get(digest)
+            for fid in removed:
+                if listing:
                     listing[1].pop(fid, None)
+                if uploads:
+                    uploads.pop(fid, None)
     return removed, answer
 
 
@@ -485,17 +571,67 @@ class OneFichierAdapter(FileHostAdapter):
         if file_id not in removed:
             message = _scrub(str(answer.get("message") or ""))
             raise OneFichierError(DELETE_REFUSED.format(message=message))
-        digest = key_digest(_key(client))
-        with _state_lock:
-            _session_uploads.get(digest, {}).pop(file_id, None)
         _log(client, f"{file_id} {TRASH_NOTE}", "info")
         return {"status": "success", "file_id": file_id, "message": TRASH_NOTE,
                 "raw_response": answer}
 
-    # Bodies come in later tasks (inventory, file manager).
-
     def get_inventory(self, client: "FileHostClient") -> Tuple[Dict[str, "FileInfo"], float]:
-        raise NotImplementedError("1fichier inventory scan is not built yet")
+        """Every file on the account by file id, and how old that list is (seconds).
+
+        1fichier allows one full listing an hour. The list is kept in memory
+        for that hour and its time is saved in the INI before the request, so
+        a failure or a restart doesn't ask again. Files uploaded by this
+        process count as present even when the list doesn't have them yet.
+
+        Raises:
+            ListingNotAllowedYet: listed less than an hour ago and the list
+                isn't held in memory; no request is made.
+            Exception: the listing request or its answer failed.
+        """
+        digest = key_digest(_key(client))
+        # One listing at a time per key: a second thread or scan waits here and
+        # then finds the list in memory (or the saved time, after a failure).
+        with _listing_lock(digest):
+            now = time.time()
+            with _state_lock:
+                held = _inventory.get(digest)
+                if held and 0 <= now - held[0] < INVENTORY_TTL:
+                    age = now - held[0]
+                    merged = dict(_session_uploads.get(digest, {}))
+                    merged.update(held[1])
+                    reuse = True
+                else:
+                    reuse = False
+            if reuse:
+                _log(client, f"Reusing the file list from {int(age // 60)} min ago", "info")
+                return merged, age
+
+            last = _last_full_listing(now)
+            if last and now - last < INVENTORY_TTL:
+                raise ListingNotAllowedYet(last + INVENTORY_TTL)
+
+            # Saved before the request, so a crash or restart mid-call still counts it.
+            save_file_host_setting(HOST_ID, "last_full_listing", int(now))
+            answer = api_call(client, "file/ls.cgi", {"folder_id": -1})
+            items = answer.get("items")
+            if not isinstance(items, list):
+                # Never read a bad answer as "no files": every gallery would go offline.
+                raise OneFichierError(
+                    "1fichier sent an unreadable file list: "
+                    + _scrub(str(answer.get("message") or answer.get("status") or "")))
+            listed: Dict[str, "FileInfo"] = {}
+            for item in items:
+                entry = _file_info_from_item(item)
+                if entry is not None:
+                    listed[entry[0]] = entry[1]
+
+            with _state_lock:
+                merged = dict(_session_uploads.get(digest, {}))
+                merged.update(listed)
+                _inventory[digest] = (now, dict(merged))
+            return merged, 0.0
+
+    # The file manager comes in a later task.
 
     def create_file_manager(self, client: "FileHostClient") -> Optional["FileManagerClient"]:
         raise NotImplementedError("1fichier file manager is not built yet")
