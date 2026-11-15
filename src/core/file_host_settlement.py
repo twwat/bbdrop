@@ -4,14 +4,14 @@ Used by the gallery-completed notification. Decides per host, from the
 host's head row (part 0), because a multi-part failure only writes the
 head row as failed and leaves the failing part's row at 'uploading'.
 
-A failed K2S-family head row is not final while a sibling has completed:
-HostFamilyCoordinator turns it into a dedup_only hash-copy retry. Only a
-failed retry (dedup_only=1) is final.
+A failed K2S-family head row is not final while a sibling has completed and
+hash copies to that host are on: HostFamilyCoordinator turns it into a
+dedup_only hash-copy retry. Only a failed retry (dedup_only=1) is final.
 """
 
 from typing import List, Optional
 
-from src.core.file_host_config import get_host_family, is_family_dedup_enabled
+from src.core.file_host_config import get_host_family, is_hash_copy_enabled
 
 
 def _row_done(row: dict) -> bool:
@@ -54,4 +54,4 @@ def _hash_retry_expected(host: str, won: set) -> bool:
         return False
     if not any(h != host and get_host_family(h) == family for h in won):
         return False
-    return is_family_dedup_enabled()
+    return is_hash_copy_enabled(host)

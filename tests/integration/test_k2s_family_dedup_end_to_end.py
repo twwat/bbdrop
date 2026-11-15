@@ -42,7 +42,7 @@ def patch_worker_deps():
          patch('src.processing.file_host_workers.get_coordinator'), \
          patch('src.processing.file_host_workers.get_archive_manager'), \
          patch('src.processing.file_host_workers.QSettings'), \
-         patch('src.processing.host_family_coordinator.is_family_dedup_enabled', return_value=True):
+         patch('src.processing.host_family_coordinator.is_family_dedup_enabled', return_value=True),          patch('src.processing.host_family_coordinator.is_hash_copy_enabled', return_value=True),          patch('src.processing.file_host_workers.is_hash_copy_enabled', return_value=True):
         mock_config = Mock()
         mock_config.name = "Keep2Share"
         mock_cfg.return_value.get_host.return_value = mock_config
@@ -69,7 +69,7 @@ class TestWithinRunSinglePart:
         ids = queue_file_host_uploads_for_gallery(
             store, gallery_path=path,
             host_ids=["keep2share", "fileboom", "tezfiles"],
-            family_dedup_enabled=True,
+            hash_copy_to=lambda h: True,
         )
         # Primary should be keep2share (pending); fileboom/tezfiles should be blocked
         rows = store.get_file_host_uploads(path)
@@ -108,7 +108,7 @@ class TestCrossSessionRetrofit:
         path = _np("/tmp/int_xs")
         # Day 1: K2S upload completed (seeded)
         ids = queue_file_host_uploads_for_gallery(
-            store, path, ["keep2share"], family_dedup_enabled=True
+            store, path, ["keep2share"], hash_copy_to=lambda h: True
         )
         store.update_file_host_upload(
             ids["keep2share"], status="completed", md5_hash="m0", file_name="g.zip"
@@ -116,7 +116,7 @@ class TestCrossSessionRetrofit:
 
         # Day 2: enable FileBoom, queue again
         queue_file_host_uploads_for_gallery(
-            store, path, ["fileboom"], family_dedup_enabled=True
+            store, path, ["fileboom"], hash_copy_to=lambda h: True
         )
         # FileBoom is alone in its batch -> plain pending.
         # Cross-session dedup happens at worker pickup time.
@@ -138,7 +138,7 @@ class TestPartialPrimaryFailure:
     def test_promotion_on_failure_triggers_retry_with_dedup_only(self, store, coord):
         path = _np("/tmp/int_pf")
         ids = queue_file_host_uploads_for_gallery(
-            store, path, ["keep2share", "fileboom", "tezfiles"], family_dedup_enabled=True
+            store, path, ["keep2share", "fileboom", "tezfiles"], hash_copy_to=lambda h: True
         )
         # K2S fails
         store.update_file_host_upload(ids["keep2share"], status="failed")

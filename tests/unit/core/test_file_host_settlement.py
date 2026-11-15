@@ -14,7 +14,7 @@ def _row(host, status, part=0, deduped=0, dedup_only=0):
 
 @pytest.fixture(autouse=True)
 def family_dedup_on():
-    with patch('src.core.file_host_settlement.is_family_dedup_enabled',
+    with patch('src.core.file_host_settlement.is_hash_copy_enabled',
                return_value=True) as enabled:
         yield enabled
 
@@ -84,3 +84,10 @@ def test_failed_hosts_in_first_seen_order():
     rows = [_row('katfile', 'failed'), _row('rapidgator', 'completed'),
             _row('ddownload', 'failed')]
     assert settled_failed_hosts(rows) == ['katfile', 'ddownload']
+
+
+def test_off_host_failure_is_final_even_with_winner():
+    with patch('src.core.file_host_settlement.is_hash_copy_enabled',
+               side_effect=lambda host: host != 'keep2share'):
+        rows = [_row('keep2share', 'failed'), _row('tezfiles', 'completed')]
+        assert settled_failed_hosts(rows) == ['keep2share']

@@ -21,7 +21,7 @@ from src.core.file_host_config import (
     HostConfig,
     get_file_host_setting,
     get_host_family,
-    is_family_dedup_enabled,
+    is_hash_copy_enabled,
 )
 from src.network.file_host_client import FileHostClient, get_clean_filename
 from src.processing.file_host_coordinator import get_coordinator
@@ -796,9 +796,9 @@ class FileHostWorker(QThread):
             host_config = self.config_manager.get_host(host_name)
 
         # --- Family mirror pre-upload branch ---
-        # Use caller-supplied client (tests) or build one now if family dedup
-        # is enabled and this host belongs to a family.
-        family = get_host_family(host_name) if is_family_dedup_enabled() else None
+        # Use caller-supplied client (tests) or build one now if hash copies
+        # to this host are switched on (family member, master and host switch).
+        family = get_host_family(host_name) if is_hash_copy_enabled(host_name) else None
         mirror_client = client  # may be None
         if family and mirror_client is None and host_config is not None:
             try:
@@ -829,7 +829,11 @@ class FileHostWorker(QThread):
             # This row exists solely to leverage a sibling's md5.  If the
             # mirror missed it means the backend doesn't have the file yet
             # — no fallback to a full upload.
-            error_msg = "family dedup retry could not mirror sibling md5"
+            if family is None:
+                name = getattr(host_config, "name", None) or host_name
+                error_msg = f"Hash copies to {name} are off"
+            else:
+                error_msg = "family dedup retry could not mirror sibling md5"
             self.queue_store.update_file_host_upload(
                 upload_id,
                 status="failed",
@@ -1096,7 +1100,7 @@ class FileHostWorker(QThread):
             # value is present (or the coordinator gave up and we'll get an empty
             # lookup — harmless, we just upload normally).
             sibling_md5_by_part: Dict[int, str] = {}
-            family = get_host_family(host_name) if is_family_dedup_enabled() else None
+            family = get_host_family(host_name) if is_hash_copy_enabled(host_name) else None
             if family:
                 try:
                     sibling_md5_by_part = self._sibling_md5s_by_part(
@@ -1427,6 +1431,37 @@ class FileHostWorker(QThread):
                 by_part[p["part_number"]] = md5
         return by_part
 
+    def _fill_missing_sibling_md5s(self, parts: list) -> bool:
+        """Fetch the md5 of every sibling part that has none in the DB.
+
+        The id comes from the part's download URL (`getFilesInfo` does not
+        accept the user-facing file_id). Each fetched md5 is stored on the
+        sibling row and set on the part dict. Returns False as soon as one
+        part has no usable id or its md5 can't be fetched.
+        """
+        from src.network.file_host_client import canonical_file_id_from_url
+        from src.processing.host_family_coordinator import fetch_and_store_md5
+
+        for part in parts:
+            if part["md5_hash"]:
+                continue
+            sibling = part["host_name"]
+            label = f"part {part['part_number'] + 1} on {sibling}"
+            file_id = canonical_file_id_from_url(part.get("download_url"))
+            md5 = None
+            if file_id:
+                md5 = fetch_and_store_md5(
+                    self.queue_store, part["id"], sibling, file_id,
+                    log_callback=lambda msg, level="debug": self._log(msg, level=level),
+                )
+            if not md5:
+                self._log(
+                    f"No md5 for {label} — uploading normally", level="info")
+                return False
+            part["md5_hash"] = md5
+            self._log(f"Fetched md5 for {label}", level="info")
+        return True
+
     def _try_family_mirror(
         self, row: dict, client, family, probed: Optional[Set[str]] = None
     ) -> bool:
@@ -1441,23 +1476,17 @@ class FileHostWorker(QThread):
 
         ### Ordering contract
 
-        HostFamilyCoordinator guarantees the primary row has a populated
-        `md5_hash` before flipping any sibling row from `blocked` to `pending`
-        (see `host_family_coordinator._md5_fetch_worker`). Under normal flow,
-        by the time this function runs, every sibling part it reads has an
-        md5. The NULL-md5 guard below exists only for the cases where that
-        contract can't be met:
-
-          - Primary's download URL was missing or unparseable, so the
-            coordinator unblocked siblings without scheduling a poll.
-          - The poller exhausted its backoff and gave up.
-          - Cross-session retrofit (enabling a sibling after a primary
-            completed in a prior session with md5 persistence broken).
-
-        In those cases we abort and let the caller fall through to full upload.
+        HostFamilyCoordinator tries to populate the primary row's `md5_hash`
+        before flipping any sibling row from `blocked` to `pending` (see
+        `host_family_coordinator._md5_fetch_worker`). When a sibling part
+        still has no md5 (the poller gave up, the host was added later, or
+        the upload finished in an earlier session), it is fetched here from
+        the sibling's host and stored, via `_fill_missing_sibling_md5s`. Only
+        if that fails do we fall through to a full upload.
 
         Returns True only if every sibling part mirrored successfully. Returns
-        False on any miss, empty sibling set, NULL sibling md5, or exception.
+        False on any miss, empty sibling set, an md5 that can't be fetched, or
+        exception.
 
         Args:
             row: The pending row currently being processed. Must contain 'id',
@@ -1480,14 +1509,9 @@ class FileHostWorker(QThread):
         if not sibling_parts:
             return False
 
-        # Every part must have an md5 before we can probe. If any is missing,
-        # the coordinator's poller gave up; fall through to full upload.
-        if any(not p["md5_hash"] for p in sibling_parts):
-            self._log(
-                f"Family mirror: sibling md5 missing for {host_name} "
-                f"gallery_fk={row['gallery_fk']}, falling through to full upload",
-                level="info",
-            )
+        # Every part needs an md5 before we can probe. Fetch any the DB lacks
+        # from the sibling's host; if one can't be had, upload normally.
+        if not self._fill_missing_sibling_md5s(sibling_parts):
             return False
 
         gallery_path = row.get("gallery_path")

@@ -420,3 +420,14 @@ def load_user_defaults():
                 defaults['central_store_path'] = get_default_central_store_base_path()
 
     return defaults
+
+
+def read_advanced_setting(key: str) -> str | None:
+    """Return the raw ``[Advanced]`` INI value for ``key``, or None.
+
+    None when the file is missing, the key is unset, or the file can't be parsed.
+    """
+    try:
+        return read_config().get("Advanced", key, fallback=None)
+    except configparser.Error:
+        return None

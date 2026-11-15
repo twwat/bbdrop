@@ -82,6 +82,14 @@ class TestGetFamilyCompletedParts:
         assert len(parts) == 1
         assert parts[0]["md5_hash"] is None
 
+    def test_completed_parts_include_download_url(self, store):
+        path = _np("/tmp/g_url")
+        a0 = store.add_file_host_upload(path, "keep2share", status="completed", part_number=0)
+        store.update_file_host_upload(a0, download_url="https://k2s.cc/file/abc123/g.zip")
+        gallery_fk = store.get_file_host_uploads(path)[0]["gallery_fk"]
+        parts = store.get_family_completed_parts(gallery_fk, "k2s")
+        assert parts[0]["download_url"] == "https://k2s.cc/file/abc123/g.zip"
+
     def test_prefers_row_with_md5_over_without(self, store):
         """When both rows exist for same part, prefer the one with md5."""
         path = _np("/tmp/g4b")

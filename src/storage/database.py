@@ -2585,9 +2585,8 @@ class QueueStore:
 
         For use by the K2S family dedup path: reads sibling data from the DB so
         a secondary host can call try_create_by_hash. Rows with a NULL md5_hash
-        are still included — callers should treat a NULL-md5 sibling as "md5
-        not yet propagated" and fall through to a full upload, since the only
-        writer of sibling md5s is HostFamilyCoordinator's background poller.
+        are still included so the caller can fetch the md5 from the host
+        (canonical id from download_url) before trying a hash copy.
 
         When multiple family members have completed rows for the same part_number,
         rows WITH md5_hash are preferred. Among those, the highest-priority host
@@ -2600,7 +2599,7 @@ class QueueStore:
         Returns:
             List of dicts ordered by part_number. Each dict has:
             id, gallery_fk, host_name, part_number, md5_hash, file_name, file_id,
-            total_bytes.
+            total_bytes, file_size, download_url.
             Empty list if the family is unknown or no completed sibling exists.
         """
         members = HOST_FAMILY_PRIORITY.get(family)
@@ -2609,7 +2608,8 @@ class QueueStore:
 
         placeholders = ",".join("?" for _ in members)
         sql = f"""
-            SELECT id, gallery_fk, host_name, part_number, md5_hash, file_name, file_id, total_bytes, file_size
+            SELECT id, gallery_fk, host_name, part_number, md5_hash, file_name, file_id, total_bytes, file_size,
+                   download_url
             FROM file_host_uploads
             WHERE gallery_fk = ?
               AND host_name IN ({placeholders})
@@ -2634,6 +2634,7 @@ class QueueStore:
                 "file_id": row[6],
                 "total_bytes": row[7] or 0,
                 "file_size": row[8],
+                "download_url": row[9],
             }
             existing = by_part.get(entry["part_number"])
             if existing is None:

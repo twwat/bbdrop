@@ -123,6 +123,8 @@ def test_emits_creating_from_hash_before_mirror_loop(tmp_path):
     worker, store = _make_worker(tmp_path)
     # Bind _try_family_mirror onto the stub
     worker._try_family_mirror = FileHostWorker._try_family_mirror.__get__(worker)
+    worker._fill_missing_sibling_md5s = \
+        FileHostWorker._fill_missing_sibling_md5s.__get__(worker)
     worker._should_stop_current = False
     worker._stop_event = MagicMock(is_set=MagicMock(return_value=False))
 
@@ -164,7 +166,7 @@ def test_emits_hash_created_after_mirror_success(tmp_path):
         "dedup_only": 0,
     }
 
-    with patch.object(fhw_mod, "is_family_dedup_enabled", return_value=True), \
+    with patch.object(fhw_mod, "is_hash_copy_enabled", return_value=True), \
          patch.object(fhw_mod, "get_host_family", return_value="k2s"):
         worker._process_single_pending_row(row)
 

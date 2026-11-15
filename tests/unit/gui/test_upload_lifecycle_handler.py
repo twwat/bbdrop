@@ -634,7 +634,7 @@ class TestGalleryDoneSettled:
         mw.notification_manager.notify.assert_called_once()
 
     def test_waits_for_family_hash_retry(self):
-        with patch('src.core.file_host_settlement.is_family_dedup_enabled',
+        with patch('src.core.file_host_settlement.is_hash_copy_enabled',
                    return_value=True):
             handler, mw = _done_handler([_fh_row('keep2share', 'completed'),
                                          _fh_row('tezfiles', 'uploading')])

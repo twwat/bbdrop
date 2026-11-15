@@ -12,6 +12,12 @@ from PyQt6.QtGui import QColor
 from src.network.file_host_client import (
     HASH_COPY_WAIT_DEFAULT_SEC, HASH_COPY_WAIT_MAX_SEC, HASH_COPY_WAIT_MIN_SEC,
 )
+from src.core.constants import HASH_COPY_TO_DEFAULTS, HOST_FAMILY_PRIORITY
+from src.core.file_host_config import hash_copy_setting_key
+
+_HASH_COPY_HOST_NAMES = {
+    "keep2share": "Keep2Share", "fileboom": "FileBoom", "tezfiles": "TezFiles",
+}
 
 # Schema for advanced settings.
 #
@@ -200,6 +206,25 @@ ADVANCED_SETTINGS = [
         "default": True,
         "type": "bool",
     },
+    *[
+        {
+            "key": hash_copy_setting_key(host),
+            "description": (
+                f"Try a hash copy (no re-upload) when uploading to "
+                f"{_HASH_COPY_HOST_NAMES[host]}"
+                + (
+                    "" if HASH_COPY_TO_DEFAULTS[host] else
+                    f". Copies to {_HASH_COPY_HOST_NAMES[host]} have not "
+                    f"been appearing (tested Oct 2026), so this is off by "
+                    f"default"
+                )
+                + "."
+            ),
+            "default": HASH_COPY_TO_DEFAULTS[host],
+            "type": "bool",
+        }
+        for host in HOST_FAMILY_PRIORITY["k2s"]
+    ],
 ]
 
 
