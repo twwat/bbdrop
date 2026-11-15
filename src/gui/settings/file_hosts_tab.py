@@ -411,7 +411,8 @@ class FileHostsSettingsWidget(QWidget):
             if pixmap.isNull():
                 return None
 
-            scaled = pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
+            from src.gui.icon_manager import scale_logo_to_height
+            scaled = scale_logo_to_height(pixmap, height)
             logo_label = QLabel()
             logo_label.setPixmap(scaled)
             logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)

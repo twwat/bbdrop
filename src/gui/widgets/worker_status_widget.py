@@ -1001,7 +1001,8 @@ class WorkerStatusWidget(QWidget):
                 return None
 
             # Scale to height, maintaining aspect ratio
-            scaled_pixmap = pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
+            from src.gui.icon_manager import scale_logo_to_height
+            scaled_pixmap = scale_logo_to_height(pixmap, height)
 
             logo_label = QLabel()
             logo_label.setPixmap(scaled_pixmap)

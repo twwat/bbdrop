@@ -13,6 +13,27 @@ from PyQt6.QtWidgets import QLabel, QStyle
 from src.utils.logger import log
 
 
+def _screen_pixel_ratio() -> float:
+    """The primary screen's scale factor (1.25 at Windows' 125%), 1.0 without one."""
+    from PyQt6.QtGui import QGuiApplication
+    screen = QGuiApplication.primaryScreen()
+    return screen.devicePixelRatio() if screen else 1.0
+
+
+def scale_logo_to_height(pixmap: QPixmap, height: int, ratio: Optional[float] = None) -> QPixmap:
+    """Scale a logo to `height` on-screen pixels at the screen's real resolution.
+
+    Scaling to `height` pixels and letting Qt stretch the result by the
+    screen's scale factor (125%, 150%) blurs it; this scales the source
+    straight to the real pixel count and marks the pixmap with the ratio.
+    """
+    if ratio is None:
+        ratio = _screen_pixel_ratio()
+    scaled = pixmap.scaledToHeight(round(height * ratio), Qt.TransformationMode.SmoothTransformation)
+    scaled.setDevicePixelRatio(ratio)
+    return scaled
+
+
 class IconManager:
     """Centralized icon management with validation and clear mappings."""
     
@@ -542,7 +563,7 @@ class IconManager:
         if pixmap.isNull():
             return None
         label = QLabel()
-        label.setPixmap(pixmap.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation))
+        label.setPixmap(scale_logo_to_height(pixmap, height))
         return label
 
     @staticmethod

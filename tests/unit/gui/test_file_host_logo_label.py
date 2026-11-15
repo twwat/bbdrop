@@ -6,7 +6,7 @@ import shutil
 import pytest
 from PyQt6.QtGui import QPixmap
 
-from src.gui.icon_manager import IconManager
+from src.gui.icon_manager import IconManager, scale_logo_to_height
 
 
 @pytest.fixture
@@ -54,13 +54,13 @@ class TestFileHostLogoLabel:
         label = IconManager(str(tmp_path / "assets")).make_file_host_logo_label("fakehost", 22)
 
         assert label.property("hostLogo") is None
-        assert label.pixmap().height() == 22
+        assert round(label.pixmap().deviceIndependentSize().height()) == 22
 
     def test_host_without_pair_shows_its_png(self, icon_manager):
         label = icon_manager.make_file_host_logo_label("filedot", 22)
 
         assert label.property("hostLogo") is None
-        assert label.pixmap().height() == 22
+        assert round(label.pixmap().deviceIndependentSize().height()) == 22
 
     def test_unknown_host_has_no_logo(self, icon_manager):
         assert icon_manager.make_file_host_logo_label("no-such-host", 22) is None
@@ -68,6 +68,27 @@ class TestFileHostLogoLabel:
     @pytest.mark.parametrize("bad", ["../logo/filejoker", "../filejoker", "file joker", "", "x" * 101])
     def test_bad_host_names_get_no_logo(self, icon_manager, bad):
         assert icon_manager.make_file_host_logo_label(bad, 22) is None
+
+    def test_plain_logo_is_scaled_at_the_screens_real_resolution(self, icon_manager, monkeypatch):
+        """The label's pixmap comes from scale_logo_to_height.
+
+        QLabel converts a pixmap to its own screen's ratio, and the test
+        screen is 1.0, so the label's pixmap can't show the 125% result;
+        TestScaleLogoToHeight covers what the helper makes.
+        """
+        import src.gui.icon_manager as im
+        calls = []
+        real = im.scale_logo_to_height
+
+        def spy(pixmap, height, ratio=None):
+            calls.append(height)
+            return real(pixmap, height, ratio)
+
+        monkeypatch.setattr(im, "scale_logo_to_height", spy)
+
+        icon_manager.make_file_host_logo_label("filedot", 22)
+
+        assert calls == [22]
 
     @pytest.mark.parametrize("theme", ["light", "dark"])
     def test_each_theme_file_names_the_matching_logo(self, project_root, theme):
@@ -77,3 +98,30 @@ class TestFileHostLogoLabel:
         assert (f'QLabel[hostLogo="filejoker"] {{ image: url(assets:hosts/logo/filejoker-{theme}.png); '
                 f'image-position: left; }}' in qss)
         assert (project_root / "assets" / "hosts" / "logo" / f"filejoker-{theme}.png").exists()
+
+
+@pytest.mark.unit
+class TestScaleLogoToHeight:
+
+    @pytest.fixture
+    def source(self, qtbot, project_root):
+        return QPixmap(str(project_root / "assets" / "hosts" / "logo" / "filedot.png"))  # 355x100
+
+    @pytest.mark.parametrize("ratio, real_height", [(1.0, 22), (1.25, 28), (1.5, 33), (2.0, 44)])
+    def test_real_pixels_follow_the_screen_scale(self, source, ratio, real_height):
+        scaled = scale_logo_to_height(source, 22, ratio)
+
+        assert scaled.height() == real_height
+        assert scaled.devicePixelRatio() == ratio
+        assert round(scaled.deviceIndependentSize().height()) == 22
+
+    def test_keeps_the_aspect_ratio(self, source):
+        scaled = scale_logo_to_height(source, 22, 1.25)
+
+        assert scaled.width() == round(355 * 28 / 100)
+
+    def test_without_a_ratio_uses_the_screens(self, source, monkeypatch):
+        import src.gui.icon_manager as im
+        monkeypatch.setattr(im, "_screen_pixel_ratio", lambda: 1.5)
+
+        assert scale_logo_to_height(source, 22).height() == 33

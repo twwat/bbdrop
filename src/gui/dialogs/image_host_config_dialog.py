@@ -3,7 +3,7 @@
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QPixmap
 
 from src.core.image_host_config import (
@@ -108,9 +108,8 @@ class ImageHostConfigDialog(QDialog):
                 pixmap = QPixmap(logo_path)
                 if not pixmap.isNull():
                     logo_label = QLabel()
-                    scaled = pixmap.scaledToHeight(
-                        40, Qt.TransformationMode.SmoothTransformation
-                    )
+                    from src.gui.icon_manager import scale_logo_to_height
+                    scaled = scale_logo_to_height(pixmap, 40)
                     logo_label.setPixmap(scaled)
                     return logo_label
             except Exception:
