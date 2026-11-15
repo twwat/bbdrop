@@ -692,3 +692,42 @@ def test_check_time_saved_without_a_key_digest_counts_as_the_same_key(clock):
         OneFichierAdapter().get_user_info(c)
     assert exc.value.retry_at == int(clock.time()) - 120 + ACCOUNT_TTL
     assert c.calls == []
+
+
+def test_saving_credentials_writes_the_ini_before_clearing_memory(monkeypatch):
+    """Cleared memory with the digest still in the INI would let another
+    thread's _check_allowed read the INI and re-add the rejection."""
+    c = FakeClient([(401, {}, b"")])
+    with pytest.raises(OneFichierError):
+        api_call(c, "file/ls.cgi", {})
+    digest = key_digest("KEY123")
+    seen = []
+    real_save = onefichier.save_file_host_setting
+
+    def save(host_id, key, value):
+        seen.append((key, value, digest in onefichier._rejected))
+        real_save(host_id, key, value)
+
+    monkeypatch.setattr(onefichier, "save_file_host_setting", save)
+    OneFichierAdapter().on_credentials_saved()
+    assert seen == [("rejected_key_digest", "", True)]   # memory still held it
+    assert onefichier._rejected == set()
+
+
+def test_rejection_is_not_re_added_by_a_check_between_ini_and_memory(monkeypatch):
+    c = FakeClient([(401, {}, b""), _ok(status="OK")])
+    with pytest.raises(OneFichierError):
+        api_call(c, "file/ls.cgi", {})
+    real_save = onefichier.save_file_host_setting
+
+    def save_then_check(host_id, key, value):
+        real_save(host_id, key, value)
+        # another thread checks right after the INI write
+        with pytest.raises(OneFichierError):
+            onefichier._check_allowed(key_digest("KEY123"), account=False)
+
+    monkeypatch.setattr(onefichier, "save_file_host_setting", save_then_check)
+    OneFichierAdapter().on_credentials_saved()
+    monkeypatch.setattr(onefichier, "save_file_host_setting", real_save)
+    assert api_call(c, "file/ls.cgi", {}) == {"status": "OK"}
+    assert len(c.calls) == 2

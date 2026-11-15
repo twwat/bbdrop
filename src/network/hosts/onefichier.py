@@ -880,11 +880,14 @@ class OneFichierAdapter(FileHostAdapter):
     def on_credentials_saved(self) -> None:
         """The user saved the key, possibly the same one, on purpose: forget
         the remembered rejection (memory and INI), so the next request tries
-        it once more. One deliberate action, so never a loop of 401s."""
-        with _state_lock:
-            _rejected.clear()
+        it once more. One deliberate action, so never a loop of 401s.
+
+        The INI goes first: with memory cleared and the digest still saved,
+        another thread's _check_allowed would read it back in."""
         if _saved_rejection():
             save_file_host_setting(HOST_ID, "rejected_key_digest", "")
+        with _state_lock:
+            _rejected.clear()
 
     def create_file_manager(self, client: "FileHostClient") -> Optional["FileManagerClient"]:
         # Imported here: the file manager imports this module.
