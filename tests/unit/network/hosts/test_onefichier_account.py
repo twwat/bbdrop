@@ -111,14 +111,16 @@ def test_cache_is_per_key(clock):
     adapter = OneFichierAdapter()
     adapter.get_user_info(FakeClient([_info()], key="KEY_A"))
     other = FakeClient([], key="KEY_B")
-    # A different key has no cached answer; the host-wide INI time still
-    # blocks a second account call inside 5 minutes.
-    with pytest.raises(OneFichierRateLimited):
+    # A different key has no cached answer; it still waits out 1fichier's
+    # once-a-minute-per-IP limit since the last account check.
+    with pytest.raises(OneFichierRateLimited) as exc:
         adapter.get_user_info(other)
+    assert exc.value.retry_at == int(clock.time()) + 60
     assert other.calls == []
-    clock.advance(ACCOUNT_TTL + 1)
+    clock.advance(61)
     other.responses = [_info(hot=1)]
     assert adapter.get_user_info(other)["storage_used"] == 51
+    assert len(other.calls) == 1
     assert len(onefichier._account_cache) == 2
 
 
@@ -627,3 +629,66 @@ def test_saving_credentials_without_a_rejection_sends_nothing():
     OneFichierAdapter().on_credentials_saved()
     assert c.calls == []
     assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+
+
+# --------------------- the 5-minute gate belongs to the key that made the check
+
+def test_account_check_saves_the_digest_of_its_key(clock):
+    seen = []
+
+    def answer(call):
+        seen.append(get_file_host_setting("1fichier", "last_account_check_key"))
+        return _info()
+
+    OneFichierAdapter().get_user_info(FakeClient([answer]))
+    assert seen == [key_digest("KEY123")]           # saved before the request
+    assert get_file_host_setting("1fichier", "last_account_check_key") == key_digest("KEY123")
+    assert get_file_host_setting("1fichier", "last_account_check", "int") == int(clock.time())
+
+
+def test_wrong_key_then_right_key_a_minute_later_is_checked(clock):
+    adapter = OneFichierAdapter()
+    wrong = FakeClient([(401, {}, b"")], key="WRONG")
+    assert adapter.test_credentials(wrong)["message"] == KEY_REJECTED_TEST
+    clock.advance(61)
+    right = FakeClient([_info(offer=1)], key="RIGHT")
+    r = adapter.test_credentials(right)
+    assert r["success"] is True and "unverified" not in r
+    assert r["message"] == "API key accepted — Premium account"
+    assert len(right.calls) == 1
+    assert get_file_host_setting("1fichier", "last_account_check_key") == key_digest("RIGHT")
+
+
+def test_same_key_within_five_minutes_is_not_rechecked(clock):
+    c = FakeClient([_info()])
+    adapter = OneFichierAdapter()
+    adapter.get_user_info(c)
+    _restart()                      # no cached answer; the INI still holds the check
+    clock.advance(200)
+    r = adapter.test_credentials(c)
+    assert r["success"] is True and r["unverified"] is True
+    hhmm = real_time.strftime("%H:%M", real_time.localtime(clock.time() - 200 + ACCOUNT_TTL))
+    assert r["message"] == NOT_RECHECKED.format(hhmm=hhmm)
+    assert len(c.calls) == 1
+
+
+def test_different_key_within_a_minute_is_not_rechecked(clock):
+    adapter = OneFichierAdapter()
+    adapter.get_user_info(FakeClient([_info()], key="KEY_A"))
+    clock.advance(30)
+    other = FakeClient([], key="KEY_B")
+    r = adapter.test_credentials(other)
+    assert r["success"] is True and r["unverified"] is True
+    hhmm = real_time.strftime("%H:%M", real_time.localtime(clock.time() - 30 + 60))
+    assert r["message"] == NOT_RECHECKED.format(hhmm=hhmm)
+    assert other.calls == []
+
+
+def test_check_time_saved_without_a_key_digest_counts_as_the_same_key(clock):
+    # Saved by a version that didn't record the key: assume it was this key
+    save_file_host_setting("1fichier", "last_account_check", int(clock.time()) - 120)
+    c = FakeClient([], key="ANY")
+    with pytest.raises(OneFichierRateLimited) as exc:
+        OneFichierAdapter().get_user_info(c)
+    assert exc.value.retry_at == int(clock.time()) - 120 + ACCOUNT_TTL
+    assert c.calls == []

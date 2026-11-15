@@ -65,21 +65,26 @@ def test_check_time_rejects_negative_and_bool(key, bad, temp_ini):
         save_file_host_setting("1fichier", key, bad)
 
 
-# The digest of the API key 1fichier last rejected, so a restart doesn't try it again.
+# Digests of API keys, never the keys: the one 1fichier last rejected, so a
+# restart doesn't try it again, and the one that made the last account check.
 DIGEST = "0123456789abcdef" * 4
+DIGEST_KEYS = ["rejected_key_digest", "last_account_check_key"]
 
 
-def test_rejected_key_digest_defaults_to_empty(temp_ini):
-    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+@pytest.mark.parametrize("key", DIGEST_KEYS)
+def test_key_digest_setting_defaults_to_empty(key, temp_ini):
+    assert get_file_host_setting("1fichier", key) == ""
 
 
-def test_rejected_key_digest_round_trips_through_ini(temp_ini):
-    save_file_host_setting("1fichier", "rejected_key_digest", DIGEST)
-    assert get_file_host_setting("1fichier", "rejected_key_digest") == DIGEST
-    save_file_host_setting("1fichier", "rejected_key_digest", "")
-    assert get_file_host_setting("1fichier", "rejected_key_digest") == ""
+@pytest.mark.parametrize("key", DIGEST_KEYS)
+def test_key_digest_setting_round_trips_through_ini(key, temp_ini):
+    save_file_host_setting("1fichier", key, DIGEST)
+    assert get_file_host_setting("1fichier", key) == DIGEST
+    save_file_host_setting("1fichier", key, "")
+    assert get_file_host_setting("1fichier", key) == ""
 
 
+@pytest.mark.parametrize("key", DIGEST_KEYS)
 @pytest.mark.parametrize("bad", [
     DIGEST[:-1],                 # too short
     DIGEST + "0",                # too long
@@ -88,12 +93,13 @@ def test_rejected_key_digest_round_trips_through_ini(temp_ini):
     "KEY123",                    # a key, not a digest
     None, 0, True,
 ])
-def test_rejected_key_digest_rejects_anything_but_sha256_hex(bad, temp_ini):
+def test_key_digest_setting_rejects_anything_but_sha256_hex(key, bad, temp_ini):
     with pytest.raises(ValueError):
-        save_file_host_setting("1fichier", "rejected_key_digest", bad)
+        save_file_host_setting("1fichier", key, bad)
 
 
-def test_rejected_key_digest_error_does_not_echo_the_value(temp_ini):
+@pytest.mark.parametrize("key", DIGEST_KEYS)
+def test_key_digest_setting_error_does_not_echo_the_value(key, temp_ini):
     with pytest.raises(ValueError) as exc:
-        save_file_host_setting("1fichier", "rejected_key_digest", "MY-SECRET-KEY")
+        save_file_host_setting("1fichier", key, "MY-SECRET-KEY")
     assert "MY-SECRET-KEY" not in str(exc.value)

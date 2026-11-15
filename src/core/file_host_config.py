@@ -254,6 +254,8 @@ _HARDCODED_DEFAULTS = {
     "last_account_check": 0,
     # sha256 hex of the API key 1fichier last rejected (401/403); "" = none
     "rejected_key_digest": "",
+    # sha256 hex of the API key that made the last_account_check; "" = unknown
+    "last_account_check_key": "",
 }
 
 
@@ -346,7 +348,7 @@ def save_file_host_setting(host_id: str, key: str, value: Any) -> None:
                   "auto_retry", "max_retries", "inactivity_timeout", "upload_timeout",
                   "bbcode_format", "spinup_retry_enabled", "spinup_retry_max_time",
                   "connect_timeout", "last_full_listing", "last_account_check",
-                  "rejected_key_digest"}
+                  "rejected_key_digest", "last_account_check_key"}
     if key not in valid_keys:
         raise ValueError(f"Invalid setting key: {key}")
 
@@ -381,7 +383,7 @@ def save_file_host_setting(host_id: str, key: str, value: Any) -> None:
             raise ValueError(f"{key} must be int, not bool")
         if not isinstance(value, int) or value < 0:
             raise ValueError(f"{key} must be int >= 0, got {value}")
-    elif key == "rejected_key_digest":
+    elif key in {"rejected_key_digest", "last_account_check_key"}:
         # A sha256 hex digest, never the key; the value is not echoed in the error
         if not isinstance(value, str) or not (value == "" or _SHA256_HEX.fullmatch(value)):
             raise ValueError(f"{key} must be '' or 64 lowercase hex characters")

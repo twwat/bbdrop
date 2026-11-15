@@ -16,8 +16,9 @@ process-wide, and are keyed by sha256(API key) -- never the key itself:
 - after a rate-limit answer, no request with that key for 300 s on
   user/info.cgi and 60 s on other paths;
 - user/info.cgi answers are cached 300 s, one fetch at a time per key, and the
-  time of the last call is saved in the INI before it is sent, so a restart
-  doesn't call again inside 5 minutes.
+  time of the last call (and the digest of its key) is saved in the INI before
+  it is sent, so a restart doesn't call again inside 5 minutes; a different
+  key waits only the per-IP minute;
 - a 404/410 is never retried: from the upload node or its report (end.pl) it
   ends the upload, and on a path that carries no id (get_upload_server,
   user/info, file/ls) it is remembered until restart, so queued galleries
@@ -75,6 +76,7 @@ FOLDER_WAIT = "1fichier allows one listing per folder every 30 seconds — try a
 API = "https://api.1fichier.com/v1/"
 _MIN_GAP = 1 / 3          # seconds between api.1fichier.com calls (3 per second)
 ACCOUNT_TTL = 300         # user/info.cgi: once per 5 minutes per account
+ACCOUNT_IP_TTL = 60       # user/info.cgi: once a minute per IP (any key)
 INVENTORY_TTL = 3600      # file/ls.cgi {"folder_id": -1}: once per hour per account
 COOLDOWN_ACCOUNT = 300    # after a rate-limit answer on user/info.cgi
 COOLDOWN_OTHER = 60       # after a rate-limit answer on any other path
@@ -346,6 +348,15 @@ def _last_account_check(now: float) -> int:
     return saved
 
 
+def _account_check_gap(digest: str) -> int:
+    """How long this key waits after the last account check: 5 minutes when
+    that check was made with this key (1fichier's per-account limit), one
+    minute when it was another key (its per-IP limit). A check saved without
+    a key digest (by an older version) counts as this key's."""
+    saved = get_file_host_setting(HOST_ID, "last_account_check_key") or ""
+    return ACCOUNT_TTL if saved in ("", digest) else ACCOUNT_IP_TTL
+
+
 def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[float]]:
     """Account info and, when it came from the cache, the time it was fetched."""
     digest = key_digest(_key(client))
@@ -358,10 +369,13 @@ def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[fl
             return copy.deepcopy(cached[1]), cached[0]
 
         last = _last_account_check(now)
-        if last and now - last < ACCOUNT_TTL:
-            raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT, last + ACCOUNT_TTL)
+        if last:
+            gap = _account_check_gap(digest)
+            if now - last < gap:
+                raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT, last + gap)
 
         # Saved before the request, so a crash or restart mid-call still counts it.
+        save_file_host_setting(HOST_ID, "last_account_check_key", digest)
         save_file_host_setting(HOST_ID, "last_account_check", int(now))
         answer = api_call(client, "user/info.cgi", {}, account=True)
         if str(answer.get("status", "")).upper() == "KO":
