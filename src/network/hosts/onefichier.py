@@ -31,7 +31,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Set, Tuple
 
 from src.core.file_host_config import get_file_host_setting, save_file_host_setting
 from src.network.file_host_client import UploadRejectedError
@@ -81,6 +81,13 @@ TIERS = {
 }
 
 _RATE_LIMIT_RE = re.compile(r"flood|too many|rate limit", re.IGNORECASE)
+_LINK_ID_RE = re.compile(r"[a-z0-9]{5,20}")
+_NODE_RE = re.compile(r"[a-z0-9-]+\.1fichier\.com")
+_UPLOAD_ID_RE = re.compile(r"[A-Za-z0-9]{1,64}")
+_TAG_RE = re.compile(r"<[^>]*>")
+_SITE_MAX = 100
+_END_READS = 5            # end.pl reads before giving up
+_END_GAP = 2              # seconds between end.pl reads
 _EMAIL_RE = re.compile(r"\S+@\S+")
 _SCRUB_MAX = 200
 
@@ -94,6 +101,10 @@ _rejected: Set[str] = set()                         # digests 1fichier answered 
 _cooldown_until: Dict[Tuple[str, str], float] = {}  # (digest, "account"|"other") -> time.time()
 _account_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # digest -> (time.time(), info)
 _account_locks: Dict[str, threading.Lock] = {}      # digest -> one user/info fetch at a time
+# digest -> (time.time() of the listing, files by id). Filled by the inventory scan.
+_inventory: Dict[str, Tuple[float, Dict[str, "FileInfo"]]] = {}
+# digest -> files uploaded by this process, by id
+_session_uploads: Dict[str, Dict[str, "FileInfo"]] = {}
 
 
 class OneFichierError(UploadRejectedError):
@@ -308,6 +319,76 @@ def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[fl
         return info, None
 
 
+def link_id(url: Any) -> Optional[str]:
+    """The file id in a 1fichier link on any of its domains (the part after
+    ``?``, up to the first ``&``), or None when it isn't a valid id."""
+    if not isinstance(url, str) or "?" not in url:
+        return None
+    candidate = url.split("?", 1)[1].split("&", 1)[0]
+    return candidate if _LINK_ID_RE.fullmatch(candidate) else None
+
+
+def remove_files(client: "FileHostClient",
+                 file_ids: Sequence[str]) -> Tuple[Set[str], Dict[str, Any]]:
+    """Ask 1fichier to remove files (it moves them to its Trash).
+
+    1fichier may answer status "KO" and still have removed files, so what was
+    removed is read from the answer's ``urls`` (matched by id, on any link
+    domain), not from ``status``. With a single id, ``removed >= 1`` is enough.
+    Returns (ids removed, the answer). Removed ids leave the in-process
+    inventory.
+    """
+    ids = list(file_ids)
+    answer = api_call(client, "file/rm.cgi",
+                      {"files": [{"url": f"https://1fichier.com/?{fid}"} for fid in ids]})
+    urls = answer.get("urls")
+    listed = {link_id(u) for u in urls} if isinstance(urls, list) else set()
+    removed = {fid for fid in ids if fid in listed}
+    if len(ids) == 1 and _as_int(answer.get("removed")) >= 1:
+        removed.add(ids[0])
+    if removed:
+        digest = key_digest(_key(client))
+        with _state_lock:
+            listing = _inventory.get(digest)
+            if listing:
+                for fid in removed:
+                    listing[1].pop(fid, None)
+    return removed, answer
+
+
+def _page_text(body: bytes, key: str) -> str:
+    """An upload node's HTML page as one safe line of text."""
+    text = _TAG_RE.sub(" ", body.decode("utf-8", errors="replace"))
+    text = " ".join(text.split()).replace(key, "[key]")
+    return _scrub(text)
+
+
+def _read_end_page(client: "FileHostClient", node: str, upload_id: str,
+                   tries: int) -> Optional[Dict[str, Any]]:
+    """Read the upload report (end.pl) up to ``tries`` times, 2 s apart, until
+    its first link has a valid id. Returns that report, or None.
+
+    A failed read counts as an empty one: the file is already on its way to
+    1fichier, so nothing here may raise something the worker would retry (which
+    would send the file again).
+    """
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(_END_GAP)
+        try:
+            status, _headers, body = client.request(
+                "GET", f"https://{node}/end.pl?xid={upload_id}", headers={"JSON": "1"},
+                follow_redirects=False, reauth=False, timeout=_TIMEOUT)
+            data = json.loads(body.decode("utf-8")) if status == 200 and body else None
+            links = data.get("links") if isinstance(data, dict) else None
+            first = links[0] if isinstance(links, list) and links else None
+            if isinstance(first, dict) and link_id(first.get("download")):
+                return data
+        except Exception as e:
+            _log(client, f"1fichier upload report not readable: {type(e).__name__}", "debug")
+    return None
+
+
 class OneFichierAdapter(FileHostAdapter):
     host_id = HOST_ID
     api_url = "https://api.1fichier.com/"
@@ -341,12 +422,77 @@ class OneFichierAdapter(FileHostAdapter):
             message += TEST_OK_CACHED.format(n=int((time.time() - cached_at) // 60))
         return {"success": True, "message": message, "user_info": info}
 
-    # Bodies come in later tasks (upload, delete, inventory, file manager).
     def upload(self, client: "FileHostClient", file_path: Path) -> Dict[str, Any]:
-        raise NotImplementedError("1fichier upload is not built yet")
+        """Ask for an upload node, send the file to it, read the link.
+
+        Only a failure before the file is sent (or by the send itself) can be
+        retried by the worker. Once the node has taken the file, every failure
+        is a OneFichierError, because a retry would send the file again.
+        """
+        from src.network.file_manager.client import FileInfo
+
+        key = _key(client)
+        digest = key_digest(key)
+
+        # 1. the upload node
+        answer = api_call(client, "upload/get_upload_server.cgi", {})
+        site = answer.get("url")
+        node = site.lower() if isinstance(site, str) else ""
+        upload_id = answer.get("id")
+        if not _NODE_RE.fullmatch(node) or not (
+                isinstance(upload_id, str) and _UPLOAD_ID_RE.fullmatch(upload_id)):
+            raise OneFichierError(
+                BAD_NODE.format(site=str(site if site is not None else "")[:_SITE_MAX]))
+
+        # 2. the file. The key goes only to the node checked above, and not
+        # at all if it was rejected while this call waited.
+        _check_allowed(digest, account=False)
+        response = client.send_file(
+            f"https://{node}/upload.cgi?id={upload_id}", file_path,
+            file_field="file[]", headers=[f"Authorization: Bearer {key}"],
+            follow_redirects=False, http11=True)
+        status = response.status
+        if status in (401, 403):
+            _record_rejection(client, digest)
+            _log(client, "1fichier rejected the API key; no more requests with it", "warning")
+            raise OneFichierError(KEY_REJECTED)
+        if status not in (200, 302):
+            raise Exception(f"1fichier upload answered {status}")
+
+        # 3. the link. A 302 sends us to end.pl; a 200 is a page that normally
+        # says why the upload was refused, so end.pl is tried once.
+        data = _read_end_page(client, node, upload_id, _END_READS if status == 302 else 1)
+        if data is None:
+            if status == 200:
+                raise OneFichierError(
+                    "1fichier refused the upload: " + _page_text(response.body or b"", key))
+            raise OneFichierError(NO_LINK)
+
+        first = data["links"][0]
+        download = first["download"]
+        file_id = link_id(download)
+        info = FileInfo(id=file_id, name=str(first.get("filename") or ""), is_folder=False,
+                        size=_as_int(first.get("size")))
+        with _state_lock:
+            _session_uploads.setdefault(digest, {})[file_id] = info
+            if digest in _inventory:
+                _inventory[digest][1][file_id] = info
+        return {"status": "success", "url": download, "upload_id": file_id,
+                "file_id": file_id, "raw_response": data}
 
     def delete(self, client: "FileHostClient", file_id: str) -> Dict[str, Any]:
-        raise NotImplementedError("1fichier delete is not built yet")
+        removed, answer = remove_files(client, [file_id])
+        if file_id not in removed:
+            message = _scrub(str(answer.get("message") or ""))
+            raise OneFichierError(DELETE_REFUSED.format(message=message))
+        digest = key_digest(_key(client))
+        with _state_lock:
+            _session_uploads.get(digest, {}).pop(file_id, None)
+        _log(client, f"{file_id} {TRASH_NOTE}", "info")
+        return {"status": "success", "file_id": file_id, "message": TRASH_NOTE,
+                "raw_response": answer}
+
+    # Bodies come in later tasks (inventory, file manager).
 
     def get_inventory(self, client: "FileHostClient") -> Tuple[Dict[str, "FileInfo"], float]:
         raise NotImplementedError("1fichier inventory scan is not built yet")

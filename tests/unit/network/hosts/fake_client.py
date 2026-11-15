@@ -9,6 +9,9 @@ from collections import namedtuple
 
 Call = namedtuple("Call", "method url headers body follow_redirects reauth")
 
+# What FileHostClient.send_file returns (the fields of its _Response).
+Sent = namedtuple("Sent", "status body header_text effective_url", defaults=(b"", "", ""))
+
 
 class FakeClient:
     def __init__(self, responses=None, key="KEY123", clock=None, send_results=None):
@@ -38,7 +41,8 @@ class FakeClient:
             answer = answer(call)
         return answer
 
-    def send_file(self, **kwargs):
+    def send_file(self, url, file_path, **kwargs):
+        kwargs = {"url": url, "file_path": file_path, **kwargs}
         self.sent.append(kwargs)
         if not self.send_results:
             raise AssertionError("unexpected send_file")
