@@ -304,7 +304,7 @@ CREATE TABLE galleries (
 
 #### 9. **1fichier** (1fichier.com)
 - **Authentication:** API key (**Account Parameters → API key** on 1fichier's site); works on free accounts
-- **Max File Size:** 300 GB per file (BBDrop splits larger archives)
+- **Max File Size:** 300 GB per file (the host's default **Max file size**). A gallery archive is split only when **Enable split archives** is on in **Settings > Archive** (**Split mode: Only when exceeding host's file size limit** splits only archives over this limit); a single file larger than the limit is split automatically
 - **Upload time limit:** An upload must finish within 4 hours (1fichier's limit)
 - **Storage:** Storage used and the account tier (Free, Premium, and so on); if 1fichier reports no remaining space, only storage used is shown
 - **Connections:** Up to 2 simultaneous uploads
