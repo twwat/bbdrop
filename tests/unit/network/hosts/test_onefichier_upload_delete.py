@@ -403,3 +403,49 @@ def test_refused_upload_server_shows_1fichiers_message_scrubbed(f):
     assert str(e.value) == "1fichier refused the upload: Upload forbidden for [email] - over quota"
     assert "outside 1fichier.com" not in str(e.value)
     assert c.sent == [] and len(c.calls) == 1
+
+
+# ---------------- a node or end.pl 404/410 stops every later upload with the key
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_node_404_stops_the_next_galleries_without_a_request(f, status):
+    from src.network.hosts.onefichier import STOPPED_STATUS, OneFichierGone
+
+    c = FakeClient([_node()], send_results=[Sent(status)])
+    with pytest.raises(OneFichierGone):
+        _upload(c, f)                                   # gallery 1
+    calls, sent = len(c.calls), len(c.sent)
+    for _ in range(3):                                  # galleries 2..4
+        with pytest.raises(OneFichierGone) as e:
+            _upload(c, f)
+        assert str(e.value) == STOPPED_STATUS.format(status=status)
+    assert (len(c.calls), len(c.sent)) == (calls, sent) == (1, 1)
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_end_pl_404_stops_the_next_galleries_without_a_request(f, status):
+    from src.network.hosts.onefichier import STOPPED_STATUS, OneFichierGone
+
+    c = FakeClient([_node(), (status, {}, b"")], send_results=[Sent(302)])
+    with pytest.raises(OneFichierError) as first:
+        _upload(c, f)                                   # gallery 1: the file was sent
+    assert str(first.value) == NO_LINK
+    with pytest.raises(OneFichierGone) as e:
+        _upload(c, f)                                   # gallery 2
+    assert str(e.value) == STOPPED_STATUS.format(status=status)
+    assert (len(c.calls), len(c.sent)) == (2, 1)
+
+
+def test_node_404_stop_is_per_key_and_forgotten_on_restart(f):
+    from tests.unit.network.hosts.fake_client import clear_state
+
+    c = FakeClient([_node(), _node(), _end(), _node(), _end()],
+                   send_results=[Sent(404), Sent(302), Sent(302)])
+    with pytest.raises(OneFichierError):
+        _upload(c, f)
+    c.auth_token = "OTHERKEY"
+    assert _upload(c, f)["url"] == LINK                 # another key still uploads
+    c.auth_token = "KEY123"
+    clear_state()                                       # an app restart
+    assert _upload(c, f)["url"] == LINK
+    assert len(c.sent) == 3
