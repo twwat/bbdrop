@@ -730,6 +730,9 @@ class OneFichierAdapter(FileHostAdapter):
 
         # 1. the upload node
         answer = api_call(client, "upload/get_upload_server.cgi", {})
+        if str(answer.get("status", "")).upper() == "KO":
+            raise OneFichierError(
+                "1fichier refused the upload: " + _scrub(str(answer.get("message") or "")))
         site = answer.get("url")
         node = site.lower() if isinstance(site, str) else ""
         upload_id = answer.get("id")

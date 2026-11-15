@@ -393,3 +393,13 @@ def test_end_pl_404_410_stops_at_the_first_answer(f, clock, status):
     assert sum(1 for call in c.calls if "end.pl" in call.url) == 1
     assert clock.sleeps.count(2) == 0
     assert len(c.sent) == 1
+
+
+def test_refused_upload_server_shows_1fichiers_message_scrubbed(f):
+    c = FakeClient([_ok(status="KO", message="Upload forbidden for a@b.example - over quota")],
+                   send_results=[])
+    with pytest.raises(OneFichierError) as e:
+        _upload(c, f)
+    assert str(e.value) == "1fichier refused the upload: Upload forbidden for [email] - over quota"
+    assert "outside 1fichier.com" not in str(e.value)
+    assert c.sent == [] and len(c.calls) == 1
