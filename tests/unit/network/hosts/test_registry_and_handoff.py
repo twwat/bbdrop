@@ -64,6 +64,14 @@ def clean_registry():
 
 
 @pytest.fixture
+def own_tempdir(tmp_path):
+    """test_upload writes a fixed file name in the temp folder; xdist workers
+    sharing %TEMP% collide on it, so each test gets its own."""
+    with patch("tempfile.gettempdir", return_value=str(tmp_path)):
+        yield tmp_path
+
+
+@pytest.fixture
 def fake_registered():
     with patch.dict(hosts._LOADERS, {"fake": lambda: FakeAdapter}):
         yield get_adapter("fake")
@@ -173,14 +181,14 @@ def test_network_check_url_falls_back_through_config():
     assert network_check_url("x", HostConfig(name="X")) == ""
 
 
-def test_test_upload_cleans_up_through_adapter_and_shows_its_message(fake_registered):
+def test_test_upload_cleans_up_through_adapter_and_shows_its_message(fake_registered, own_tempdir):
     result = _client().test_upload()
     assert result["success"] is True
     assert result["message"].endswith("(test file moved to Trash)")
     assert ("delete", "abc") in fake_registered.calls
 
 
-def test_test_upload_plain_message_when_delete_has_none(fake_registered):
+def test_test_upload_plain_message_when_delete_has_none(fake_registered, own_tempdir):
     fake_registered.delete_message = None
     result = _client().test_upload()
     assert result["message"].endswith("(test file deleted)")
