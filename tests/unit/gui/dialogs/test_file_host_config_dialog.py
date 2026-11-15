@@ -1558,3 +1558,70 @@ class TestAdapterHostStorageSection:
         qtbot.addWidget(dialog)
 
         assert dialog.storage_bar is None
+
+
+# ============================================================================
+# CREDENTIAL TESTS SHOW THE HOST'S OWN MESSAGE
+# ============================================================================
+
+class TestCredentialTestShowsHostMessage:
+    """A host's credential-test message (e.g. 1fichier's tier) reaches the screen."""
+
+    MESSAGE = "API key accepted — Free account (checked 3 min ago)"
+
+    def test_credential_test_dialog_shows_the_hosts_message(self):
+        from types import SimpleNamespace
+        from src.gui.dialogs.credential_test_dialog import _CredentialTestWorker
+
+        config = SimpleNamespace(name="1fichier")  # no URLs: skips the DNS/TCP/TLS steps
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'message': self.MESSAGE,
+                                                'user_info': {'tier': 'Free'}}
+        worker = _CredentialTestWorker(config, "1fichier", "KEY")
+        lines = []
+        worker.log_line.connect(lines.append)
+
+        with patch('src.network.service_client.build_service_client', return_value=client):
+            worker.run()
+
+        assert any(line.startswith(f"  ✓ {self.MESSAGE}  (") and line.endswith(" ms)")
+                   for line in lines), lines
+        assert not any("Credentials valid" in line for line in lines)
+
+    def test_credential_test_dialog_without_message_keeps_old_line(self):
+        from types import SimpleNamespace
+        from src.gui.dialogs.credential_test_dialog import _CredentialTestWorker
+
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'user_info': {'a': 1}}
+        worker = _CredentialTestWorker(SimpleNamespace(name="TestHost"), "testhost", "user:pass")
+        lines = []
+        worker.log_line.connect(lines.append)
+
+        with patch('src.network.service_client.build_service_client', return_value=client):
+            worker.run()
+
+        assert any(line.startswith("  ✓ Credentials valid  (") for line in lines), lines
+
+    def test_standalone_test_shows_the_hosts_message(self, qtbot, mock_host_config,
+                                                     mock_worker_manager, mock_main_widgets,
+                                                     dialog_patches):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        dialog._test_dialog = Mock()
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'message': self.MESSAGE}
+        manager = Mock()
+        manager.get_host.return_value = mock_host_config
+
+        with patch('src.network.service_client.build_service_client', return_value=client), \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch.object(dialog, '_run_network_check',
+                          return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
+            dialog._run_standalone_test("KEY")
+
+        label = dialog._test_dialog.test_credentials_label
+        assert label.setText.call_args.args[0] == f"Pass — {self.MESSAGE}"

@@ -16,6 +16,14 @@ if TYPE_CHECKING:
 # host_id -> function returning the adapter class (literal import inside).
 _LOADERS: Dict[str, Callable[[], Type["FileHostAdapter"]]] = {}
 
+
+def _load_onefichier() -> Type["FileHostAdapter"]:
+    from src.network.hosts.onefichier import OneFichierAdapter
+    return OneFichierAdapter
+
+
+_LOADERS["1fichier"] = _load_onefichier
+
 _instances: Dict[str, "FileHostAdapter"] = {}
 _lock = threading.Lock()
 

@@ -187,7 +187,8 @@ def test_test_upload_plain_message_when_delete_has_none(fake_registered):
 
 
 @pytest.mark.parametrize("mod", ["src.network.hosts", "src.network.file_host_client",
-                                 "src.network.file_manager.factory"])
+                                 "src.network.file_manager.factory",
+                                 "src.network.hosts.onefichier"])
 def test_importing_hosts_and_client_first_has_no_cycle(mod):
     r = subprocess.run([sys.executable, "-c", f"import {mod}"], cwd=REPO,
                        capture_output=True, text=True)

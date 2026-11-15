@@ -128,7 +128,10 @@ class _CredentialTestWorker(QThread):
             if cred_result.get('success'):
                 results['credentials_valid'] = True
                 results['user_info_valid'] = bool(cred_result.get('user_info'))
-                emit(f"  ✓ Credentials valid  ({elapsed:.0f} ms)")
+                if cred_result.get('message'):
+                    emit(f"  ✓ {cred_result['message']}  ({elapsed:.0f} ms)")
+                else:
+                    emit(f"  ✓ Credentials valid  ({elapsed:.0f} ms)")
                 if cred_result.get('user_info'):
                     emit("  ✓ User info retrieved")
                 else:

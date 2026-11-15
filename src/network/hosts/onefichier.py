@@ -1,0 +1,321 @@
+"""1fichier.com adapter: every call to api.1fichier.com goes through api_call().
+
+1fichier bans the IP and the account after repeated 401/403/404/410 answers,
+allows 3 API requests a second, and allows user/info.cgi once a minute per IP
+and once every 5 minutes per account. All of those guards live here, are
+process-wide, and are keyed by sha256(API key) -- never the key itself:
+
+- calls to api.1fichier.com are made one at a time, at least 1/3 s apart, and
+  each one checks the key's state just before it is sent, so a request queued
+  behind a 401/403 or a rate-limit answer is never sent;
+- after a 401/403 that isn't a rate limit, the key is remembered as rejected
+  and no further request is made with it until the key changes;
+- after a rate-limit answer, no request with that key for 300 s on
+  user/info.cgi and 60 s on other paths;
+- user/info.cgi answers are cached 300 s, one fetch at a time per key, and the
+  time of the last call is saved in the INI before it is sent, so a restart
+  doesn't call again inside 5 minutes.
+
+The API key and the account email never reach a log line, an exception
+message, the cache keys or raw_response.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
+
+from src.core.file_host_config import get_file_host_setting, save_file_host_setting
+from src.network.file_host_client import UploadRejectedError
+from src.network.hosts.base import FileHostAdapter
+
+if TYPE_CHECKING:
+    from src.network.file_host_client import FileHostClient
+    from src.network.file_manager.client import FileInfo, FileManagerClient
+
+HOST_ID = "1fichier"
+
+# User-facing strings
+KEY_REJECTED = "1fichier rejected the API key"
+KEY_REJECTED_TEST = "API key rejected — check it in 1fichier's Account Parameters"
+NO_KEY = "No 1fichier API key set — add it in 1fichier's settings"
+RATE_LIMITED_ACCOUNT = "1fichier limits account checks to one every 5 minutes — try again shortly"
+RATE_LIMITED = "1fichier is limiting requests — try again shortly"
+NOT_RECHECKED = "Key not re-checked — 1fichier allows one account check every 5 minutes (next at {hhmm})"
+STOPPED_STATUS = "1fichier answered {status} — stopped so repeated errors don't lock the account"
+DELETE_REFUSED = (
+    "1fichier refused the delete. If \"Confirm Deletion of Multiple Files\" is on in your "
+    "1fichier account settings, switch it off and try again. 1fichier said: {message}"
+)
+TRASH_NOTE = "moved to 1fichier's Trash (restorable on 1fichier's site for 30 days)"
+NO_LINK = ("1fichier finished the upload but returned no link — check your 1fichier files "
+           "before uploading again")
+BAD_NODE = "1fichier gave an upload server outside 1fichier.com ({site}) — not uploading"
+SCAN_WAIT = "1fichier allows one full listing per hour — next scan possible at {hhmm}"
+TEST_OK = "API key accepted — {tier} account"
+TEST_OK_CACHED = " (checked {n} min ago)"
+
+API = "https://api.1fichier.com/v1/"
+_MIN_GAP = 1 / 3          # seconds between api.1fichier.com calls (3 per second)
+ACCOUNT_TTL = 300         # user/info.cgi: once per 5 minutes per account
+COOLDOWN_ACCOUNT = 300    # after a rate-limit answer on user/info.cgi
+COOLDOWN_OTHER = 60       # after a rate-limit answer on any other path
+_TIMEOUT = 30
+
+TIERS = {
+    0: "Free",
+    1: "Premium",
+    2: "Access",
+    3: "Premium GOLD",
+    4: "Premium Light 500G",
+    5: "Premium Light 1000G",
+}
+
+_RATE_LIMIT_RE = re.compile(r"flood|too many|rate limit", re.IGNORECASE)
+
+# ---------------------------------------------------------------- module state
+# All guarded by _state_lock, except _last_call (guarded by _gap_lock).
+_state_lock = threading.Lock()
+# Held across each api.1fichier.com request: one request at a time, spaced.
+_gap_lock = threading.Lock()
+_last_call = 0.0                                    # time.monotonic() of the last send
+_rejected: Set[str] = set()                         # digests 1fichier answered 401/403 for
+_cooldown_until: Dict[Tuple[str, str], float] = {}  # (digest, "account"|"other") -> time.time()
+_account_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # digest -> (time.time(), info)
+_account_locks: Dict[str, threading.Lock] = {}      # digest -> one user/info fetch at a time
+
+
+class OneFichierError(UploadRejectedError):
+    """1fichier refused the request. Never retried: a repeat is what gets the
+    account locked."""
+
+
+class OneFichierRateLimited(OneFichierError):
+    """1fichier is (or would be) limiting requests. ``retry_at`` is the wall
+    clock time the next attempt is allowed."""
+
+    def __init__(self, message: str, retry_at: Optional[float] = None):
+        super().__init__(message)
+        self.retry_at = retry_at
+
+
+def key_digest(key: str) -> str:
+    """The name the guards and the cache use for an API key."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def _key(client: "FileHostClient") -> str:
+    key = (getattr(client, "auth_token", None) or "").strip()
+    if not key:
+        raise OneFichierError(NO_KEY)
+    return key
+
+
+def _check_allowed(digest: str, account: bool) -> None:
+    """Raise when no request may be made with this key right now."""
+    bucket = "account" if account else "other"
+    with _state_lock:
+        if digest in _rejected:
+            raise OneFichierError(KEY_REJECTED)
+        until = _cooldown_until.get((digest, bucket), 0.0)
+    if time.time() < until:
+        raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT if account else RATE_LIMITED, until)
+
+
+def _json_message(body: bytes) -> Tuple[Optional[Any], str]:
+    """The parsed answer (None when not JSON) and its "message" text."""
+    try:
+        parsed = json.loads(body.decode("utf-8")) if body else None
+    except (ValueError, UnicodeDecodeError):
+        return None, ""
+    message = parsed.get("message") if isinstance(parsed, dict) else None
+    return parsed, message if isinstance(message, str) else ""
+
+
+def _log(client: "FileHostClient", msg: str, level: str = "debug") -> None:
+    callback = getattr(client, "_log_callback", None)
+    if callback:
+        callback(msg, level)
+
+
+def api_call(client: "FileHostClient", path: str, payload: Dict[str, Any], *,
+             account: bool = False) -> Dict[str, Any]:
+    """POST a JSON payload to api.1fichier.com/v1/<path> under every guard.
+
+    ``account`` marks user/info.cgi, which has its own cool-down.
+
+    Raises:
+        OneFichierError: no key; key rejected (401/403); 404/410.
+        OneFichierRateLimited: inside a cool-down, or a rate-limit answer.
+        Exception: any other status or an unreadable answer (retryable).
+    """
+    global _last_call
+    key = _key(client)
+    digest = key_digest(key)
+    _check_allowed(digest, account)
+
+    body = json.dumps(payload).encode("utf-8")
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+    # Held until the answer has been classified, so a request queued behind
+    # this one sees a rejection or cool-down this answer starts.
+    with _gap_lock:
+        wait = _last_call + _MIN_GAP - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        # Checked again right before sending: another thread's answer may
+        # have rejected the key or started a cool-down while this one waited.
+        _check_allowed(digest, account)
+        _last_call = time.monotonic()
+        status, _headers, answer = client.request(
+            "POST", API + path, headers=headers, body=body,
+            follow_redirects=False, reauth=False, timeout=_TIMEOUT,
+        )
+        return _read_answer(client, path, digest, account, status, answer)
+
+
+def _read_answer(client: "FileHostClient", path: str, digest: str, account: bool,
+                 status: int, answer: bytes) -> Dict[str, Any]:
+    """Map 1fichier's answer to a result or an error, recording rejections
+    and cool-downs."""
+    _log(client, f"1fichier {path}: HTTP {status}")
+    parsed, message = _json_message(answer)
+
+    if status == 429 or (message and _RATE_LIMIT_RE.search(message)):
+        seconds = COOLDOWN_ACCOUNT if account else COOLDOWN_OTHER
+        until = time.time() + seconds
+        with _state_lock:
+            bucket = (digest, "account" if account else "other")
+            _cooldown_until[bucket] = max(_cooldown_until.get(bucket, 0.0), until)
+        _log(client, f"1fichier is rate limiting; no requests on this path for {seconds} s",
+             "warning")
+        raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT if account else RATE_LIMITED, until)
+    if status in (401, 403):
+        with _state_lock:
+            _rejected.add(digest)
+        _log(client, "1fichier rejected the API key; no more requests with it", "warning")
+        raise OneFichierError(KEY_REJECTED)
+    if status in (404, 410):
+        raise OneFichierError(STOPPED_STATUS.format(status=status))
+    if status != 200:
+        raise Exception(f"1fichier API answered {status}")
+    if not isinstance(parsed, dict):
+        raise Exception("1fichier sent an unreadable answer")
+    return parsed
+
+
+def _as_int(value: Any, default: Optional[int] = 0) -> Optional[int]:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _account_lock(digest: str) -> threading.Lock:
+    with _state_lock:
+        lock = _account_locks.get(digest)
+        if lock is None:
+            lock = _account_locks[digest] = threading.Lock()
+        return lock
+
+
+def _map_account(answer: Dict[str, Any]) -> Dict[str, Any]:
+    used = _as_int(answer.get("hot_storage")) + _as_int(answer.get("cold_storage"))
+    offer = _as_int(answer.get("offer"))
+    info: Dict[str, Any] = {
+        "storage_used": used,
+        "is_premium": offer != 0,
+        "tier": TIERS.get(offer, f"offer {offer}"),
+        "raw_response": {k: v for k, v in answer.items() if k != "email"},
+    }
+    available = _as_int(answer.get("available_storage"), None)
+    if available is not None and available > 0:
+        info["storage_left"] = available
+        info["storage_total"] = used + available
+    return info
+
+
+def _last_account_check(now: float) -> int:
+    saved = _as_int(get_file_host_setting(HOST_ID, "last_account_check", "int"))
+    if saved > now:      # a clock that went backwards: treat as never
+        return 0
+    return saved
+
+
+def _account_info(client: "FileHostClient") -> Tuple[Dict[str, Any], Optional[float]]:
+    """Account info and, when it came from the cache, the time it was fetched."""
+    digest = key_digest(_key(client))
+    with _account_lock(digest):
+        _check_allowed(digest, account=True)
+        now = time.time()
+        with _state_lock:
+            cached = _account_cache.get(digest)
+        if cached and 0 <= now - cached[0] < ACCOUNT_TTL:
+            return copy.deepcopy(cached[1]), cached[0]
+
+        last = _last_account_check(now)
+        if last and now - last < ACCOUNT_TTL:
+            raise OneFichierRateLimited(RATE_LIMITED_ACCOUNT, last + ACCOUNT_TTL)
+
+        # Saved before the request, so a crash or restart mid-call still counts it.
+        save_file_host_setting(HOST_ID, "last_account_check", int(now))
+        answer = api_call(client, "user/info.cgi", {}, account=True)
+        info = _map_account(answer)
+        with _state_lock:
+            _account_cache[digest] = (now, copy.deepcopy(info))
+        return info, None
+
+
+class OneFichierAdapter(FileHostAdapter):
+    host_id = HOST_ID
+    api_url = "https://api.1fichier.com/"
+    panel_url = "https://1fichier.com/console/index.pl"
+    has_user_info = True
+    can_delete = True
+    has_file_manager = True
+    has_inventory_scan = True
+
+    def file_url(self, file_id: str) -> str:
+        return f"https://1fichier.com/?{file_id}"
+
+    def get_user_info(self, client: "FileHostClient") -> Dict[str, Any]:
+        info, _cached_at = _account_info(client)
+        return info
+
+    def test_credentials(self, client: "FileHostClient") -> Dict[str, Any]:
+        """One account check, never retried."""
+        try:
+            info, cached_at = _account_info(client)
+        except OneFichierRateLimited as e:
+            retry_at = e.retry_at if e.retry_at is not None else time.time() + ACCOUNT_TTL
+            hhmm = time.strftime("%H:%M", time.localtime(retry_at))
+            return {"success": True, "message": NOT_RECHECKED.format(hhmm=hhmm), "unverified": True}
+        except Exception as e:
+            message = KEY_REJECTED_TEST if str(e) == KEY_REJECTED else str(e)
+            return {"success": False, "message": message, "error": message}
+
+        message = TEST_OK.format(tier=info["tier"])
+        if cached_at is not None:
+            message += TEST_OK_CACHED.format(n=int((time.time() - cached_at) // 60))
+        return {"success": True, "message": message, "user_info": info}
+
+    # Bodies come in later tasks (upload, delete, inventory, file manager).
+    def upload(self, client: "FileHostClient", file_path: Path) -> Dict[str, Any]:
+        raise NotImplementedError("1fichier upload is not built yet")
+
+    def delete(self, client: "FileHostClient", file_id: str) -> Dict[str, Any]:
+        raise NotImplementedError("1fichier delete is not built yet")
+
+    def get_inventory(self, client: "FileHostClient") -> Tuple[Dict[str, "FileInfo"], float]:
+        raise NotImplementedError("1fichier inventory scan is not built yet")
+
+    def create_file_manager(self, client: "FileHostClient") -> Optional["FileManagerClient"]:
+        raise NotImplementedError("1fichier file manager is not built yet")

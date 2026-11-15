@@ -1427,6 +1427,8 @@ class FileHostConfigDialog(QDialog):
             'delete_success': False,
             'error_message': ''
         }
+        # The host's own words for a passed credential test (e.g. 1fichier's tier)
+        success_message = ''
 
         try:
             config_manager = get_config_manager()
@@ -1456,6 +1458,7 @@ class FileHostConfigDialog(QDialog):
             if cred_result.get('success'):
                 results['credentials_valid'] = True
                 results['user_info_valid'] = bool(cred_result.get('user_info'))
+                success_message = cred_result.get('message') or ''
 
                 # Cache storage if available
                 user_info = cred_result.get('user_info', {})
@@ -1512,6 +1515,8 @@ class FileHostConfigDialog(QDialog):
         if self._test_dialog:
             self._test_dialog.test_btn.setEnabled(True)
             self._set_dialog_test_label('credentials', results['credentials_valid'])
+            if results['credentials_valid'] and success_message:
+                self._test_dialog.test_credentials_label.setText(f"Pass — {success_message}")
             self._set_dialog_test_label('userinfo', results['user_info_valid'])
             # Mark upload/delete as "Not tested" for standalone test
             self._test_dialog.test_upload_label.setText("Not tested (host disabled)")
