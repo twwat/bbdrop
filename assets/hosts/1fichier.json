@@ -1,0 +1,21 @@
+{
+  "name": "1fichier",
+  "icon": "1fichier.png",
+  "referral_url": null,
+  "requires_auth": true,
+  "auth_type": "api_key",
+  "comments": {
+    "urls": "This host has no URLs here. Its adapter (src/network/hosts/onefichier.py) owns every URL: it asks api.1fichier.com for an upload server for each upload, and calls the account, file-listing and remove endpoints itself.",
+    "credentials": "The API key is stored in the OS keyring, never in this file. Create it in 1fichier's Account Parameters."
+  },
+  "upload": {
+    "inactivity_timeout": 300,
+    "upload_timeout": 14400
+  },
+  "defaults": {
+    "max_file_size_mb": 286102,
+    "max_connections": 2,
+    "auto_retry": true,
+    "max_retries": 3
+  }
+}

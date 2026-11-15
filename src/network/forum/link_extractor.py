@@ -24,6 +24,10 @@ FILE_HOST_DOMAINS = {
     "filespace.com": "filespace",
     "filejoker.net": "filejoker",
     "filedot.xyz": "filedot", "filedot.to": "filedot", "filedot.sc": "filedot", "filedot.st": "filedot",
+    "1fichier.com": "1fichier", "alterupload.com": "1fichier", "cjoint.net": "1fichier",
+    "desfichiers.com": "1fichier", "dfichiers.com": "1fichier", "megadl.fr": "1fichier",
+    "mesfichiers.org": "1fichier", "piecejointe.net": "1fichier", "pjointe.com": "1fichier",
+    "tenvoi.com": "1fichier", "dl4free.com": "1fichier",
 }
 
 _URL_RE = re.compile(r"https?://[^\s\[\]\"'<>()]+", re.IGNORECASE)

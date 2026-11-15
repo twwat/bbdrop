@@ -1,3 +1,5 @@
+import pytest
+
 from src.network.forum.link_extractor import extract_link_map
 
 
@@ -80,3 +82,13 @@ def test_katfile_links_on_either_domain_are_file_hosts():
     body = "https://katfile.com/abc123def456 https://katfile.cloud/zyx987wvu654"
     urls = {l["url"] for l in extract_link_map(body)["file_hosts"]}
     assert urls == {"https://katfile.com/abc123def456", "https://katfile.cloud/zyx987wvu654"}
+
+
+@pytest.mark.parametrize("domain", [
+    "1fichier.com", "alterupload.com", "cjoint.net", "desfichiers.com",
+    "dfichiers.com", "megadl.fr", "mesfichiers.org", "piecejointe.net",
+    "pjointe.com", "tenvoi.com", "dl4free.com",
+])
+def test_1fichier_domains_are_file_hosts(domain):
+    out = extract_link_map(f"see https://{domain}/?abcde12345 here")
+    assert out["file_hosts"] == [{"url": f"https://{domain}/?abcde12345", "host_kind": "1fichier"}]

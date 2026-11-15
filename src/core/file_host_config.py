@@ -246,6 +246,9 @@ _HARDCODED_DEFAULTS = {
     "spinup_retry_enabled": True,
     "spinup_retry_max_time": 1800,  # 30 minutes in seconds
     "connect_timeout": 30,
+    # Epoch seconds of the last call 1fichier rate-limits; 0 = never
+    "last_full_listing": 0,
+    "last_account_check": 0,
 }
 
 
@@ -337,7 +340,7 @@ def save_file_host_setting(host_id: str, key: str, value: Any) -> None:
     valid_keys = {"enabled", "trigger", "max_connections", "max_file_size_mb",
                   "auto_retry", "max_retries", "inactivity_timeout", "upload_timeout",
                   "bbcode_format", "spinup_retry_enabled", "spinup_retry_max_time",
-                  "connect_timeout"}
+                  "connect_timeout", "last_full_listing", "last_account_check"}
     if key not in valid_keys:
         raise ValueError(f"Invalid setting key: {key}")
 
@@ -366,6 +369,12 @@ def save_file_host_setting(host_id: str, key: str, value: Any) -> None:
             raise ValueError(f"{key} must be int, not bool")
         if not isinstance(value, int) or value < 10 or value > 180:
             raise ValueError(f"{key} must be int between 10-180, got {value}")
+    elif key in {"last_full_listing", "last_account_check"}:
+        # Epoch seconds; 0 means "never"
+        if isinstance(value, bool):
+            raise ValueError(f"{key} must be int, not bool")
+        if not isinstance(value, int) or value < 0:
+            raise ValueError(f"{key} must be int >= 0, got {value}")
     elif key in {"max_file_size_mb", "upload_timeout"}:
         # Reject booleans explicitly (bool is subclass of int in Python)
         if isinstance(value, bool):
