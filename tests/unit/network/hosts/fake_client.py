@@ -5,7 +5,13 @@ answer. An entry may also be a callable taking the Call and returning the
 answer (or raising), for tests that need to block or fail a request.
 """
 
+import threading
+import time as real_time
 from collections import namedtuple
+from contextlib import contextmanager
+from unittest.mock import patch
+
+import src.network.hosts.onefichier as onefichier
 
 Call = namedtuple("Call", "method url headers body follow_redirects reauth")
 
@@ -52,3 +58,66 @@ class FakeClient:
         if isinstance(result, BaseException):
             raise result
         return result
+
+
+class FakeClock:
+    """Stands in for the time module inside onefichier.
+
+    sleep() advances the clock instead of waiting; strftime and localtime are
+    the real ones.
+    """
+
+    def __init__(self, start=1_800_000_000.0):
+        self._lock = threading.Lock()
+        self.now = start
+        self.mono = 1000.0
+        self.sleeps = []
+
+    def time(self):
+        with self._lock:
+            return self.now
+
+    def monotonic(self):
+        with self._lock:
+            return self.mono
+
+    def sleep(self, seconds):
+        with self._lock:
+            self.sleeps.append(seconds)
+            if seconds > 0:
+                self.now += seconds
+                self.mono += seconds
+
+    def advance(self, seconds):
+        self.sleep(seconds)
+
+    strftime = staticmethod(real_time.strftime)
+    localtime = staticmethod(real_time.localtime)
+
+
+def clear_state():
+    """Empty every piece of module state onefichier keeps."""
+    onefichier._last_call = 0.0
+    onefichier._rejected.clear()
+    onefichier._cooldown_until.clear()
+    onefichier._account_cache.clear()
+    onefichier._account_locks.clear()
+    onefichier._listing_locks.clear()
+    onefichier._inventory.clear()
+    onefichier._session_uploads.clear()
+    onefichier._folder_cache.clear()
+    onefichier._known_folders.clear()
+    onefichier._folder_locks.clear()
+
+
+@contextmanager
+def onefichier_isolated(tmp_path):
+    """Empty module state, a per-test INI and a fake clock; yields the clock.
+
+    Both tests/unit/network/hosts/conftest.py and the file-manager tests use it.
+    """
+    clear_state()
+    clock = FakeClock()
+    with patch("src.utils.paths.get_config_path", return_value=str(tmp_path / "bbdrop.ini")),          patch.object(onefichier, "time", clock):
+        yield clock
+    clear_state()

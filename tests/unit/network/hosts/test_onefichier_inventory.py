@@ -64,6 +64,12 @@ def test_paris_to_utc_bad_text_is_none(bad):
     assert paris_time(bad) is None
 
 
+def test_paris_to_utc_out_of_range_is_none():
+    # Year 1 minus the UTC offset falls before datetime.min
+    assert paris_to_utc("0001-01-01 00:30:00") is None
+    assert paris_time("0001-01-01 00:30:00") is None
+
+
 def test_paris_time_is_local_naive():
     assert paris_time("2026-07-15 12:00:00") == \
         datetime(2026, 7, 15, 10, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
@@ -274,3 +280,12 @@ def test_bad_date_leaves_created_none(clock):
     c = FakeClient([_listing(_item("abcde12345", date="garbage"))])
     inv, _ = OneFichierAdapter().get_inventory(c)
     assert inv["abcde12345"].created is None
+
+
+def test_scan_refused_locally_does_not_use_up_the_hour():
+    onefichier._rejected.add(DIGEST)
+    c = FakeClient([])
+    with pytest.raises(onefichier.OneFichierError, match=onefichier.KEY_REJECTED):
+        OneFichierAdapter().get_inventory(c)
+    assert c.calls == []
+    assert not _saved()

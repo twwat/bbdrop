@@ -87,6 +87,7 @@ class BatchResult:
     failed: List[Tuple[str, str]] = field(          # [(id, error_msg), ...]
         default_factory=list
     )
+    message: str = ""                               # a note for the user, e.g. where deleted files went
 
     @property
     def all_succeeded(self) -> bool:

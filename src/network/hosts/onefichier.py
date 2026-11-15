@@ -30,6 +30,7 @@ import json
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Set, Tuple
@@ -64,6 +65,7 @@ SCAN_WAIT = "1fichier allows one full listing per hour — next scan possible at
 ACCOUNT_REFUSED = "1fichier refused the account check: {message}"
 TEST_OK = "API key accepted — {tier} account"
 TEST_OK_CACHED = " (checked {n} min ago)"
+FOLDER_WAIT = "1fichier allows one listing per folder every 30 seconds — try again shortly"
 
 API = "https://api.1fichier.com/v1/"
 _MIN_GAP = 1 / 3          # seconds between api.1fichier.com calls (3 per second)
@@ -71,6 +73,7 @@ ACCOUNT_TTL = 300         # user/info.cgi: once per 5 minutes per account
 INVENTORY_TTL = 3600      # file/ls.cgi {"folder_id": -1}: once per hour per account
 COOLDOWN_ACCOUNT = 300    # after a rate-limit answer on user/info.cgi
 COOLDOWN_OTHER = 60       # after a rate-limit answer on any other path
+FOLDER_TTL = 30            # folder/ls.cgi: once per 30 s per folder
 _TIMEOUT = 30
 
 TIERS = {
@@ -108,6 +111,13 @@ _listing_locks: Dict[str, threading.Lock] = {}      # digest -> one full listing
 _inventory: Dict[str, Tuple[float, Dict[str, "FileInfo"]]] = {}
 # digest -> files uploaded by this process, by id
 _session_uploads: Dict[str, Dict[str, "FileInfo"]] = {}
+# (digest, folder id) -> (time.time() of the attempt, the folder/ls.cgi answer,
+# or None when that attempt failed). Edited in place by the file manager's own
+# actions, so a rename or move shows without another listing.
+_folder_cache: Dict[Tuple[str, int], Tuple[float, Optional[Dict[str, Any]]]] = {}
+# digest -> {folder id -> (name, parent id)}, in the file manager's ids ("/" is the root)
+_known_folders: Dict[str, Dict[str, Tuple[str, Optional[str]]]] = {}
+_folder_locks: Dict[str, threading.Lock] = {}       # digest -> one folder listing at a time
 
 
 class OneFichierError(UploadRejectedError):
@@ -365,8 +375,11 @@ def paris_to_utc(text: Optional[str]) -> Optional[datetime]:
         return None
     start = datetime(wall.year, 3, _last_sunday(wall.year, 3).day, 1)
     end = datetime(wall.year, 10, _last_sunday(wall.year, 10).day, 1)
-    as_cest = wall - timedelta(hours=2)
-    utc = as_cest if start <= as_cest < end else wall - timedelta(hours=1)
+    try:
+        as_cest = wall - timedelta(hours=2)
+        utc = as_cest if start <= as_cest < end else wall - timedelta(hours=1)
+    except OverflowError:   # e.g. 0001-01-01 00:30:00: the UTC time falls before year 1
+        return None
     return utc.replace(tzinfo=timezone.utc)
 
 
@@ -440,6 +453,89 @@ def remove_files(client: "FileHostClient",
                 if uploads:
                     uploads.pop(fid, None)
     return removed, answer
+
+
+def _folder_lock(digest: str) -> threading.Lock:
+    with _state_lock:
+        lock = _folder_locks.get(digest)
+        if lock is None:
+            lock = _folder_locks[digest] = threading.Lock()
+        return lock
+
+
+def _client_folder_id(number: int) -> str:
+    """The file manager's id for a folder number ("/" is the root)."""
+    return "/" if number == 0 else str(number)
+
+
+def _remember_folders(digest: str, number: int, answer: Dict[str, Any]) -> None:
+    """Note the names and parents a listing shows, for the breadcrumb."""
+    here = _client_folder_id(number)
+    with _state_lock:
+        known = _known_folders.setdefault(digest, {})
+        name = answer.get("name")
+        if number != 0 and isinstance(name, str):
+            known[here] = (name, known.get(here, (name, None))[1])
+        for sub in answer.get("sub_folders") or []:
+            sub_id = _as_int(sub.get("id"), None) if isinstance(sub, dict) else None
+            if sub_id is not None:
+                known[str(sub_id)] = (str(sub.get("name") or ""), here)
+
+
+def folder_listing(client: "FileHostClient", folder_id: int) -> Dict[str, Any]:
+    """One folder's folder/ls.cgi answer (sub-folders and files), 0 for the root.
+
+    1fichier allows one listing of a folder every 30 seconds, so an answer
+    younger than that is returned without a request, whoever asks. A listing
+    that failed counts too: asking again inside 30 s raises without a request.
+    A listing refused here before sending (rejected key, cool-down) does not
+    count. Returns a copy; the file manager edits the cached one in place.
+    """
+    digest = key_digest(_key(client))
+    key = (digest, folder_id)
+    with _folder_lock(digest):
+        now = time.time()
+        with _state_lock:
+            entry = _folder_cache.get(key)
+            if entry and 0 <= now - entry[0] < FOLDER_TTL:
+                if entry[1] is None:
+                    raise OneFichierError(FOLDER_WAIT)
+                return copy.deepcopy(entry[1])
+        _check_allowed(digest, account=False)
+        try:
+            answer = api_call(client, "folder/ls.cgi", {"folder_id": folder_id, "files": 1})
+            if str(answer.get("status", "")).upper() == "KO":
+                raise OneFichierError(
+                    "1fichier refused the folder listing: " + _scrub(str(answer.get("message") or "")))
+            if "folder_id" not in answer and not any(
+                    isinstance(answer.get(k), list) for k in ("sub_folders", "items")):
+                # Never read a bad answer as "an empty folder".
+                raise OneFichierError("1fichier sent an unreadable folder list")
+        except Exception:
+            with _state_lock:
+                _folder_cache[key] = (time.time(), None)
+            raise
+        with _state_lock:
+            _folder_cache[key] = (time.time(), answer)
+        _remember_folders(digest, folder_id, answer)
+        with _state_lock:
+            return copy.deepcopy(answer)
+
+
+@contextmanager
+def cache_edit(client: "FileHostClient"):
+    """Edit the cached folder listings in place, under the state lock.
+
+    Yields ({folder number: listing answer}, {folder id: (name, parent id)})
+    for this key. Edits keep each listing's fetch time, so a rename, move or
+    delete shows in the next listing without asking 1fichier again. Nothing
+    inside the block may take the state lock.
+    """
+    digest = key_digest(_key(client))
+    with _state_lock:
+        listings = {number: entry[1] for (d, number), entry in _folder_cache.items()
+                    if d == digest and entry[1] is not None}
+        yield listings, _known_folders.setdefault(digest, {})
 
 
 def _page_text(body: bytes, key: str) -> str:
@@ -610,6 +706,8 @@ class OneFichierAdapter(FileHostAdapter):
             if last and now - last < INVENTORY_TTL:
                 raise ListingNotAllowedYet(last + INVENTORY_TTL)
 
+            # A listing refused here (rejected key, cool-down) must not use up the hour.
+            _check_allowed(digest, account=False)
             # Saved before the request, so a crash or restart mid-call still counts it.
             save_file_host_setting(HOST_ID, "last_full_listing", int(now))
             answer = api_call(client, "file/ls.cgi", {"folder_id": -1})
@@ -631,7 +729,8 @@ class OneFichierAdapter(FileHostAdapter):
                 _inventory[digest] = (now, dict(merged))
             return merged, 0.0
 
-    # The file manager comes in a later task.
-
     def create_file_manager(self, client: "FileHostClient") -> Optional["FileManagerClient"]:
-        raise NotImplementedError("1fichier file manager is not built yet")
+        # Imported here: the file manager imports this module.
+        from src.network.file_manager.onefichier_client import OneFichierFileManagerClient
+
+        return OneFichierFileManagerClient(client)

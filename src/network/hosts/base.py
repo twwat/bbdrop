@@ -59,5 +59,5 @@ class FileHostAdapter(ABC):
         return None
 
     def get_inventory(self, client: "FileHostClient") -> Tuple[Dict[str, "FileInfo"], float]:
-        """Every file on the account (by file id) and the time it was listed."""
+        """Every file on the account (by file id) and the age of that list in seconds."""
         raise NotImplementedError(f"{self.host_id} has no inventory scan")
