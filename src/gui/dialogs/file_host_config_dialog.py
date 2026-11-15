@@ -1429,6 +1429,8 @@ class FileHostConfigDialog(QDialog):
         }
         # The host's own words for a passed credential test (e.g. 1fichier's tier)
         success_message = ''
+        # The host's words when it couldn't check the credentials now: not a pass
+        unverified_message = ''
 
         try:
             config_manager = get_config_manager()
@@ -1455,7 +1457,10 @@ class FileHostConfigDialog(QDialog):
             # Test credentials only (no upload/delete without worker)
             cred_result = client.test_credentials()
 
-            if cred_result.get('success'):
+            if cred_result.get('success') and cred_result.get('unverified'):
+                # e.g. 1fichier's one account check per 5 minutes: shown, not saved as a pass
+                unverified_message = cred_result.get('message') or 'Credentials not re-checked'
+            elif cred_result.get('success'):
                 results['credentials_valid'] = True
                 results['user_info_valid'] = bool(cred_result.get('user_info'))
                 success_message = cred_result.get('message') or ''
@@ -1514,9 +1519,12 @@ class FileHostConfigDialog(QDialog):
         # Update dialog labels if open
         if self._test_dialog:
             self._test_dialog.test_btn.setEnabled(True)
-            self._set_dialog_test_label('credentials', results['credentials_valid'])
+            self._set_dialog_test_label(
+                'credentials', None if unverified_message else results['credentials_valid'])
             if results['credentials_valid'] and success_message:
                 self._test_dialog.test_credentials_label.setText(f"Pass — {success_message}")
+            elif unverified_message:
+                self._test_dialog.test_credentials_label.setText(f"○ {unverified_message}")
             self._set_dialog_test_label('userinfo', results['user_info_valid'])
             # Mark upload/delete as "Not tested" for standalone test
             self._test_dialog.test_upload_label.setText("Not tested (host disabled)")

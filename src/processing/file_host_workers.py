@@ -1826,7 +1826,13 @@ class FileHostWorker(QThread):
 
             results['credentials_valid'] = True
             results['user_info_valid'] = bool(cred_result.get('user_info'))
-            self._log("Test #1: PASS - Authenticated successfully using credentials", level="debug")
+            if cred_result.get('unverified'):
+                # The host couldn't check the credentials now (1fichier: one
+                # account check per 5 minutes): not a pass
+                self._log(f"Test #1: not re-checked - {cred_result.get('message', '')}",
+                          level="debug")
+            else:
+                self._log("Test #1: PASS - Authenticated successfully using credentials", level="debug")
 
             # Cache storage info if available (opportunistic caching during test)
             user_info = cred_result.get('user_info', {})

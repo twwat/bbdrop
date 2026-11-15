@@ -766,3 +766,45 @@ class TestConnectionTestDeletesThroughAdapter:
         worker.test_connection()
 
         client.delete_file.assert_not_called()
+
+
+class TestConnectionTestUnverifiedCredentials:
+    """A credential test the host couldn't run (1fichier: one account check per
+    5 minutes) is logged as not re-checked, never as PASS."""
+
+    MESSAGE = "Key not re-checked — 1fichier allows one account check every 5 minutes (next at 12:05)"
+
+    @patch('src.processing.file_host_workers.get_config_manager')
+    @patch('src.processing.file_host_workers.get_coordinator')
+    @patch('src.processing.file_host_workers.get_archive_manager')
+    @patch('src.processing.file_host_workers.QSettings')
+    def _worker(self, cred_result, mock_qsettings, mock_archive_mgr, mock_coord,
+                mock_config_mgr):
+        from src.core.file_host_config import HostConfig
+        mock_config_mgr.return_value.get_host.return_value = HostConfig(name="Adapted")
+        worker = FileHostWorker("adapted", Mock())
+        client = Mock()
+        client.test_credentials.return_value = cred_result
+        client.test_upload.return_value = {'success': True, 'file_id': 'abc'}
+        client.supports_delete.return_value = False
+        worker._create_client = Mock(return_value=client)
+        worker._save_test_results = Mock()
+        worker._update_session_from_client = Mock()
+        worker.test_completed = Mock()
+        worker._log = Mock()
+        return worker
+
+    def _lines(self, worker):
+        return [c.args[0] for c in worker._log.call_args_list]
+
+    def test_unverified_is_logged_as_not_rechecked(self):
+        worker = self._worker({'success': True, 'message': self.MESSAGE, 'unverified': True})
+        worker.test_connection()
+        lines = self._lines(worker)
+        assert f"Test #1: not re-checked - {self.MESSAGE}" in lines
+        assert not any(line.startswith("Test #1: PASS") for line in lines)
+
+    def test_checked_credentials_keep_the_pass_line(self):
+        worker = self._worker({'success': True, 'user_info': {}})
+        worker.test_connection()
+        assert "Test #1: PASS - Authenticated successfully using credentials" in self._lines(worker)

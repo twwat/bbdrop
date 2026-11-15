@@ -1675,3 +1675,79 @@ class TestApplyTellsTheAdapter:
                    return_value=adapter):
             dialog._on_apply_clicked()
         adapter.on_credentials_saved.assert_not_called()
+
+
+# ============================================================================
+# A CREDENTIAL TEST THE HOST COULDN'T RUN IS NOT A PASS
+# ============================================================================
+
+class TestUnverifiedCredentialTestIsNotAPass:
+    """1fichier answers "Key not re-checked" (success, unverified) inside its
+    5-minute account-check limit: shown with ○, never ✓ or Pass."""
+
+    MESSAGE = "Key not re-checked — 1fichier allows one account check every 5 minutes (next at 12:05)"
+
+    def _run_worker(self, result):
+        from types import SimpleNamespace
+        from src.gui.dialogs.credential_test_dialog import _CredentialTestWorker
+
+        client = Mock()
+        client.test_credentials.return_value = result
+        worker = _CredentialTestWorker(SimpleNamespace(name="1fichier"), "1fichier", "KEY")
+        lines, finished = [], []
+        worker.log_line.connect(lines.append)
+        worker.finished.connect(finished.append)
+        with patch('src.network.service_client.build_service_client', return_value=client):
+            worker.run()
+        return lines, finished[0]
+
+    def test_credential_test_dialog_shows_a_circle_not_a_tick(self):
+        lines, results = self._run_worker(
+            {'success': True, 'message': self.MESSAGE, 'unverified': True})
+        assert any(line.startswith(f"  ○ {self.MESSAGE}  (") for line in lines), lines
+        assert not any(line.startswith("  ✓") for line in lines)
+        assert results['credentials_valid'] is False
+        assert results['unverified'] is True
+        assert results['error_message'] == ''
+
+    def test_credential_test_dialog_summary_says_not_rechecked(self):
+        from src.gui.dialogs.credential_test_dialog import CredentialTestDialog
+
+        fake = Mock()
+        CredentialTestDialog._on_finished(fake, {'credentials_valid': False, 'unverified': True,
+                                                 'user_info_valid': False, 'error_message': ''})
+        assert fake._creds_label.setText.call_args.args[0] == "○ Not re-checked"
+        fake._creds_label.setProperty.assert_called_with("class", "status-warning-light")
+
+    def test_checked_result_still_shows_a_tick(self):
+        lines, results = self._run_worker({'success': True, 'message': "API key accepted — Free account"})
+        assert any(line.startswith("  ✓ API key accepted — Free account  (") for line in lines)
+        assert results['credentials_valid'] is True
+        assert not results.get('unverified')
+
+    def test_standalone_test_shows_circle_and_saves_no_pass(self, qtbot, mock_host_config,
+                                                            mock_worker_manager, mock_main_widgets,
+                                                            dialog_patches):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        dialog._test_dialog = Mock()
+        client = Mock()
+        client.test_credentials.return_value = {'success': True, 'message': self.MESSAGE,
+                                                'unverified': True}
+        manager = Mock()
+        manager.get_host.return_value = mock_host_config
+
+        with patch('src.network.service_client.build_service_client', return_value=client), \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch.object(dialog, '_run_network_check',
+                          return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
+            dialog._run_standalone_test("KEY")
+
+        label = dialog._test_dialog.test_credentials_label
+        texts = [c.args[0] for c in label.setText.call_args_list]
+        assert texts[-1] == f"○ {self.MESSAGE}"
+        assert not any(t.startswith("Pass") for t in texts)
+        assert dialog.settings.value("FileHosts/TestResults/testhost/credentials_valid") is False

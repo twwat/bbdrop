@@ -34,6 +34,8 @@ class _CredentialTestWorker(QThread):
             'credentials_valid': False,
             'user_info_valid': False,
             'error_message': '',
+            # The host couldn't check the credentials now (not a pass)
+            'unverified': False,
         }
 
         url = network_check_url(self._host_id, self._host_config)
@@ -125,7 +127,12 @@ class _CredentialTestWorker(QThread):
             cred_result = client.test_credentials()
             elapsed = (_t.monotonic() - t_start) * 1000
 
-            if cred_result.get('success'):
+            if cred_result.get('success') and cred_result.get('unverified'):
+                # e.g. 1fichier's one account check per 5 minutes: not a pass
+                results['unverified'] = True
+                message = cred_result.get('message') or 'Credentials not re-checked'
+                emit(f"  ○ {message}  ({elapsed:.0f} ms)")
+            elif cred_result.get('success'):
                 results['credentials_valid'] = True
                 results['user_info_valid'] = bool(cred_result.get('user_info'))
                 if cred_result.get('message'):
@@ -202,6 +209,9 @@ class CredentialTestDialog(QDialog):
         if results.get('credentials_valid'):
             self._creds_label.setText("✓ Valid")
             self._creds_label.setProperty("class", "status-ok")
+        elif results.get('unverified'):
+            self._creds_label.setText("○ Not re-checked")
+            self._creds_label.setProperty("class", "status-warning-light")
         else:
             self._creds_label.setText("✗ Failed")
             self._creds_label.setProperty("class", "status-error")
