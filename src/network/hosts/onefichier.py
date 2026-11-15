@@ -73,6 +73,7 @@ ACCOUNT_REFUSED = "1fichier refused the account check: {message}"
 TEST_OK = "API key accepted — {tier} account"
 TEST_OK_CACHED = " (checked {n} min ago)"
 FOLDER_WAIT = "1fichier allows one listing per folder every 30 seconds — try again shortly"
+BAD_FILE_ID = "Not a 1fichier file id: {file_id}"
 
 API = "https://api.1fichier.com/v1/"
 _MIN_GAP = 1 / 3          # seconds between api.1fichier.com calls (3 per second)
@@ -397,6 +398,14 @@ def link_id(url: Any) -> Optional[str]:
     return candidate if _LINK_ID_RE.fullmatch(candidate) else None
 
 
+def check_file_id(file_id: Any) -> str:
+    """The file id, or OneFichierError when it isn't a valid link id: a
+    malformed id is refused here instead of being sent to 1fichier."""
+    if not isinstance(file_id, str) or not _LINK_ID_RE.fullmatch(file_id):
+        raise OneFichierError(BAD_FILE_ID.format(file_id=_scrub(str(file_id))))
+    return file_id
+
+
 def link_ids(urls: Any, field: Optional[str] = "url") -> Set[str]:
     """The file ids a list of links names, on any link domain. An entry is a
     link or a dict holding one under ``field`` (with ``field=None`` dict entries
@@ -533,9 +542,10 @@ def remove_files(client: "FileHostClient",
     removed is read from the answer's ``urls`` (matched by id, on any link
     domain), not from ``status``. With a single id, ``removed >= 1`` is enough.
     Returns (ids removed, the answer). Removed ids leave the in-process
-    inventory and the session's uploads. No ids, no request.
+    inventory and the session's uploads. No ids, no request; a malformed id
+    raises OneFichierError before anything is sent.
     """
-    ids = list(file_ids)
+    ids = [check_file_id(fid) for fid in file_ids]
     if not ids:
         return set(), {}
     answer = api_call(client, "file/rm.cgi",

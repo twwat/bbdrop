@@ -38,6 +38,7 @@ from src.network.hosts.onefichier import (
     _scrub,
     api_call,
     cache_edit,
+    check_file_id,
     drop_file,
     drop_folder,
     folder_listing,
@@ -78,7 +79,8 @@ def _folder_number(folder_id: str) -> int:
 
 
 def _link(file_id: str) -> str:
-    return f"https://1fichier.com/?{file_id}"
+    """The link 1fichier's API takes for a file; a malformed id raises."""
+    return f"https://1fichier.com/?{check_file_id(file_id)}"
 
 
 def _refusal(answer: Dict[str, Any], default: str) -> str:
@@ -228,9 +230,16 @@ class OneFichierFileManagerClient(FileManagerClient):
         return str(error)
 
     def _not_gone(self, kind: str, ids: List[str], failed: List[Tuple[str, str]]) -> List[str]:
-        """The ids not known to be gone; the gone ones are added to ``failed``."""
+        """The ids that may be sent: not known to be gone and, for files, valid
+        link ids. The others are added to ``failed`` without a request."""
         live: List[str] = []
         for ident in ids:
+            if kind == "file":
+                try:
+                    check_file_id(ident)
+                except OneFichierError as e:
+                    failed.append((ident, str(e)))
+                    continue
             gone = self._gone(kind, ident)
             if gone is None:
                 live.append(ident)
@@ -285,6 +294,10 @@ class OneFichierFileManagerClient(FileManagerClient):
                     known[item_id] = (new_name, known[item_id][1])
             return OperationResult(True, "Renamed")
 
+        try:
+            check_file_id(item_id)
+        except OneFichierError as e:
+            return OperationResult(False, str(e))
         try:
             answer = api_call(self._client, "file/rename.cgi", {
                 "urls": [{"url": _link(item_id), "filename": new_name}]})

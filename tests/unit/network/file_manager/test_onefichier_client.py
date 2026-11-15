@@ -579,3 +579,72 @@ def test_a_gone_file_with_an_all_digit_id_stays_gone():
     assert [p for p, _ in _bodies(c)] == ["folder/ls.cgi", "file/rename.cgi"]
     assert fm.delete(["12345"]).failed == [("12345", STOPPED)]
     assert len(c.calls) == 2
+
+
+# ------------------------------------- a malformed file id is never sent
+
+BAD_IDS = ["/", "AB"]
+
+
+def _bad(fid):
+    return f"Not a 1fichier file id: {fid}"
+
+
+@pytest.mark.parametrize("fid", BAD_IDS)
+def test_rename_of_a_bad_file_id_sends_nothing(fid):
+    fm, c = _fm([])
+    result = fm.rename(fid, "new.zip")
+    assert (result.success, result.message) == (False, _bad(fid))
+    assert c.calls == []
+
+
+@pytest.mark.parametrize("fid", BAD_IDS)
+@pytest.mark.parametrize("action", ["move", "copy"])
+def test_move_and_copy_skip_a_bad_file_id(fid, action):
+    good = "abcde12345"
+    answer = (_ok(status="OK", urls=[f"https://1fichier.com/?{good}"]) if action == "move" else
+              _ok(status="OK", urls=[{"from_url": f"https://1fichier.com/?{good}",
+                                      "to_url": "https://1fichier.com/?zzzzz99999"}]))
+    fm, c = _fm([answer])
+    result = getattr(fm, action)([fid, good], "/")
+    assert result.failed == [(fid, _bad(fid))]
+    assert result.succeeded == [good]
+    assert len(c.calls) == 1
+    assert json.loads(c.calls[0].body)["urls"] == [f"https://1fichier.com/?{good}"]
+
+
+@pytest.mark.parametrize("fid", BAD_IDS)
+def test_move_of_only_a_bad_file_id_sends_nothing(fid):
+    fm, c = _fm([])
+    result = fm.move([fid], "/")
+    assert result.failed == [(fid, _bad(fid))] and result.succeeded == []
+    assert c.calls == []
+
+
+@pytest.mark.parametrize("fid", BAD_IDS)
+def test_delete_of_a_bad_file_id_sends_nothing(fid):
+    fm, c = _fm([])
+    result = fm.delete([fid])
+    assert result.failed == [(fid, _bad(fid))] and result.succeeded == []
+    assert c.calls == []
+
+
+@pytest.mark.parametrize("fid", BAD_IDS)
+def test_remove_files_refuses_a_bad_file_id_before_sending(fid):
+    from src.network.hosts.onefichier import OneFichierAdapter, remove_files
+
+    c = FakeClient([])
+    with pytest.raises(OneFichierError) as e:
+        remove_files(c, ["abcde12345", fid])
+    assert str(e.value) == _bad(fid)
+    with pytest.raises(OneFichierError):
+        OneFichierAdapter().delete(c, fid)
+    assert c.calls == []
+
+
+@pytest.mark.parametrize("fid", BAD_IDS)
+def test_link_building_refuses_a_bad_file_id(fid):
+    from src.network.file_manager.onefichier_client import _link
+
+    with pytest.raises(OneFichierError, match="Not a 1fichier file id"):
+        _link(fid)
