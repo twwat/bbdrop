@@ -555,3 +555,27 @@ def test_link_ids_matches_on_any_domain_for_links_and_dicts():
     assert onefichier.link_ids([{"from_url": "https://1fichier.com/?bbbbb11111"}],
                                "from_url") == {"bbbbb11111"}
     assert onefichier.link_ids(None) == set()
+
+
+# ------------------------------------------------------------------ fix round 2
+
+def test_remove_files_counts_only_plain_string_urls_as_removed():
+    c = FakeClient([_ok(status="KO", removed=0, urls=[{"url": "https://1fichier.com/?aaaaa11111"}])])
+    removed, _answer = onefichier.remove_files(c, ["aaaaa11111", "bbbbb11111"])
+    assert removed == set()
+
+
+def test_link_ids_without_a_field_skips_dict_entries():
+    urls = ["https://1fichier.com/?aaaaa11111", {"url": "https://1fichier.com/?bbbbb11111"}]
+    assert onefichier.link_ids(urls, None) == {"aaaaa11111"}
+
+
+def test_a_gone_file_with_an_all_digit_id_stays_gone():
+    fm, c = _fm([_ls(0, "", items=[_item("12345", "a")]), GONE])
+    fm.list_files("/")
+    assert not fm.rename("12345", "n").success
+    again = fm.rename("12345", "m")
+    assert not again.success and STOPPED in again.message
+    assert [p for p, _ in _bodies(c)] == ["folder/ls.cgi", "file/rename.cgi"]
+    assert fm.delete(["12345"]).failed == [("12345", STOPPED)]
+    assert len(c.calls) == 2

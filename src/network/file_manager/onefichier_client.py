@@ -194,6 +194,8 @@ class OneFichierFileManagerClient(FileManagerClient):
     def _is_folder(self, item_id: str) -> bool:
         """A folder id is a number; a file id is a link id, which can be all
         digits, so what the cached listings show decides first."""
+        if self._gone("file", item_id) is not None:   # a gone file leaves the listings
+            return False
         with cache_edit(self._client) as (listings, known):
             if item_id in known:
                 return True

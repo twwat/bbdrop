@@ -359,11 +359,11 @@ def link_id(url: Any) -> Optional[str]:
     return candidate if _LINK_ID_RE.fullmatch(candidate) else None
 
 
-def link_ids(urls: Any, field: str = "url") -> Set[str]:
+def link_ids(urls: Any, field: Optional[str] = "url") -> Set[str]:
     """The file ids a list of links names, on any link domain. An entry is a
-    link or a dict holding one under ``field``. The one "which files did
-    1fichier act on" match."""
-    found = {link_id(u.get(field) if isinstance(u, dict) else u)
+    link or a dict holding one under ``field`` (with ``field=None`` dict entries
+    are skipped). The one "which files did 1fichier act on" match."""
+    found = {link_id(u if not isinstance(u, dict) else (u.get(field) if field else None))
              for u in (urls if isinstance(urls, list) else [])}
     found.discard(None)
     return found
@@ -502,7 +502,7 @@ def remove_files(client: "FileHostClient",
         return set(), {}
     answer = api_call(client, "file/rm.cgi",
                       {"files": [{"url": f"https://1fichier.com/?{fid}"} for fid in ids]})
-    listed = link_ids(answer.get("urls"))
+    listed = link_ids(answer.get("urls"), None)   # plain links only
     removed = {fid for fid in ids if fid in listed}
     if len(ids) == 1 and _as_int(answer.get("removed")) >= 1:
         removed.add(ids[0])
