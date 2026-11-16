@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import time
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 import json
@@ -259,6 +260,15 @@ def _fix_galleries_check(conn: sqlite3.Connection, db_path: str) -> Optional[str
         return reason
     log("Galleries status CHECK updated (scan_failed / upload_failed)", level="info", category="database")
     return None
+
+
+def _resolve_tab(conn: sqlite3.Connection, tab_name: str) -> Tuple[int, str]:
+    """(tab id, tab name) for an active tab; an unknown tab falls back to Main (id 1 if even that's missing)."""
+    row = conn.execute("SELECT id FROM tabs WHERE name = ? AND is_active = 1", (tab_name,)).fetchone()
+    if row:
+        return row[0], tab_name
+    row = conn.execute("SELECT id FROM tabs WHERE name = 'Main' AND is_active = 1").fetchone()
+    return (row[0] if row else 1), 'Main'
 
 
 def _problem_key(db_path: str) -> str:
@@ -1052,17 +1062,7 @@ class QueueStore:
         min_width = float(item.get('min_width', 0.0) or 0.0)
         min_height = float(item.get('min_height', 0.0) or 0.0)
         
-        # Get tab_id for the tab_name
-        cursor = conn.execute("SELECT id FROM tabs WHERE name = ? AND is_active = 1", (tab_name,))
-        row = cursor.fetchone()
-        tab_id = row[0] if row else None
-        
-        # If tab doesn't exist, default to Main tab
-        if tab_id is None:
-            cursor = conn.execute("SELECT id FROM tabs WHERE name = 'Main' AND is_active = 1")
-            row = cursor.fetchone()
-            tab_id = row[0] if row else 1  # Fallback to ID 1
-            tab_name = 'Main'
+        tab_id, tab_name = _resolve_tab(conn, tab_name)
 
 
         # Build SQL dynamically based on existing columns
@@ -2136,6 +2136,55 @@ class QueueStore:
 
     # ----------------------------- File Host Uploads ----------------------------
 
+    @staticmethod
+    def _ensure_gallery_row(conn: sqlite3.Connection, path: str, name: str, status: str = 'ready',
+                            tab_name: str = 'Main', insertion_order: Optional[int] = None) -> int:
+        """Create the gallery's row if it doesn't exist; return its id (the database's number).
+
+        An existing row is left untouched. The one place gallery rows are
+        created outside the queue's full save.
+        """
+        path = os.path.normpath(path)
+        tab_id, tab_name = _resolve_tab(conn, tab_name)
+        if insertion_order is None:
+            insertion_order = conn.execute(
+                "SELECT COALESCE(MAX(insertion_order), 0) + 1 FROM galleries").fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO galleries (path, name, status, tab_name, tab_id, added_ts, insertion_order)
+            VALUES (?, ?, ?, ?, ?, strftime('%s', 'now'), ?)
+            ON CONFLICT(path) DO NOTHING
+            """,
+            (path, name, status, tab_name, tab_id, insertion_order)
+        )
+        row = conn.execute("SELECT id FROM galleries WHERE path = ?", (path,)).fetchone()
+        if not row:
+            raise RuntimeError(f"gallery row missing after insert: {path}")
+        return row[0]
+
+    def create_gallery_row(self, path: str, name: str, status: str, tab_name: str,
+                           insertion_order: int, timeout: float = 10.0) -> int:
+        """Create the gallery's row now and return the number the database gave it.
+
+        Runs on the store's single save queue, so it lands after any delete
+        already queued for the same folder. If the queue doesn't answer within
+        ``timeout``: a write that hasn't started is cancelled (TimeoutError);
+        one that has started is waited for, so no row is ever written after
+        the caller was told it failed. RuntimeError if the queue is shut down.
+        """
+        def job():
+            with _ConnectionContext(self.db_path) as conn:
+                _ensure_schema(conn)
+                return QueueStore._ensure_gallery_row(conn, path, name, status, tab_name, insertion_order)
+
+        future = self._executor.submit(job)
+        try:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            if future.cancel():
+                raise
+            return future.result()
+
     def add_file_host_upload(
         self,
         gallery_path: str,
@@ -2186,37 +2235,15 @@ class QueueStore:
             # Normalize path to prevent duplicate records
             gallery_path = os.path.normpath(gallery_path)
             
-            # Get Main tab ID and next insertion order
-            cursor = conn.execute("SELECT id FROM tabs WHERE name = 'Main' AND is_active = 1")
-            tab_row = cursor.fetchone()
-            tab_id = tab_row[0] if tab_row else 1
-            
-            cursor = conn.execute("SELECT COALESCE(MAX(insertion_order), 0) + 1 FROM galleries")
-            next_order = cursor.fetchone()[0]
-            
             # Get gallery name with fallback for edge cases
             gallery_name = os.path.basename(gallery_path.rstrip('/\\')) or os.path.basename(os.path.dirname(gallery_path)) or 'Unknown Gallery'
-            
-            # Ensure gallery exists with correct status from CHECK constraint
-            # Use ON CONFLICT DO NOTHING to avoid overwriting existing data
-            conn.execute(
-                """
-                INSERT INTO galleries (path, name, status, tab_name, tab_id, added_ts, insertion_order)
-                VALUES (?, ?, 'ready', 'Main', ?, strftime('%s', 'now'), ?)
-                ON CONFLICT(path) DO NOTHING
-                """,
-                (gallery_path, gallery_name, tab_id, next_order)
-            )
-            
-            # Get gallery ID (guaranteed to exist after INSERT)
-            cursor = conn.execute("SELECT id FROM galleries WHERE path = ?", (gallery_path,))
-            row = cursor.fetchone()
-            if not row:
-                # This should NEVER happen after INSERT
+
+            # The gallery's row (created if missing, existing data untouched)
+            try:
+                gallery_id = self._ensure_gallery_row(conn, gallery_path, gallery_name)
+            except RuntimeError:
                 log(f"Gallery SELECT failed after INSERT for path: {gallery_path}", level="critical", category="database")
                 return None
-
-            gallery_id = row[0]
 
             try:
                 cursor = conn.execute(
