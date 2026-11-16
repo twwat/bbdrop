@@ -86,6 +86,16 @@ class _ConnectionContext:
 
 _SCHEMA_VERSION = 20  # Bump this when adding new migrations
 
+# The galleries status CHECK, shared by the CREATE below and the CHECK fix
+GALLERIES_STATUS_CHECK = (
+    "CHECK (status IN ('validating','scanning','ready','queued','uploading','paused',"
+    "'incomplete','completed','failed','scan_failed','upload_failed'))"
+)
+
+# Per database path: problems from the last schema update in this process
+# (a table rebuild that didn't complete). Read by the start-up warning.
+_upgrade_problems: Dict[str, List[str]] = {}
+
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     """Ensure database schema is created and migrations are run.
@@ -100,14 +110,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if db_path in _schema_initialized_dbs:
         return
 
-    # Create core schema first (without tab_name initially)
+    # Create core schema first (without tab_name initially).
+    # AUTOINCREMENT: a removed gallery's number is never given to another one.
     conn.executescript(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS galleries (
-            id INTEGER PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             path TEXT NOT NULL UNIQUE,
             name TEXT,
-            status TEXT NOT NULL CHECK (status IN ('validating','scanning','ready','queued','uploading','paused','incomplete','completed','failed','scan_failed','upload_failed')),
+            status TEXT NOT NULL {GALLERIES_STATUS_CHECK},
             added_ts INTEGER NOT NULL,
             finished_ts INTEGER,
             template TEXT,
@@ -207,6 +218,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     row = cur.fetchone()
     stored_version = int(row[0]) if row else 0
 
+    _upgrade_problems[db_path] = []
     if stored_version < _SCHEMA_VERSION:
         _run_migrations(conn)
         conn.execute(
@@ -214,8 +226,44 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             (str(_SCHEMA_VERSION),)
         )
 
+    # Decided by the table's own definition, not the stored version, so a
+    # failure is retried at the next start without re-running any migration.
+    problem = _fix_galleries_check(conn, db_path)
+    if problem:
+        _upgrade_problems[db_path].append(problem)
+
     # Mark this database as initialized to skip future calls within this process
+    # (also after a problem: the other callers must not repeat the work).
     _schema_initialized_dbs.add(db_path)
+
+
+def _fix_galleries_check(conn: sqlite3.Connection, db_path: str) -> Optional[str]:
+    """Add 'scan_failed'/'upload_failed' to the galleries status CHECK if missing.
+
+    This was "Migration 12". The old version renamed the table, which re-points
+    the linked tables at the old name, and dropped it with foreign keys on,
+    which cascade-deleted their rows. Now it's a backed-up, checked rebuild.
+    Returns the problem's text if it couldn't be done (database unchanged).
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='galleries'").fetchone()
+    if not row or 'scan_failed' in (row[0] or ''):
+        return None
+    from src.storage.db_upgrade import fix_galleries_check_constraint
+    try:
+        fix_galleries_check_constraint(conn, db_path, row[0])
+    except Exception as e:
+        reason = str(e) or type(e).__name__
+        log(f"Galleries status CHECK fix didn't complete (database unchanged): {reason}",
+            level="error", category="database")
+        return reason
+    log("Galleries status CHECK updated (scan_failed / upload_failed)", level="info", category="database")
+    return None
+
+
+def get_upgrade_problems(db_path: str) -> List[str]:
+    """Problems recorded when this database's schema was last brought up to date."""
+    return list(_upgrade_problems.get(db_path, []))
 
 
 def _run_migrations(conn: sqlite3.Connection) -> None:
@@ -384,67 +432,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE file_host_uploads ADD COLUMN deduped INTEGER DEFAULT 0")
             log("Added md5_hash, file_size, deduped columns to file_host_uploads", level="info", category="database")
 
-        # Migration to version 12: rebuild galleries table to update CHECK constraint
-        # SQLite can't ALTER CHECK constraints, so we recreate the table.
-        # The old constraint was missing 'scan_failed' and 'upload_failed', causing
-        # video items to fail upsert and disappear on restart.
-        try:
-            old_check = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='galleries'"
-            ).fetchone()
-            if old_check and 'scan_failed' not in (old_check[0] or ''):
-                conn.executescript("""
-                    ALTER TABLE galleries RENAME TO galleries_old;
-
-                    CREATE TABLE galleries (
-                        id INTEGER PRIMARY KEY,
-                        path TEXT NOT NULL UNIQUE,
-                        name TEXT,
-                        status TEXT NOT NULL CHECK (status IN ('validating','scanning','ready','queued','uploading','paused','incomplete','completed','failed','scan_failed','upload_failed')),
-                        added_ts INTEGER NOT NULL,
-                        finished_ts INTEGER,
-                        template TEXT,
-                        total_images INTEGER DEFAULT 0,
-                        uploaded_images INTEGER DEFAULT 0,
-                        total_size INTEGER DEFAULT 0,
-                        scan_complete INTEGER DEFAULT 0,
-                        uploaded_bytes INTEGER DEFAULT 0,
-                        final_kibps REAL DEFAULT 0.0,
-                        gallery_id TEXT,
-                        gallery_url TEXT,
-                        insertion_order INTEGER DEFAULT 0,
-                        failed_files TEXT,
-                        media_type TEXT DEFAULT 'image',
-                        download_links TEXT DEFAULT '',
-                        tab_name TEXT DEFAULT 'Main',
-                        tab_id INTEGER,
-                        custom1 TEXT DEFAULT '',
-                        custom2 TEXT DEFAULT '',
-                        custom3 TEXT DEFAULT '',
-                        custom4 TEXT DEFAULT '',
-                        ext1 TEXT DEFAULT '',
-                        ext2 TEXT DEFAULT '',
-                        ext3 TEXT DEFAULT '',
-                        ext4 TEXT DEFAULT '',
-                        imx_status TEXT,
-                        imx_status_checked INTEGER,
-                        image_host_id TEXT DEFAULT 'imx',
-                        cover_source_path TEXT,
-                        cover_host_id TEXT,
-                        cover_status TEXT,
-                        cover_result TEXT
-                    );
-
-                    INSERT INTO galleries SELECT * FROM galleries_old;
-                    DROP TABLE galleries_old;
-
-                    CREATE INDEX IF NOT EXISTS galleries_status_idx ON galleries(status);
-                    CREATE INDEX IF NOT EXISTS galleries_path_idx ON galleries(path);
-                    CREATE INDEX IF NOT EXISTS galleries_tab_status_idx ON galleries(tab_id, status);
-                """)
-                log("Migration 12: rebuilt galleries table with updated CHECK constraint", level="info", category="database")
-        except Exception as e:
-            log(f"Migration 12 (CHECK constraint rebuild) failed: {e}", level="warning", category="database")
+        # Migration 12 (galleries status CHECK) moved to _fix_galleries_check(): a
+        # backed-up, checked rebuild, decided by the table's own definition.
 
         # Migration: Add host_scan_results table for multi-host link scanner
         conn.execute("""
