@@ -70,7 +70,7 @@ def mock_store():
     # default set == "None (Current selection)").
     store.get_tab_default_template.return_value = None
     ids = itertools.count(1)
-    store.create_gallery_row.side_effect = lambda *a, **k: next(ids)
+    store.create_gallery_rows.side_effect = lambda rows, **k: [next(ids) for _ in rows]
     return store
 
 
@@ -1544,7 +1544,7 @@ class TestAddItemDatabaseFailure:
 
     def test_row_creation_failure_does_not_add_gallery(self, queue_manager, mock_store, temp_dir):
         import sqlite3
-        mock_store.create_gallery_row.side_effect = sqlite3.OperationalError("disk I/O error")
+        mock_store.create_gallery_rows.side_effect = sqlite3.OperationalError("disk I/O error")
         p = os.path.join(temp_dir, "g1")
         os.mkdir(p)
         with patch("src.storage.queue_manager.log") as log:
@@ -1555,7 +1555,7 @@ class TestAddItemDatabaseFailure:
 
     def test_row_creation_timeout_says_so(self, queue_manager, mock_store, temp_dir):
         import concurrent.futures
-        mock_store.create_gallery_row.side_effect = concurrent.futures.TimeoutError()
+        mock_store.create_gallery_rows.side_effect = concurrent.futures.TimeoutError()
         p = os.path.join(temp_dir, "g1")
         os.mkdir(p)
         with patch("src.storage.queue_manager.log") as log:
@@ -1602,3 +1602,48 @@ class TestRemoveItems:
         assert queue_manager.remove_item(a) is True
         assert a not in queue_manager.items
         assert queue_manager.remove_item(a) is False
+
+
+@pytest.mark.unit
+class TestAddItemsBatch:
+
+    def _dirs(self, temp_dir, n):
+        out = []
+        for i in range(n):
+            p = os.path.join(temp_dir, f"batch{i}")
+            os.mkdir(p)
+            out.append(p)
+        return out
+
+    def test_add_items_writes_all_rows_in_one_database_call(self, queue_manager, mock_store, temp_dir):
+        paths = self._dirs(temp_dir, 5)
+        mock_store.create_gallery_rows.reset_mock()
+        result = queue_manager.add_items(paths, template_name="t", tab_name="Main", image_host_id="turbo")
+        assert result.added == [os.path.normpath(p) for p in paths] and result.error is None
+        assert mock_store.create_gallery_rows.call_count == 1
+        rows = mock_store.create_gallery_rows.call_args.args[0]
+        assert [r[0] for r in rows] == [os.path.normpath(p) for p in paths]
+        assert all(r[5] == "t" and r[6] == "turbo" for r in rows)
+
+    def test_add_items_database_failure_fails_the_batch_once(self, queue_manager, mock_store, temp_dir):
+        import concurrent.futures
+        paths = self._dirs(temp_dir, 50)
+        mock_store.create_gallery_rows.side_effect = concurrent.futures.TimeoutError()
+        mock_store.create_gallery_rows.reset_mock()
+        result = queue_manager.add_items(paths)
+        assert result.added == [] and "no answer from the database" in result.error
+        assert mock_store.create_gallery_rows.call_count == 1      # one wait, not fifty
+        assert not any(os.path.normpath(p) in queue_manager.items for p in paths)
+
+    def test_add_items_skips_folders_already_queued(self, queue_manager, mock_store, temp_dir):
+        a, b = self._dirs(temp_dir, 2)
+        assert queue_manager.add_item(a)
+        result = queue_manager.add_items([a, b])
+        assert result.added == [os.path.normpath(b)]
+
+    def test_remove_items_updates_status_counts(self, queue_manager, mock_store, temp_dir):
+        a, b = _two_added_ready_galleries(queue_manager, temp_dir)
+        queue_manager._rebuild_status_counts()
+        before = queue_manager._status_counts.get(QUEUE_STATE_READY, 0)
+        queue_manager.remove_items([a])
+        assert queue_manager._status_counts.get(QUEUE_STATE_READY, 0) == before - 1

@@ -13,8 +13,10 @@ Note: All heavy work should be triggered from worker/manager threads, not GUI.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
+import threading
 import time
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
@@ -248,8 +250,9 @@ def _fix_galleries_check(conn: sqlite3.Connection, db_path: str) -> Optional[str
     """
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='galleries'").fetchone()
-    if not row or 'scan_failed' in (row[0] or ''):
-        return None
+    sql = row[0] if row else ''
+    if not sql or 'scan_failed' in sql or not re.search(r"CHECK\s*\(\s*status\s+IN", sql, re.I):
+        return None   # nothing to fix: already fixed, or no status CHECK at all
     from src.storage.db_upgrade import fix_galleries_check_constraint
     try:
         fix_galleries_check_constraint(conn, db_path, row[0])
@@ -1041,7 +1044,7 @@ class QueueStore:
         final_kibps = float(item.get('final_kibps', 0.0) or 0.0)
         gallery_id = item.get('gallery_id')
         gallery_url = item.get('gallery_url')
-        db_id = item.get('db_id')  # Predicted database ID
+        db_id = item.get('db_id')  # The database's own number for this gallery
         insertion_order = int(item.get('insertion_order', 0) or 0)
         failed_files = json.dumps(item.get('failed_files', []))
         tab_name = item.get('tab_name', 'Main')
@@ -2127,11 +2130,13 @@ class QueueStore:
 
     @staticmethod
     def _ensure_gallery_row(conn: sqlite3.Connection, path: str, name: str, status: str = 'ready',
-                            tab_name: str = 'Main', insertion_order: Optional[int] = None) -> int:
+                            tab_name: str = 'Main', insertion_order: Optional[int] = None,
+                            template: Optional[str] = None, image_host_id: Optional[str] = None) -> int:
         """Create the gallery's row if it doesn't exist; return its id (the database's number).
 
         An existing row is left untouched. The one place gallery rows are
-        created outside the queue's full save.
+        created outside the queue's full save. Template and image host are
+        stored too, so a gallery recovered after a crash keeps the user's choice.
         """
         path = os.path.normpath(path)
         tab_id, tab_name = _resolve_tab(conn, tab_name)
@@ -2140,31 +2145,47 @@ class QueueStore:
                 "SELECT COALESCE(MAX(insertion_order), 0) + 1 FROM galleries").fetchone()[0]
         conn.execute(
             """
-            INSERT INTO galleries (path, name, status, tab_name, tab_id, added_ts, insertion_order)
-            VALUES (?, ?, ?, ?, ?, strftime('%s', 'now'), ?)
+            INSERT INTO galleries (path, name, status, tab_name, tab_id, added_ts, insertion_order,
+                                   template, image_host_id)
+            VALUES (?, ?, ?, ?, ?, strftime('%s', 'now'), ?, ?, COALESCE(?, 'imx'))
             ON CONFLICT(path) DO NOTHING
             """,
-            (path, name, status, tab_name, tab_id, insertion_order)
+            (path, name, status, tab_name, tab_id, insertion_order, template, image_host_id)
         )
         row = conn.execute("SELECT id FROM galleries WHERE path = ?", (path,)).fetchone()
         if not row:
             raise RuntimeError(f"gallery row missing after insert: {path}")
         return row[0]
 
-    def create_gallery_row(self, path: str, name: str, status: str, tab_name: str,
-                           insertion_order: int, timeout: float = 10.0) -> int:
-        """Create the gallery's row now and return the number the database gave it.
+    def create_gallery_rows(self, rows: List[Tuple], timeout: float = 10.0) -> List[int]:
+        """Create galleries' rows now, in one job and one transaction; return their numbers in order.
 
-        Runs on the store's single save queue, so it lands after any delete
-        already queued for the same folder. If the queue doesn't answer within
-        ``timeout``: a write that hasn't started is cancelled (TimeoutError);
-        one that has started is waited for, so no row is ever written after
-        the caller was told it failed. RuntimeError if the queue is shut down.
+        Each row is (path, name, status, tab_name, insertion_order, template,
+        image_host_id). Runs on the store's single save queue, so it lands
+        after any delete already queued for the same folders. If the queue
+        doesn't answer within ``timeout``: a job that hasn't started is
+        cancelled (TimeoutError); one that has started is waited for, so no
+        row is ever written after the caller was told it failed.
+        RuntimeError if the queue is shut down, or if called from the save
+        thread itself (it would wait on itself).
         """
+        if threading.current_thread().name.startswith("queue-store"):
+            raise RuntimeError("create_gallery_rows was called from the database save thread")
+        rows = list(rows)
+
         def job():
             with _ConnectionContext(self.db_path) as conn:
                 _ensure_schema(conn)
-                return QueueStore._ensure_gallery_row(conn, path, name, status, tab_name, insertion_order)
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    ids = [QueueStore._ensure_gallery_row(conn, p, n, st, tab, order, tpl, host)
+                           for (p, n, st, tab, order, tpl, host) in rows]
+                    conn.execute("COMMIT")
+                    return ids
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
 
         future = self._executor.submit(job)
         try:
@@ -2173,6 +2194,12 @@ class QueueStore:
             if future.cancel():
                 raise
             return future.result()
+
+    def create_gallery_row(self, path: str, name: str, status: str, tab_name: str,
+                           insertion_order: int, timeout: float = 10.0) -> int:
+        """Create one gallery's row now and return its number. See create_gallery_rows."""
+        return self.create_gallery_rows([(path, name, status, tab_name, insertion_order, None, None)],
+                                        timeout)[0]
 
     def add_file_host_upload(
         self,

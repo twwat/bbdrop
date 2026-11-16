@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, List
 from PyQt6.QtCore import QObject, QSettings, QTimer, Qt, QMutexLocker
 from PyQt6.QtWidgets import (
     QFileDialog, QListView, QTreeView, QAbstractItemView,
-    QProgressDialog, QMessageBox
+    QMessageBox
 )
 
 from src.utils.logger import log
@@ -383,9 +383,13 @@ class GalleryQueueController(QObject):
         # Get selected image host
         selected_host = mw._get_default_host()
 
-        result = mw.queue_manager.add_item(
-            path, template_name=template_name, tab_name=actual_tab, image_host_id=selected_host
+        added = mw.queue_manager.add_items(
+            [path], template_name=template_name, tab_name=actual_tab, image_host_id=selected_host
         )
+        if added.error:
+            self._report_add_failure(added.error, 1)
+            return
+        result = bool(added.added)
 
         if result:
             log(f"Added to queue: {os.path.basename(path)}",
@@ -453,77 +457,28 @@ class GalleryQueueController(QObject):
                 log(f"Added from archive: {gallery_name}",
                     category="queue", level="info")
 
-    def _add_multiple_folders(self, folder_paths: List[str]):
-        """Add multiple folders efficiently using the batch method.
-
-        Shows a progress dialog during addition and assigns items to the current tab.
-
-        Args:
-            folder_paths: List of folder paths to add
-        """
+    def _add_batch(self, folder_paths: List[str], template_name: str, tab_name: str, image_host: str) -> None:
+        """Add folders in one database call; tell the user once if the database fails."""
         mw = self._main_window
-        template_name = mw.template_combo.currentText()
-
-        # Show progress dialog for multiple folders
-        progress = QProgressDialog(
-            "Adding galleries...", "Cancel", 0, len(folder_paths), mw
+        media_types = {os.path.normpath(p): self._resolve_media_type(p) for p in folder_paths}
+        result = mw.queue_manager.add_items(
+            folder_paths, template_name=template_name, tab_name=tab_name, image_host_id=image_host
         )
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setAutoClose(True)
-        progress.setValue(0)
+        for path in result.added:
+            self._apply_media_type(path, media_types.get(path, "image"))
+            item = mw.queue_manager.get_item(path)
+            if item:
+                mw._add_gallery_to_table(item)
+            log(f"Added to queue: {os.path.basename(path)}", category="queue", level="debug")
+        if result.error:
+            self._report_add_failure(result.error, len(folder_paths))
 
-        try:
-            results = mw.queue_manager.add_multiple_items(folder_paths, template_name)
-
-            # Set all added items to current active tab
-            current_tab = (
-                mw.gallery_table.current_tab
-                if hasattr(mw.gallery_table, 'current_tab')
-                else "Main"
-            )
-            actual_tab = "Main" if current_tab == "All Tabs" else current_tab
-
-            selected_host = mw._get_default_host()
-
-            if results['added_paths']:
-                tab_info = mw.tab_manager.get_tab_by_name(actual_tab) if actual_tab != "Main" else None
-                for path in results['added_paths']:
-                    item = mw.queue_manager.get_item(path)
-                    if item:
-                        if actual_tab != "Main" and tab_info:
-                            item.tab_name = actual_tab
-                        item.image_host_id = selected_host
-                        media_type = self._resolve_media_type(path)
-                        item.media_type = media_type
-                        mw.queue_manager._save_single_item(item)
-
-            progress.setValue(len(folder_paths))
-
-            # Show results
-            if results['added'] > 0:
-                log(f"Added {results['added']} galleries to queue",
-                    category="queue", level="info")
-            if results['duplicates'] > 0:
-                log(f"Skipped {results['duplicates']} duplicate galleries",
-                    category="queue", level="info")
-            if results['failed'] > 0:
-                log(f"Failed to add {results['failed']} galleries", category="queue")
-                for error in results['errors'][:5]:
-                    log(f"WARNING: {error}", category="queue", level="warning")
-                if len(results['errors']) > 5:
-                    log(f"... and {len(results['errors']) - 5} more errors",
-                        category="queue", level="warning")
-
-            # Add all successfully added items to table
-            for path in results.get('added_paths', []):
-                item = mw.queue_manager.get_item(path)
-                if item:
-                    mw._add_gallery_to_table(item)
-
-        except Exception as e:
-            log(f"Adding multiple folders: {str(e)}", category="queue", level="error")
-        finally:
-            progress.close()
+    def _report_add_failure(self, reason: str, count: int) -> None:
+        what = "The gallery wasn't" if count == 1 else f"{count} galleries weren't"
+        QMessageBox.warning(
+            self._main_window, "Couldn't add galleries",
+            f"{what} added: the database didn't create the rows ({reason}). "
+            "Nothing was changed; try again in a moment.")
 
     def _add_multiple_folders_with_duplicate_detection(self, folder_paths: List[str]):
         """Add multiple folders with duplicate detection dialogs.
@@ -562,25 +517,7 @@ class GalleryQueueController(QObject):
                 log(f"Multiple folders - adding to tab: {actual_tab}",
                     level="debug", category="queue")
 
-                for folder_path in folders_to_add_normally:
-                    try:
-                        media_type = self._resolve_media_type(folder_path)
-                        result = mw.queue_manager.add_item(
-                            folder_path,
-                            template_name=template_name,
-                            tab_name=actual_tab,
-                            image_host_id=selected_host
-                        )
-                        if result:
-                            self._apply_media_type(folder_path, media_type)
-                            item = mw.queue_manager.get_item(folder_path)
-                            if item:
-                                mw._add_gallery_to_table(item)
-                            log(f"Added to queue: {os.path.basename(folder_path)}",
-                                category="queue", level="debug")
-                    except Exception as e:
-                        log(f"Error while adding folder: {os.path.basename(folder_path)}: {e}",
-                            level="error", category="queue")
+                self._add_batch(folders_to_add_normally, template_name, actual_tab, selected_host)
 
             # Process folders that should replace existing queue items
             if folders_to_replace_in_queue:
@@ -590,31 +527,11 @@ class GalleryQueueController(QObject):
                 log(f"Multiple folders replacement - adding to tab: {actual_tab}",
                     level="debug", category="queue")
 
+                # Remove the existing items from queue and table, then add them back
+                mw.queue_manager.remove_items(folders_to_replace_in_queue)
                 for folder_path in folders_to_replace_in_queue:
-                    try:
-                        media_type = self._resolve_media_type(folder_path)
-
-                        # Remove existing item from both queue and table
-                        mw.queue_manager.remove_item(folder_path)
-                        mw._remove_gallery_from_table(folder_path)
-
-                        # Add new item with correct tab and image host
-                        result = mw.queue_manager.add_item(
-                            folder_path,
-                            template_name=template_name,
-                            tab_name=actual_tab,
-                            image_host_id=selected_host
-                        )
-                        if result:
-                            self._apply_media_type(folder_path, media_type)
-                            item = mw.queue_manager.get_item(folder_path)
-                            if item:
-                                mw._add_gallery_to_table(item)
-                        log(f"Replaced {os.path.basename(folder_path)} in queue",
-                            level="debug", category="queue")
-                    except Exception as e:
-                        log(f"Error while replacing {os.path.basename(folder_path)}: {e}",
-                            level="error", category="queue")
+                    mw._remove_gallery_from_table(folder_path)
+                self._add_batch(folders_to_replace_in_queue, template_name, actual_tab, selected_host)
 
             # Update display
             total_processed = len(folders_to_add_normally) + len(folders_to_replace_in_queue)

@@ -2363,16 +2363,6 @@ class BBDropGUI(QMainWindow):
         if item:
             self._add_gallery_to_table(item)
     
-    def _add_multiple_folders(self, folder_paths: List[str]):
-        """Add multiple folders efficiently using the batch method.
-
-        Delegates to GalleryQueueController.
-
-        Args:
-            folder_paths: List of folder paths to add
-        """
-        self.gallery_queue_controller._add_multiple_folders(folder_paths)
-    
     def _add_multiple_folders_with_duplicate_detection(self, folder_paths: List[str]):
         """Add multiple folders with duplicate detection dialogs.
 

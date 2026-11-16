@@ -48,9 +48,7 @@ class FileHostWorker(QThread):
 
     # Signals for communication with GUI
     # gallery_path rides along on every upload signal so GUI handlers can act
-    # on the row directly. db_id (gallery_fk) must NOT be resolved against
-    # in-memory item.db_id — that value is a *predicted* id that can diverge
-    # from the real galleries.id (see filehost-row-update bug).
+    # on the row directly, without looking the gallery up by number.
     upload_started = pyqtSignal(int, str, str)  # db_id, host_name, gallery_path
     upload_progress = pyqtSignal(int, str, object, object, float, str)  # db_id, host_name, uploaded_bytes, total_bytes, speed_bps, gallery_path
     upload_completed = pyqtSignal(int, str, dict, str)  # db_id, host_name, result_dict, gallery_path

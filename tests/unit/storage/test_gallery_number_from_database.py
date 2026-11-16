@@ -269,3 +269,25 @@ class TestAddItemTakesTheDatabaseNumber:
         p = _dir(tmp_path, "g1")
         assert manager.add_item(p) and not manager.add_item(p)
         assert _row_count(store) == 1
+
+
+@pytest.mark.unit
+class TestCreateGalleryRowsBatch:
+
+    def test_rows_get_template_and_image_host(self, store, tmp_path):
+        p = _dir(tmp_path, "g1")
+        [gid] = store.create_gallery_rows([(p, "g1", "validating", "Main", 1, "my-template", "turbo")])
+        assert gid == _row_id(store, p)
+        assert _row(store, p, "template, image_host_id") == ("my-template", "turbo")
+
+    def test_batch_returns_ids_in_order_in_one_job(self, store, tmp_path):
+        paths = [_dir(tmp_path, f"g{i}") for i in range(20)]
+        ids = store.create_gallery_rows([(p, os.path.basename(p), "validating", "Main", i, None, None)
+                                         for i, p in enumerate(paths)])
+        assert ids == [_row_id(store, p) for p in paths]
+
+    def test_calling_from_the_save_thread_fails_loudly(self, store, tmp_path):
+        p = _dir(tmp_path, "g1")
+        future = store._executor.submit(lambda: store.create_gallery_row(p, "g1", "validating", "Main", 1))
+        with pytest.raises(RuntimeError, match="save thread"):
+            future.result(5)

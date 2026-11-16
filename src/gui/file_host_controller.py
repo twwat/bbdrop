@@ -5,6 +5,7 @@ showing detail dialogs, handling missing folders, and sibling gallery detection.
 """
 
 import os
+import queue
 import threading
 import traceback
 from typing import TYPE_CHECKING, Optional
@@ -25,6 +26,7 @@ class FileHostController(QObject):
         super().__init__()
         self._main_window = main_window
         self._db_id_to_path = {}
+        self._forget_queue = None
         removed = getattr(getattr(main_window, 'queue_manager', None), 'galleries_removed', None)
         if removed is not None:
             removed.connect(self._forget_galleries)
@@ -34,7 +36,17 @@ class FileHostController(QObject):
         for db_id in db_ids:
             self._db_id_to_path.pop(db_id, None)
 
-        def forget_archives():
+        # The archive lock can be held for minutes while a zip is built, so
+        # this never runs on the GUI thread: one reusable worker takes them in turn.
+        if self._forget_queue is None:
+            self._forget_queue = queue.Queue()
+            threading.Thread(target=self._forget_archives_worker, daemon=True,
+                             name="forget-archives").start()
+        self._forget_queue.put(list(db_ids))
+
+    def _forget_archives_worker(self) -> None:
+        while True:
+            db_ids = self._forget_queue.get()
             manager = get_archive_manager()
             for db_id in db_ids:
                 try:
@@ -43,16 +55,13 @@ class FileHostController(QObject):
                     log(f"Couldn't drop the cached archive for gallery {db_id}: {e}",
                         level="warning", category="file_hosts")
 
-        # The archive lock can be held for minutes while a zip is built
-        threading.Thread(target=forget_archives, daemon=True, name="forget-archives").start()
-
     def _refresh_file_host_widgets_for_db_id(self, db_id: int, gallery_path: str = ""):
         """Refresh file host widgets for a specific gallery ID - OPTIMIZED VERSION
 
         This method is called asynchronously via QTimer to avoid blocking signal emission.
         Prefer passing gallery_path (from the worker signal) — it is authoritative.
-        Resolving db_id against item.db_id is a legacy fallback only: item.db_id
-        is a predicted id that can diverge from the real galleries.id.
+        Resolving db_id against item.db_id is the fallback; item.db_id is the
+        database's own number (assigned when the gallery is added).
         """
         try:
             from src.gui.widgets.gallery_table import GalleryTableWidget
@@ -284,7 +293,7 @@ class FileHostController(QObject):
 
         The archive usually doesn't exist yet at queue time, so the name is
         predicted from the same row data the worker will read (gallery_fk and
-        galleries.name — never item.db_id, which can diverge). Size is shown
+        galleries.name). Size is shown
         only for a single file or an archive already built for another host.
         Never raises: logging must not block queueing.
         """

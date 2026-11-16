@@ -515,9 +515,8 @@ class ArtifactHandler(QObject):
         the fully-settled link set. Manual single-host completions still
         regen — they just land after the debounce window.
 
-        Prefer passing gallery_path (from the worker signal): resolving
-        db_id against item.db_id is unreliable because item.db_id is a
-        predicted id that can diverge from the real galleries.id.
+        Prefer passing gallery_path (from the worker signal); resolving
+        db_id against item.db_id (the database's own number) is the fallback.
 
         Must be called from the GUI thread (QTimer requires it).
         """

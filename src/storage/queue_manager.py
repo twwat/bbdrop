@@ -37,6 +37,13 @@ def _normalize_path(path: str) -> str:
     return os.path.normpath(path)
 
 
+@dataclass
+class AddResult:
+    """What add_items did: the paths it added, and why it added none if the database failed."""
+    added: List[str]
+    error: Optional[str]
+
+
 def queue_file_host_uploads_for_gallery(
     store,
     gallery_path: str,
@@ -1493,9 +1500,25 @@ class QueueManager(QObject):
         return item
     
     def add_item(self, path: str, name: str | None = None, template_name: str = "default", tab_name: str = "Main", image_host_id: str = "imx") -> bool:
-        """Add gallery to queue"""
-        path = _normalize_path(path)
-        log(f"DEBUG: QueueManager.add_item called with path={path}, tab_name={tab_name}, image_host_id={image_host_id}", level="debug", category="queue")
+        """Add one gallery to the queue. See add_items."""
+        return bool(self.add_items([path], name=name, template_name=template_name,
+                                   tab_name=tab_name, image_host_id=image_host_id).added)
+
+    def add_items(self, paths: List[str], name: str | None = None, template_name: str = "default",
+                  tab_name: str = "Main", image_host_id: str = "imx") -> "AddResult":
+        """Add galleries to the queue; the database assigns their numbers.
+
+        All rows are created in one database call, so adding many folders
+        costs one wait, and if the database can't do it the whole batch fails
+        once (``AddResult.error``) instead of once per folder. Folders already
+        in the queue are skipped. ``name`` applies only to a single path.
+        """
+        normalized: List[str] = []
+        for p in paths:
+            p = _normalize_path(p)
+            if p not in normalized:
+                normalized.append(p)
+        log(f"DEBUG: QueueManager.add_items called with {len(normalized)} path(s), tab_name={tab_name}, image_host_id={image_host_id}", level="debug", category="queue")
 
         # A tab's default template OVERRIDES whatever the caller chose — that
         # is the feature ("the tab default wins with no exceptions"), so it
@@ -1509,49 +1532,63 @@ class QueueManager(QObject):
             template_name = tab_default
 
         with QMutexLocker(self.mutex):
-            if path in self.items:
-                return False
-            order = self._next_order
-            self._next_order += 1
+            todo = [p for p in normalized if p not in self.items]
+            orders = {}
+            for p in todo:
+                orders[p] = self._next_order
+                self._next_order += 1
+        if not todo:
+            return AddResult([], None)
 
-        gallery_name = name or os.path.basename(path)
+        names = {p: (name if name and len(normalized) == 1 else os.path.basename(p)) for p in todo}
 
-        # The database assigns the gallery's number; BBDrop never guesses it.
+        # The database assigns each gallery's number; BBDrop never guesses it.
         # Outside the mutex: the write waits its turn on the store's save queue.
+        rows = [(p, names[p], QUEUE_STATE_VALIDATING, tab_name, orders[p], template_name, image_host_id)
+                for p in todo]
         try:
-            db_id = self.store.create_gallery_row(path, gallery_name, QUEUE_STATE_VALIDATING, tab_name, order)
+            db_ids = self.store.create_gallery_rows(rows)
         except Exception as e:
             reason = ("no answer from the database within 10 s"
                       if isinstance(e, concurrent.futures.TimeoutError) else (str(e) or type(e).__name__))
-            log(f"Could not add '{path}': the database didn't create its row ({reason})",
+            what = f"'{todo[0]}'" if len(todo) == 1 else f"{len(todo)} galleries (first: '{todo[0]}')"
+            log(f"Could not add {what}: the database didn't create the row ({reason})",
                 level="error", category="queue")
-            return False
+            return AddResult([], reason)
 
+        added: List[str] = []
         with QMutexLocker(self.mutex):
-            if path in self.items:          # added by another caller meanwhile
-                return False
-            log(f"DEBUG: Creating GalleryQueueItem for {gallery_name} ({path}) with tab_name={tab_name}...", level="debug", category="queue")
-            item = GalleryQueueItem(
-                path=path,
-                name=gallery_name,
-                status=QUEUE_STATE_VALIDATING,
-                insertion_order=order,
-                db_id=db_id,
-                added_time=time.time(),
-                template_name=template_name,
-                tab_name=tab_name,
-                image_host_id=image_host_id
-            )
-            
-            self.items[path] = item
-            self._update_status_count("", QUEUE_STATE_VALIDATING)
-            # Use QTimer to defer database save to prevent blocking GUI thread
-            self._schedule_debounced_save([path])
-            self._inc_version()
-        
-        self._scan_queue.put(path)
-        self._emit_scan_status()
+            for p, db_id in zip(todo, db_ids):
+                if p in self.items:          # added by another caller meanwhile
+                    continue
+                self.items[p] = GalleryQueueItem(
+                    path=p,
+                    name=names[p],
+                    status=QUEUE_STATE_VALIDATING,
+                    insertion_order=orders[p],
+                    db_id=db_id,
+                    added_time=time.time(),
+                    template_name=template_name,
+                    tab_name=tab_name,
+                    image_host_id=image_host_id
+                )
+                self._update_status_count("", QUEUE_STATE_VALIDATING)
+                added.append(p)
+            if added:
+                # Use QTimer to defer database save to prevent blocking GUI thread
+                self._schedule_debounced_save(added)
+                self._inc_version()
 
+        for p in added:
+            self._scan_queue.put(p)
+        if added:
+            self._emit_scan_status()
+        for p in added:
+            self._after_add(p, names[p], tab_name)
+        return AddResult(added, None)
+
+    def _after_add(self, path: str, gallery_name: str, tab_name: str) -> None:
+        """The 'added' hook and file-host 'added' triggers for one new gallery."""
         # Execute "added" hook in background
         from src.processing.hooks_executor import execute_gallery_hooks
         import threading
@@ -1605,8 +1642,7 @@ class QueueManager(QObject):
         except Exception as e:
             log(f"Error checking file host triggers on gallery added: {e}", level="error", category="file_hosts")
 
-        return True
-    
+
     def start_item(self, path: str) -> bool:
         """Queue an item for upload"""
         with QMutexLocker(self.mutex):

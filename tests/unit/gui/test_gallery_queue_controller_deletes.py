@@ -104,3 +104,23 @@ class TestForgetRemovedNumbers:
         from src.processing.artifact_handler import ArtifactHandler
         handler = ArtifactHandler(SimpleNamespace(get_item=lambda p: None), {})
         handler.shutdown()
+
+
+@pytest.mark.unit
+class TestForgetWorker:
+
+    def test_removals_reuse_one_worker_thread(self, qtbot):
+        from src.gui.file_host_controller import FileHostController
+        qm = _QM()
+        mw = Mock()
+        mw.queue_manager = qm
+        am = Mock()
+        threads = []
+        am.forget_gallery.side_effect = lambda i: threads.append(threading.current_thread())
+        with patch("src.gui.file_host_controller.get_archive_manager", return_value=am):
+            fhc = FileHostController(mw)       # kept alive: its slot receives the signal
+            for i in range(3):
+                qm.galleries_removed.emit([i])
+            qtbot.waitUntil(lambda: len(threads) == 3, timeout=3000)
+        assert len({id(t) for t in threads}) == 1
+        assert fhc._forget_queue is not None

@@ -7,7 +7,11 @@ MixedMediaDialog for mixed content, respects QSettings remembered choices,
 and that the add methods propagate media_type to queue items.
 """
 
+import os
+
 import pytest
+
+from src.storage.queue_manager import AddResult
 from unittest.mock import Mock, patch, MagicMock, call
 
 from PyQt6.QtCore import QMutex
@@ -295,7 +299,7 @@ class TestAddSingleFolderMediaType:
             GalleryQueueItem(path="/test/videos", media_type="video"),  # _add_gallery_to_table
         ]
         mock_main_window.queue_manager._detect_media_type.return_value = "video"
-        mock_main_window.queue_manager.add_item.return_value = True
+        mock_main_window.queue_manager.add_items.return_value = AddResult([os.path.normpath("/test/videos")], None)
 
         with patch("src.gui.gallery_queue_controller.log"), \
              patch("src.gui.gallery_queue_controller.QTimer"):
@@ -315,7 +319,7 @@ class TestAddSingleFolderMediaType:
             item,  # _add_gallery_to_table
         ]
         mock_main_window.queue_manager._detect_media_type.return_value = "image"
-        mock_main_window.queue_manager.add_item.return_value = True
+        mock_main_window.queue_manager.add_items.return_value = AddResult([os.path.normpath("/test/images")], None)
 
         with patch("src.gui.gallery_queue_controller.log"), \
              patch("src.gui.gallery_queue_controller.QTimer"):
@@ -356,7 +360,7 @@ class TestAddSingleFolderMediaType:
             item,  # _apply_media_type
             item,  # _add_gallery_to_table
         ]
-        mock_main_window.queue_manager.add_item.return_value = True
+        mock_main_window.queue_manager.add_items.return_value = AddResult([os.path.normpath("/test/mixed")], None)
 
         with patch("src.gui.gallery_queue_controller.log"), \
              patch("src.gui.gallery_queue_controller.QTimer"):
@@ -409,7 +413,7 @@ class TestAddMultipleFoldersMediaType:
     ):
         """Each folder in a multi-add batch gets its own media type detection."""
         mock_main_window.queue_manager._detect_media_type.side_effect = ["image", "video"]
-        mock_main_window.queue_manager.add_item.return_value = True
+        mock_main_window.queue_manager.add_items.return_value = AddResult([os.path.normpath("/test/images"), os.path.normpath("/test/videos")], None)
 
         item_images = GalleryQueueItem(path="/test/images", media_type="image")
         item_videos = GalleryQueueItem(path="/test/videos", media_type="image")
@@ -443,7 +447,7 @@ class TestAddMultipleFoldersMediaType:
     ):
         """Folders going through the replacement path also get media type detection."""
         mock_main_window.queue_manager._detect_media_type.return_value = "video"
-        mock_main_window.queue_manager.add_item.return_value = True
+        mock_main_window.queue_manager.add_items.return_value = AddResult([os.path.normpath("/test/replaced")], None)
 
         item = GalleryQueueItem(path="/test/replaced", media_type="image")
         mock_main_window.queue_manager.get_item.side_effect = [
