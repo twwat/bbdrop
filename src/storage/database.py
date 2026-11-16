@@ -218,7 +218,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     row = cur.fetchone()
     stored_version = int(row[0]) if row else 0
 
-    _upgrade_problems[db_path] = []
+    _upgrade_problems[_problem_key(db_path)] = []
     if stored_version < _SCHEMA_VERSION:
         _run_migrations(conn)
         conn.execute(
@@ -230,7 +230,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # failure is retried at the next start without re-running any migration.
     problem = _fix_galleries_check(conn, db_path)
     if problem:
-        _upgrade_problems[db_path].append(problem)
+        _upgrade_problems[_problem_key(db_path)].append(problem)
 
     # Mark this database as initialized to skip future calls within this process
     # (also after a problem: the other callers must not repeat the work).
@@ -261,9 +261,13 @@ def _fix_galleries_check(conn: sqlite3.Connection, db_path: str) -> Optional[str
     return None
 
 
+def _problem_key(db_path: str) -> str:
+    return os.path.normcase(os.path.abspath(db_path)) if db_path else ""
+
+
 def get_upgrade_problems(db_path: str) -> List[str]:
     """Problems recorded when this database's schema was last brought up to date."""
-    return list(_upgrade_problems.get(db_path, []))
+    return list(_upgrade_problems.get(_problem_key(db_path), []))
 
 
 def _run_migrations(conn: sqlite3.Connection) -> None:

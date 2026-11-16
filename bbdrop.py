@@ -276,6 +276,12 @@ def main():
                     splash.finish_and_hide()
                     return
 
+            # One-time database upgrade, before anything else opens the
+            # database. A failure only warns; BBDrop starts either way.
+            splash.set_status("Checking database")
+            from src.gui.dialogs.database_upgrade_gate import run_database_upgrade_gate
+            run_database_upgrade_gate(splash=splash)
+
             splash.set_status("Creating main window")
 
             # Create main window (pass splash for progress updates)
