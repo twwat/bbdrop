@@ -417,15 +417,37 @@ class TestGalleriesCheckFix:
         # Migration 19 (random gallery_id for empty ones) didn't run a second time
         assert _q(db, "SELECT gallery_id FROM galleries WHERE id=2")[0][0] == gallery_id_after_first
 
-    def test_check_fix_text_mismatch_makes_no_backup(self, tmp_path):
+    def test_table_without_status_check_needs_no_fix(self, tmp_path):
         db = tmp_path / "odd.db"
         c = _raw(db)
-        # An old table whose status column has no CHECK at all: nothing to substitute
+        # An old table whose status column has no CHECK at all: nothing to fix
         c.execute(re.sub(r"CHECK\s*\(status IN \([^)]*\)\)", "", PRE_CHECK_FIX_SQL))
         c.close()
         key = _start(str(db))
-        assert get_upgrade_problems(key)
+        assert get_upgrade_problems(key) == []
         assert not (tmp_path / "backups").exists()
 
     def test_problems_are_kept_per_database(self, tmp_path):
         assert get_upgrade_problems(str(tmp_path / "never-opened.db")) == []
+
+
+@pytest.mark.unit
+class TestFailedUpgradeLeavesNoBackups:
+
+    def test_two_failed_starts_leave_no_backup(self, old_db, tmp_path, monkeypatch):
+        def fail(conn, sql, expect):
+            raise UpgradeError("another program is using the database (database is locked)")
+
+        monkeypatch.setattr(db_upgrade, "rebuild_galleries_table", fail)
+        for _ in range(2):
+            with pytest.raises(UpgradeError) as info:
+                upgrade_galleries_autoincrement(old_db)
+            assert info.value.backup_path is None
+        assert list((tmp_path / "backups").glob("*.db")) == []
+
+    def test_failed_check_fix_leaves_no_backup(self, tmp_path, monkeypatch):
+        db = _pre_check_fix_db(tmp_path)
+        monkeypatch.setattr(db_upgrade, "rebuild_galleries_table",
+                            lambda conn, sql, expect: (_ for _ in ()).throw(UpgradeError("boom")))
+        _start(db)
+        assert list((tmp_path / "backups").glob("*.db")) == []

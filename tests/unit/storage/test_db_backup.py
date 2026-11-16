@@ -79,7 +79,7 @@ class TestBackupDatabase:
             backup_database(populated_db, "test", dest_dir=bad)
 
     def test_count_mismatch_raises_and_deletes_partial(self, populated_db, tmp_path, monkeypatch):
-        real = db_backup._table_counts
+        real = db_backup.table_counts
         calls = []
 
         def lying_counts(conn):
@@ -89,7 +89,7 @@ class TestBackupDatabase:
                 counts["galleries"] += 1
             return counts
 
-        monkeypatch.setattr(db_backup, "_table_counts", lying_counts)
+        monkeypatch.setattr(db_backup, "table_counts", lying_counts)
         with pytest.raises(BackupError, match="galleries"):
             backup_database(populated_db, "test", dest_dir=tmp_path / "b")
         assert list((tmp_path / "b").glob("*.db")) == []

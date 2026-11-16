@@ -32,7 +32,7 @@ class BackupError(Exception):
     """The backup could not be made or did not check out; the message says why."""
 
 
-def _table_counts(conn: sqlite3.Connection) -> Dict[str, int]:
+def table_counts(conn: sqlite3.Connection) -> Dict[str, int]:
     """Row counts of galleries and every linked table that exists."""
     present = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     return {
@@ -40,6 +40,11 @@ def _table_counts(conn: sqlite3.Connection) -> Dict[str, int]:
         for table in ("galleries",) + LINKED_TABLES
         if table in present
     }
+
+
+def remove_backup(path: Path) -> None:
+    """Delete a backup file (and any journal files next to it)."""
+    _remove_file(path)
 
 
 def _remove_file(path: Path) -> None:
@@ -77,7 +82,7 @@ def backup_database(db_path: str, reason: str, dest_dir: Optional[Path] = None) 
 
         # Counts and copy from the same snapshot: hold a read transaction
         source.execute("BEGIN")
-        expected = _table_counts(source)
+        expected = table_counts(source)
         source.backup(copy)
         source.execute("COMMIT")
 
@@ -85,7 +90,7 @@ def backup_database(db_path: str, reason: str, dest_dir: Optional[Path] = None) 
         integrity = copy.execute("PRAGMA integrity_check").fetchall()
         if integrity != [("ok",)]:
             raise BackupError(f"the backup failed SQLite's integrity check: {integrity[:3]}")
-        actual = _table_counts(copy)
+        actual = table_counts(copy)
         if actual != expected:
             differing = sorted(t for t in set(expected) | set(actual)
                                if expected.get(t) != actual.get(t))

@@ -23,7 +23,7 @@ from typing import Optional
 from src.storage.database import (
     GALLERIES_STATUS_CHECK, _connect, _ensure_schema, get_upgrade_problems,
 )
-from src.storage.db_backup import LINKED_TABLES, BackupError, backup_database
+from src.storage.db_backup import BackupError, backup_database, remove_backup, table_counts
 from src.utils.logger import log
 
 
@@ -60,15 +60,6 @@ def _as_galleries_new(sql: str) -> str:
 
 def _foreign_key_problems(conn: sqlite3.Connection) -> list:
     return conn.execute("PRAGMA foreign_key_check").fetchall()
-
-
-def _present_linked_tables(conn: sqlite3.Connection) -> list:
-    present = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    return [t for t in LINKED_TABLES if t in present]
-
-
-def _linked_counts(conn: sqlite3.Connection, tables: list) -> dict:
-    return {t: conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
 
 
 def rebuild_galleries_table(conn: sqlite3.Connection, new_create_sql: str, expect: str) -> None:
@@ -111,15 +102,14 @@ def rebuild_galleries_table(conn: sqlite3.Connection, new_create_sql: str, expec
         new_count = conn.execute("SELECT COUNT(*) FROM galleries_new").fetchone()[0]
         if old_count != new_count:
             raise UpgradeError(f"the gallery count changed ({old_count} → {new_count})")
-        linked = _present_linked_tables(conn)
-        linked_before = _linked_counts(conn, linked)
+        linked_before = table_counts(conn)          # galleries + the linked tables present
 
         conn.execute("DROP TABLE galleries")
         conn.execute("ALTER TABLE galleries_new RENAME TO galleries")
         for sql in index_sql:
             conn.execute(sql)
 
-        linked_after = _linked_counts(conn, linked)
+        linked_after = table_counts(conn)
         if linked_after != linked_before:
             raise UpgradeError(f"linked records changed ({linked_before} → {linked_after})")
         if _foreign_key_problems(conn) != before_fk:
@@ -183,13 +173,11 @@ def upgrade_galleries_autoincrement(db_path: str) -> Optional[Path]:
         new_sql = _substitute_once(r'\bid\s+INTEGER\s+PRIMARY\s+KEY\b', 'id INTEGER PRIMARY KEY AUTOINCREMENT',
                                    new_sql, "id column")
         backup_path = backup_database(db_path, "before-autoincrement")
-        rebuild_galleries_table(conn, new_sql, expect="AUTOINCREMENT")
+        _rebuild_or_discard_backup(conn, new_sql, "AUTOINCREMENT", backup_path)
         log("Galleries table upgraded: gallery numbers are never reused from now on",
             level="info", category="database")
         return backup_path
-    except UpgradeError as e:
-        if e.backup_path is None:
-            e.backup_path = backup_path
+    except UpgradeError:
         raise
     except BackupError as e:
         raise UpgradeError(str(e)) from e
@@ -210,5 +198,23 @@ def fix_galleries_check_constraint(conn: sqlite3.Connection, db_path: str, store
     new_sql = _substitute_once(r"CHECK\s*\(\s*status\s+IN\s*\([^)]*\)\s*\)", GALLERIES_STATUS_CHECK,
                                new_sql, "status CHECK")
     backup_path = backup_database(db_path, "before-galleries-check-fix")
-    rebuild_galleries_table(conn, new_sql, expect="scan_failed")
+    _rebuild_or_discard_backup(conn, new_sql, "scan_failed", backup_path)
     return backup_path
+
+
+def _rebuild_or_discard_backup(conn: sqlite3.Connection, new_sql: str, expect: str, backup_path: Path) -> None:
+    """Rebuild; if it rolled back (the database is unchanged), delete the now-useless backup.
+
+    Otherwise a failure that repeats at every start would leave a full
+    database copy behind each time.
+    """
+    before = _stored_galleries_sql(conn)
+    try:
+        rebuild_galleries_table(conn, new_sql, expect=expect)
+    except UpgradeError:
+        if not conn.in_transaction and _stored_galleries_sql(conn) == before:
+            remove_backup(backup_path)
+        else:
+            log(f"Galleries rebuild failed and the database may have changed; keeping the backup {backup_path}",
+                level="error", category="database")
+        raise
