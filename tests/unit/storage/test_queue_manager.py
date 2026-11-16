@@ -17,6 +17,7 @@ Tests cover:
 import pytest
 import queue
 import os
+import itertools
 import tempfile
 import time
 import threading
@@ -68,6 +69,8 @@ def mock_store():
     # the caller's template_name. None is the production default (no tab
     # default set == "None (Current selection)").
     store.get_tab_default_template.return_value = None
+    ids = itertools.count(1)
+    store.create_gallery_row.side_effect = lambda *a, **k: next(ids)
     return store
 
 
@@ -1534,3 +1537,27 @@ class TestResetClearsUploadedImages:
         queue_manager.reset_gallery_complete(path)
 
         mock_store.clear_uploaded_images.assert_called_once_with(path)
+
+
+@pytest.mark.unit
+class TestAddItemDatabaseFailure:
+
+    def test_row_creation_failure_does_not_add_gallery(self, queue_manager, mock_store, temp_dir):
+        import sqlite3
+        mock_store.create_gallery_row.side_effect = sqlite3.OperationalError("disk I/O error")
+        p = os.path.join(temp_dir, "g1")
+        os.mkdir(p)
+        with patch("src.storage.queue_manager.log") as log:
+            assert queue_manager.add_item(p) is False
+        assert os.path.normpath(p) not in queue_manager.items
+        errors = " ".join(str(c.args[0]) for c in log.call_args_list if c.kwargs.get("level") == "error")
+        assert os.path.normpath(p) in errors and "disk I/O error" in errors
+
+    def test_row_creation_timeout_says_so(self, queue_manager, mock_store, temp_dir):
+        import concurrent.futures
+        mock_store.create_gallery_row.side_effect = concurrent.futures.TimeoutError()
+        p = os.path.join(temp_dir, "g1")
+        os.mkdir(p)
+        with patch("src.storage.queue_manager.log") as log:
+            assert queue_manager.add_item(p) is False
+        assert any("no answer from the database within 10 s" in str(c.args[0]) for c in log.call_args_list)

@@ -1077,7 +1077,7 @@ class QueueStore:
                   total_size, scan_complete, uploaded_bytes, final_kibps, gallery_id, gallery_url,
                   insertion_order, failed_files, tab_name]
 
-        # If db_id is provided (predicted), insert with explicit ID
+        # If db_id is provided (the database's own number), keep it explicitly
         if db_id is not None:
             columns.insert(0, 'id')
             values.insert(0, db_id)
@@ -1351,17 +1351,6 @@ class QueueStore:
                 }
                 items.append(item)
             return items
-
-    def get_max_gallery_id(self) -> int:
-        """Return the highest gallery id in the database, or 0 if empty."""
-        try:
-            with _ConnectionContext(self.db_path) as conn:
-                _ensure_schema(conn)
-                cur = conn.execute("SELECT MAX(id) FROM galleries")
-                row = cur.fetchone()
-                return int(row[0]) if row and row[0] is not None else 0
-        except Exception:
-            return 0
 
     def delete_by_status(self, statuses: Iterable[str]) -> int:
         with _ConnectionContext(self.db_path) as conn:

@@ -4,6 +4,7 @@ Tests for path normalization in QueueManager.
 Verifies that trailing slashes, dot segments, and other path variants
 are normalized on entry so that duplicate paths are correctly detected.
 """
+import itertools
 
 import os
 import queue
@@ -30,6 +31,8 @@ def mock_store():
     # add_item consults this; a bare Mock() would return a truthy
     # child Mock and be used as a per-tab default template override.
     store.get_tab_default_template.return_value = None
+    _ids = itertools.count(1)
+    store.create_gallery_row.side_effect = lambda *a, **k: next(_ids)
     store.load_all_items.return_value = []
     store.bulk_upsert.return_value = None
     store.bulk_upsert_async.return_value = None

@@ -3,6 +3,7 @@ Queue Manager for BBDrop application.
 Manages the gallery upload queue with persistence and state tracking.
 """
 
+import concurrent.futures
 import os
 import time
 import threading
@@ -244,7 +245,6 @@ class QueueManager(QObject):
         self.settings = QSettings("BBDropUploader", "QueueManager")
         self.store = QueueStore()
         self._next_order = 0
-        self._next_db_id = 1  # Track next database ID for predictive assignment
         self._version = 0
         
         # Batch mode for deferred database saves
@@ -1406,13 +1406,6 @@ class QueueManager(QObject):
         except Exception:
             queue_data = []
         
-        # Ensure _next_db_id accounts for ALL rows in DB (including
-        # orphans we skip below) to prevent id collisions on insert.
-        try:
-            max_id = self.store.get_max_gallery_id()
-            self._next_db_id = max(self._next_db_id, max_id + 1)
-        except Exception:
-            pass
 
         for data in queue_data:
             path = _normalize_path(data.get('path', ''))
@@ -1426,9 +1419,6 @@ class QueueManager(QObject):
             # Create item from data
             item = self._dict_to_item(data)
             self._next_order = max(self._next_order, item.insertion_order + 1)
-            # Track next db_id for predictive assignment to new galleries
-            if item.db_id:
-                self._next_db_id = max(self._next_db_id, item.db_id + 1)
             self.items[path] = item
         
         self._rebuild_status_counts()
@@ -1518,22 +1508,37 @@ class QueueManager(QObject):
         with QMutexLocker(self.mutex):
             if path in self.items:
                 return False
+            order = self._next_order
+            self._next_order += 1
 
-            gallery_name = name or os.path.basename(path)
+        gallery_name = name or os.path.basename(path)
+
+        # The database assigns the gallery's number; BBDrop never guesses it.
+        # Outside the mutex: the write waits its turn on the store's save queue.
+        try:
+            db_id = self.store.create_gallery_row(path, gallery_name, QUEUE_STATE_VALIDATING, tab_name, order)
+        except Exception as e:
+            reason = ("no answer from the database within 10 s"
+                      if isinstance(e, concurrent.futures.TimeoutError) else (str(e) or type(e).__name__))
+            log(f"Could not add '{path}': the database didn't create its row ({reason})",
+                level="error", category="queue")
+            return False
+
+        with QMutexLocker(self.mutex):
+            if path in self.items:          # added by another caller meanwhile
+                return False
             log(f"DEBUG: Creating GalleryQueueItem for {gallery_name} ({path}) with tab_name={tab_name}...", level="debug", category="queue")
             item = GalleryQueueItem(
                 path=path,
                 name=gallery_name,
                 status=QUEUE_STATE_VALIDATING,
-                insertion_order=self._next_order,
-                db_id=self._next_db_id,  # Pre-assign predicted database ID
+                insertion_order=order,
+                db_id=db_id,
                 added_time=time.time(),
                 template_name=template_name,
                 tab_name=tab_name,
                 image_host_id=image_host_id
             )
-            self._next_order += 1
-            self._next_db_id += 1  # Increment for next gallery
             
             self.items[path] = item
             self._update_status_count("", QUEUE_STATE_VALIDATING)

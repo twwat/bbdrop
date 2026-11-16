@@ -141,3 +141,131 @@ class TestCreateGalleryRow:
         gid = store.create_gallery_row(p, "g1", "validating", "Main", 1)
         store.add_file_host_upload(gallery_path=p, host_name="katfile")
         assert _fk_for(store, "katfile") == gid and _row_count(store) == 1
+
+
+# ------------------------------------------------ QueueManager.add_item
+
+from unittest.mock import Mock, patch                            # noqa: E402
+
+from src.core.constants import QUEUE_STATE_READY                  # noqa: E402
+from src.storage.queue_manager import QueueManager               # noqa: E402
+
+
+def _stop(manager):
+    manager._scan_worker_running = False
+    try:
+        manager._scan_queue.put(None, timeout=0.1)
+    except Exception:
+        pass
+    if manager._scan_worker and manager._scan_worker.is_alive():
+        manager._scan_worker.join(timeout=3.0)
+
+
+@pytest.fixture
+def config():
+    cfg = Mock()
+    cfg.get_hosts_by_trigger.return_value = {}
+    with patch("src.core.file_host_config.get_config_manager", return_value=cfg), \
+            patch("src.processing.hooks_executor.execute_gallery_hooks", return_value={}):
+        yield cfg
+
+
+@pytest.fixture
+def make_manager(store, config):
+    built = []
+
+    def make(with_save=False):
+        with patch("src.storage.queue_manager.QueueStore", return_value=store), \
+                patch("src.storage.queue_manager.QSettings"):
+            m = QueueManager()
+        if not with_save:
+            m._schedule_debounced_save = lambda paths: None
+        built.append(m)
+        return m
+
+    yield make
+    for m in built:
+        _stop(m)
+
+
+@pytest.fixture
+def manager(make_manager):
+    return make_manager()
+
+
+def _item(manager, p):
+    return manager.items[os.path.normpath(p)]
+
+
+@pytest.mark.unit
+class TestAddItemTakesTheDatabaseNumber:
+
+    def test_added_gallery_number_is_the_database_row_id(self, manager, store, tmp_path):
+        store.create_gallery_row(_dir(tmp_path, "other"), "other", "ready", "Main", 1)
+        p = _dir(tmp_path, "g1")
+        assert manager.add_item(p)
+        assert _item(manager, p).db_id == _row_id(store, p)
+
+    def test_added_trigger_file_host_row_points_at_the_same_number(self, manager, store, tmp_path, config):
+        host = Mock()
+        host.name = "Katfile"
+        config.get_hosts_by_trigger.return_value = {"katfile": host}
+        store.create_gallery_row(_dir(tmp_path, "other"), "other", "ready", "Main", 1)
+        p = _dir(tmp_path, "g1")
+        assert manager.add_item(p)
+        assert _fk_for(store, "katfile") == _item(manager, p).db_id
+
+    def test_delayed_save_after_trigger_add_keeps_the_number(self, make_manager, store, tmp_path, config):
+        manager = make_manager(with_save=True)
+        host = Mock()
+        host.name = "Katfile"
+        config.get_hosts_by_trigger.return_value = {"katfile": host}
+        store.create_gallery_row(_dir(tmp_path, "other"), "other", "ready", "Main", 1)
+        p = _dir(tmp_path, "g1")
+        assert manager.add_item(p)
+        with patch("src.storage.database.log") as db_log:
+            manager.save_persistent_queue([os.path.normpath(p)])
+            store._executor.submit(lambda: None).result()
+        assert not any("Upsert failed" in str(c.args[0]) for c in db_log.call_args_list)
+        assert _item(manager, p).db_id == _row_id(store, p)
+        assert _row_count(store) == 2
+
+    def test_batch_of_50_numbers_match_and_are_distinct(self, manager, store, tmp_path):
+        store.create_gallery_row(_dir(tmp_path, "other"), "other", "ready", "Main", 1)
+        paths = [_dir(tmp_path, f"g{i}") for i in range(50)]
+        assert all(manager.add_item(p) for p in paths)
+        ids = [_item(manager, p).db_id for p in paths]
+        assert ids == [_row_id(store, p) for p in paths] and len(set(ids)) == 50
+
+    def test_remove_then_readd_leaves_one_matching_row(self, manager, store, tmp_path):
+        p = _dir(tmp_path, "g1")
+        manager.add_item(p)
+        _item(manager, p).status = QUEUE_STATE_READY
+        assert manager.remove_item(p) and manager.add_item(p)
+        store._executor.submit(lambda: None).result()
+        assert _row_count(store) == 1
+        assert _item(manager, p).db_id == _row_id(store, p)
+
+    def test_removed_number_is_not_given_to_the_next_gallery(self, manager, store, tmp_path):
+        a, b = _dir(tmp_path, "a"), _dir(tmp_path, "b")
+        manager.add_item(a)
+        first = _item(manager, a).db_id
+        _item(manager, a).status = QUEUE_STATE_READY
+        manager.remove_item(a)
+        store._executor.submit(lambda: None).result()
+        manager.add_item(b)
+        assert _item(manager, b).db_id != first
+
+    def test_folder_with_leftover_row_gets_that_rows_number(self, make_manager, store, tmp_path):
+        p = str(tmp_path / "g1")                                   # folder doesn't exist yet
+        store.create_gallery_row(_dir(tmp_path, "other"), "other", "ready", "Main", 1)
+        leftover = store.create_gallery_row(p, "g1", "ready", "Main", 2)
+        manager = make_manager()                                   # load skips the missing folder
+        os.mkdir(p)
+        assert manager.add_item(p)
+        assert _item(manager, p).db_id == leftover
+
+    def test_adding_same_folder_twice_keeps_one_row(self, manager, store, tmp_path):
+        p = _dir(tmp_path, "g1")
+        assert manager.add_item(p) and not manager.add_item(p)
+        assert _row_count(store) == 1
