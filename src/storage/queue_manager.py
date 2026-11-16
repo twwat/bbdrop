@@ -229,6 +229,9 @@ class QueueManager(QObject):
     status_changed = pyqtSignal(str, str, str)  # path, old_status, new_status
     scan_status_changed = pyqtSignal(int, int)  # queue_size, items_pending
     queue_loaded = pyqtSignal()
+    # Database numbers of galleries just removed: anything held in memory
+    # under them must be forgotten, so a reused number can't pick it up
+    galleries_removed = pyqtSignal(list)
     log_message = pyqtSignal(str)
     # Internal: carries (callable, delay_ms) to the GUI thread. See _call_on_main.
     _main_thread_call = pyqtSignal(object)
@@ -1690,26 +1693,41 @@ class QueueManager(QObject):
     
     def remove_item(self, path: str) -> bool:
         """Remove item from queue"""
-        path = _normalize_path(path)
+        return bool(self.remove_items([path]))
+
+    def remove_items(self, paths: List[str]) -> List[str]:
+        """Take galleries out of the queue and queue their database delete at once.
+
+        The one place galleries are removed. Uploading galleries are skipped.
+        The delete is queued immediately, so a re-add of the same folder always
+        lands after it. Emits galleries_removed with the removed numbers.
+        Returns the removed (normalised) paths.
+        """
+        removed: List[str] = []
+        removed_ids: List[int] = []
         with QMutexLocker(self.mutex):
-            if path not in self.items:
-                return False
-            
-            if self.items[path].status == QUEUE_STATE_UPLOADING:
-                return False
-            
-            old_status = self.items[path].status
-            self._update_status_count(old_status, "")
-            del self.items[path]
-            self._renumber_items()
-            self._inc_version()
-        
-        try:
-            self.store._executor.submit(self.store.delete_by_paths, [path])
-        except (RuntimeError, AttributeError):
-            pass
-        
-        return True
+            for path in paths:
+                path = _normalize_path(path)
+                item = self.items.get(path)
+                if item is None or item.status == QUEUE_STATE_UPLOADING:
+                    continue
+                self._update_status_count(item.status, "")
+                del self.items[path]
+                removed.append(path)
+                if item.db_id:
+                    removed_ids.append(item.db_id)
+            if removed:
+                self._renumber_items()
+                self._inc_version()
+
+        if removed:
+            try:
+                self.store._executor.submit(self.store.delete_by_paths, removed)
+            except (RuntimeError, AttributeError):
+                pass
+            if removed_ids:
+                self.galleries_removed.emit(removed_ids)
+        return removed
     
     def get_all_items(self) -> List[GalleryQueueItem]:
         """Get all items sorted by order"""

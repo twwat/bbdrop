@@ -288,6 +288,22 @@ class ArchiveManager:
                 level="info", category="file_hosts")
         return (deleted, freed)
 
+    def forget_gallery(self, db_id: int) -> None:
+        """A gallery was removed: drop its cached archive unless a host is using it.
+
+        Unknown ids are ignored silently. An archive still referenced is left
+        for the upload worker, which cleans it once nothing is pending.
+        """
+        with self.lock:
+            entry = self.archive_cache.get(db_id)
+            if entry is None:
+                return
+            paths, ref_count = entry
+            if ref_count > 0:
+                return
+            self._delete_paths(paths)
+            del self.archive_cache[db_id]
+
     def cleanup_gallery(self, gallery_id: int) -> None:
         """Force cleanup of archive for a gallery."""
         self.release_archive(gallery_id, force_delete=True)

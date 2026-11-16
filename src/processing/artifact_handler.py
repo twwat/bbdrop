@@ -272,6 +272,18 @@ class ArtifactHandler(QObject):
         self._regen_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix='bbcode-regen'
         )
+        removed = getattr(queue_manager, 'galleries_removed', None)
+        if removed is not None:
+            removed.connect(self._forget_galleries)
+
+    def _forget_galleries(self, db_ids: list) -> None:
+        """Removed galleries: drop their lookups and any pending BBCode regeneration."""
+        for db_id in db_ids:
+            self._db_id_to_path.pop(db_id, None)
+            timer = self._pending_regen_timers.pop(db_id, None)
+            if timer is not None:
+                timer.stop()
+                timer.deleteLater()
 
     def regenerate_bbcode_for_gallery(self, gallery_path: str, force: bool = False):
         """Regenerate BBCode for a gallery using its current template.

@@ -772,15 +772,9 @@ class GalleryQueueController(QObject):
         log(f"Clearing (user confirmed): completed={count_completed}, failed={count_failed}",
             category="queue", level="debug")
 
-        # Remove from queue manager
-        removed_paths = []
-        for path in comp_paths:
-            with QMutexLocker(mw.queue_manager.mutex):
-                if path in mw.queue_manager.items:
-                    del mw.queue_manager.items[path]
-                    removed_paths.append(path)
-                    log(f"Removed item (user confirmed): {os.path.basename(path)}",
-                        category="queue", level="debug")
+        # Remove from the queue; the database delete is queued at once, so a
+        # re-add of the same folder can't be wiped by a late delete
+        removed_paths = mw.queue_manager.remove_items(comp_paths)
 
         if not removed_paths:
             log(f"No items actually removed", level="info", category="queue")
@@ -791,18 +785,6 @@ class GalleryQueueController(QObject):
 
         # Completion callback
         def on_clear_complete():
-            # Renumber remaining items
-            mw.queue_manager._renumber_items()
-
-            # Delete from database
-            try:
-                mw.queue_manager.store._executor.submit(
-                    mw.queue_manager.store.delete_by_paths, removed_paths
-                )
-            except Exception as e:
-                log(f"Exception while deleting from database: {e}",
-                    level="error", category="database")
-
             # Update button counts and progress
             QTimer.singleShot(0, mw.progress_tracker._update_counts_and_progress)
 
@@ -865,30 +847,15 @@ class GalleryQueueController(QObject):
             log(f"User cancelled delete", level="debug", category="ui")
             return
 
-        # Remove from queue manager first (filter out uploading items)
-        removed_paths = []
+        # Remove from the queue (uploading galleries are skipped); the database
+        # delete is queued at once, so a re-add can't be wiped by a late delete
         log(f"Attempting to delete {len(selected_paths)} paths",
             level="debug", category="queue")
-
+        removed_paths = mw.queue_manager.remove_items(selected_paths)
         for path in selected_paths:
-            # Check if item is currently uploading
-            item = mw.queue_manager.get_item(path)
-            if item:
-                if item.status == "uploading":
-                    log(f"Skipping uploading item: {path}")
-                    continue
-            else:
-                log(f"Item not found in queue manager: {path}",
+            if os.path.normpath(path) not in removed_paths:
+                log(f"Not deleted (uploading or not in the queue): {path}",
                     level="debug", category="queue")
-                continue
-
-            # Remove from memory
-            with QMutexLocker(mw.queue_manager.mutex):
-                if path in mw.queue_manager.items:
-                    del mw.queue_manager.items[path]
-                    removed_paths.append(path)
-                    log(f"Deleted: {os.path.basename(path)}",
-                        category="queue", level="debug")
 
         if not removed_paths:
             log(f"No items removed (all were uploading or not found)",
@@ -897,18 +864,6 @@ class GalleryQueueController(QObject):
 
         # Completion callback to run after batch removal finishes
         def on_deletion_complete():
-            # Renumber remaining items
-            mw.queue_manager._renumber_items()
-
-            # Delete from database to prevent reloading
-            try:
-                mw.queue_manager.store._executor.submit(
-                    mw.queue_manager.store.delete_by_paths, removed_paths
-                )
-            except Exception as e:
-                log(f"Exception deleting from database: {e}",
-                    level="error", category="database")
-
             # Update button counts and progress
             QTimer.singleShot(0, mw.progress_tracker._update_counts_and_progress)
 

@@ -1561,3 +1561,44 @@ class TestAddItemDatabaseFailure:
         with patch("src.storage.queue_manager.log") as log:
             assert queue_manager.add_item(p) is False
         assert any("no answer from the database within 10 s" in str(c.args[0]) for c in log.call_args_list)
+
+
+def _two_added_ready_galleries(qm, temp_dir):
+    paths = []
+    for name in ("ra", "rb"):
+        p = os.path.join(temp_dir, name)
+        os.mkdir(p)
+        assert qm.add_item(p)
+        p = os.path.normpath(p)
+        qm.items[p].status = QUEUE_STATE_READY
+        paths.append(p)
+    return paths
+
+
+@pytest.mark.unit
+class TestRemoveItems:
+
+    def test_remove_items_removes_and_queues_one_delete(self, queue_manager, mock_store, temp_dir):
+        a, b = _two_added_ready_galleries(queue_manager, temp_dir)
+        mock_store._executor.submit.reset_mock()
+        assert queue_manager.remove_items([a, b]) == [a, b]
+        mock_store._executor.submit.assert_called_once_with(mock_store.delete_by_paths, [a, b])
+
+    def test_remove_items_signals_the_removed_numbers(self, queue_manager, mock_store, temp_dir):
+        a, b = _two_added_ready_galleries(queue_manager, temp_dir)
+        ids = [queue_manager.items[a].db_id, queue_manager.items[b].db_id]
+        got = []
+        queue_manager.galleries_removed.connect(got.append)
+        queue_manager.remove_items([a, b])
+        assert got == [ids]
+
+    def test_remove_items_skips_uploading(self, queue_manager, mock_store, temp_dir):
+        a, b = _two_added_ready_galleries(queue_manager, temp_dir)
+        queue_manager.items[a].status = QUEUE_STATE_UPLOADING
+        assert queue_manager.remove_items([a, b]) == [b] and a in queue_manager.items
+
+    def test_remove_item_uses_remove_items(self, queue_manager, mock_store, temp_dir):
+        a, _ = _two_added_ready_galleries(queue_manager, temp_dir)
+        assert queue_manager.remove_item(a) is True
+        assert a not in queue_manager.items
+        assert queue_manager.remove_item(a) is False

@@ -5,11 +5,13 @@ showing detail dialogs, handling missing folders, and sibling gallery detection.
 """
 
 import os
+import threading
 import traceback
 from typing import TYPE_CHECKING, Optional
 
 from PyQt6.QtCore import QObject, Qt
 
+from src.utils.archive_manager import get_archive_manager
 from src.utils.logger import log
 
 if TYPE_CHECKING:
@@ -23,6 +25,26 @@ class FileHostController(QObject):
         super().__init__()
         self._main_window = main_window
         self._db_id_to_path = {}
+        removed = getattr(getattr(main_window, 'queue_manager', None), 'galleries_removed', None)
+        if removed is not None:
+            removed.connect(self._forget_galleries)
+
+    def _forget_galleries(self, db_ids: list) -> None:
+        """Removed galleries: drop their lookups and (off the GUI thread) their cached archives."""
+        for db_id in db_ids:
+            self._db_id_to_path.pop(db_id, None)
+
+        def forget_archives():
+            manager = get_archive_manager()
+            for db_id in db_ids:
+                try:
+                    manager.forget_gallery(db_id)
+                except Exception as e:
+                    log(f"Couldn't drop the cached archive for gallery {db_id}: {e}",
+                        level="warning", category="file_hosts")
+
+        # The archive lock can be held for minutes while a zip is built
+        threading.Thread(target=forget_archives, daemon=True, name="forget-archives").start()
 
     def _refresh_file_host_widgets_for_db_id(self, db_id: int, gallery_path: str = ""):
         """Refresh file host widgets for a specific gallery ID - OPTIMIZED VERSION
