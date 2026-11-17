@@ -112,6 +112,10 @@ _session_uploads: Dict[str, Dict[str, "FileInfo"]] = {}
 # digest -> {folder id -> (name, parent id)} that the file manager's listings have
 # shown, in the file manager's ids ("/" is the root). For the breadcrumb.
 _known_folders: Dict[str, Dict[str, Tuple[str, Optional[str]]]] = {}
+# digest -> ids forgotten (deleted) since that digest's current walk began. Only
+# present while a walk runs; the walk drops them from its listing, which was
+# fetched before the delete.
+_walk_forgotten: Dict[str, Set[str]] = {}
 # Held across a whole-account walk: one walk at a time, so a second scan finds the list
 _inventory_lock = threading.Lock()
 
@@ -127,6 +131,7 @@ def clear_state() -> None:
         _inventory.clear()
         _session_uploads.clear()
         _known_folders.clear()
+        _walk_forgotten.clear()
     _spacer.reset()
 
 
@@ -419,6 +424,19 @@ def node_info(node: Dict[str, Any], ident: Optional[str] = None,
         parent_id=parent_id)
 
 
+def _drop_tree(table: Dict[str, "FileInfo"], ids: Set[str]) -> None:
+    """Remove ids, and everything inside a removed folder, from ``table``."""
+    removed = set(ids)
+    grew = True
+    while grew:
+        inside = {i for i, f in table.items()
+                  if f.parent_id in removed and i not in removed}
+        grew = bool(inside)
+        removed |= inside
+    for ident in removed:
+        table.pop(ident, None)
+
+
 def forget(client: "FileHostClient", ids: Iterable[str]) -> None:
     """Remove ids, and everything that was inside a removed folder, from the
     held inventory and this run's uploads, as Gofile removes them with the
@@ -426,19 +444,13 @@ def forget(client: "FileHostClient", ids: Iterable[str]) -> None:
     gone = set(ids)
     digest = key_digest(_token(client))
     with _state_lock:
+        if digest in _walk_forgotten:
+            _walk_forgotten[digest] |= gone
         held = _inventory.get(digest)
         for table in (_session_uploads.get(digest), held[1] if held else None):
             if not table:
                 continue
-            removed = set(gone)
-            grew = True
-            while grew:
-                inside = {i for i, f in table.items()
-                          if f.parent_id in removed and i not in removed}
-                grew = bool(inside)
-                removed |= inside
-            for ident in removed:
-                table.pop(ident, None)
+            _drop_tree(table, gone)
 
 
 def reparent(client: "FileHostClient", ids: Iterable[str], folder_id: str) -> None:
@@ -665,8 +677,17 @@ class GofileAdapter(FileHostAdapter):
                 _log(client, f"Reusing the file list from {int(age // 60)} min ago", "info")
                 return merged, age
 
-            listed = account_inventory(client, info["root_folder"])
             with _state_lock:
+                _walk_forgotten[digest] = set()
+            try:
+                listed = account_inventory(client, info["root_folder"])
+            except BaseException:
+                with _state_lock:
+                    _walk_forgotten.pop(digest, None)
+                raise
+            with _state_lock:
+                # Deleted while the walk ran: that page was read before the delete
+                _drop_tree(listed, _walk_forgotten.pop(digest, set()))
                 merged = dict(_session_uploads.get(digest, {}))
                 merged.update(listed)
                 _inventory[digest] = (now, dict(merged))

@@ -238,3 +238,27 @@ def test_clear_state_forgets_the_file_manager_names():
     gofile._known_folders[DIGEST] = {F1: ("x", "/")}
     gofile.clear_state()
     assert gofile._known_folders == {}
+
+
+def test_folder_deleted_during_a_walk_is_not_listed_as_present():
+    adapter = GofileAdapter()
+
+    def delete_between_pages(_call):
+        gofile.forget(c, [F1])         # what adapter.delete / the file manager's delete do
+        return _page([_folder(F3)], number=2)
+
+    c = _client(_page([_folder(F1, "gone", [_file(FILE_A)]), _folder(F2)], has_next=True),
+                delete_between_pages)
+    inventory, _ = adapter.get_inventory(c)
+    assert set(inventory) == {F2, F3}                 # not F1, nor what was inside it
+    again, _ = adapter.get_inventory(c)               # from the cache
+    assert set(again) == {F2, F3}
+    assert set(gofile._inventory[DIGEST][1]) == {F2, F3}
+    assert gofile._walk_forgotten == {}               # the tombstones end with the walk
+
+
+def test_tombstones_end_when_a_walk_fails():
+    c = _client((502, {}, b"x"))
+    with pytest.raises(Exception):
+        GofileAdapter().get_inventory(c)
+    assert gofile._walk_forgotten == {}
