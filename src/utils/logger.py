@@ -380,11 +380,11 @@ def log(message: str,
                         category=category
                     )
             except Exception:
-                # Viewer may have been closed/deleted, remove it
+                # Viewer may have been closed/deleted, remove it. _lock is
+                # already held here (plain Lock): taking it again would hang.
                 try:
-                    with _lock:
-                        if viewer in _log_viewers:
-                            _log_viewers.remove(viewer)
+                    if viewer in _log_viewers:
+                        _log_viewers.remove(viewer)
                 except Exception:
                     pass
 

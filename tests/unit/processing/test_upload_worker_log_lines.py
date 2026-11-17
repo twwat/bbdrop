@@ -61,8 +61,21 @@ def test_missing_credentials_logs_failure():
     item = GalleryQueueItem(path="/tmp/G", name="G", db_id=7, image_host_id="imx")
     cfg = Mock(requires_auth=True)
     cfg.name = "IMX.to"
+    # Load the host registry's real names before the config manager is patched,
+    # so the patch doesn't end up cached in the registry
+    from src.core.host_registry import get_display_name
+    get_display_name("imx")
     with patch('src.core.image_host_config.get_image_host_config_manager') as mgr:
         mgr.return_value.get_host.return_value = cfg
         lines = _upload(worker, item)
     fails = [first for _, (first, _) in lines if "✗" in first]
     assert fails == ["IMX.to: ✗ #7 G — no credentials set"]
+
+
+def test_failed_video_gallery_logs_one_line():
+    worker = _worker()
+    item = GalleryQueueItem(path="/tmp/G", name="G", db_id=7, image_host_id="imx", status="upload_failed")
+    worker._soft_stop_requested_for = None
+    with patch('src.processing.upload_workers.log') as mock_log:
+        worker._process_upload_results(item, {})
+    assert not any("✗" in c.args[0] for c in mock_log.call_args_list)

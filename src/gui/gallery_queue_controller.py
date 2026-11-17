@@ -20,7 +20,8 @@ from PyQt6.QtWidgets import (
 )
 
 from src.utils.logger import log
-from src.utils.log_entry import DONE, FAIL, entry, gallery_ref
+from src.utils.log_entry import DONE, FAIL, entry, item_ref
+from src.core.host_registry import get_display_name
 from src.utils.archive_utils import is_archive_file
 from src.processing.archive_worker import ArchiveExtractionWorker
 from src.storage.queue_manager import GalleryQueueItem
@@ -471,28 +472,14 @@ class GalleryQueueController(QObject):
         if result.error:
             self._report_add_failure(result.error, len(folder_paths))
 
-    @staticmethod
-    def _item_ref(item) -> str:
-        return gallery_ref(getattr(item, 'db_id', None),
-                           getattr(item, 'name', None) or os.path.basename(getattr(item, 'path', '') or ''))
-
-    @staticmethod
-    def _image_host_name(host_id) -> str:
-        try:
-            from src.core.image_host_config import get_image_host_config_manager
-            cfg = get_image_host_config_manager().get_host(host_id) if host_id else None
-            name = getattr(cfg, 'name', None) if cfg else None
-        except Exception:
-            name = None
-        return name if isinstance(name, str) and name else (host_id or "")
-
     def _log_added(self, item, archive_path: str | None = None) -> None:
         """The one Queue line for an added gallery: its number, name, folder, tab, template, host."""
         if item is None:
             return
-        log(entry(DONE, self._item_ref(item), who="Queue", note="added", details=[
+        host_id = getattr(item, 'image_host_id', None)
+        log(entry(DONE, item_ref(item), who="Queue", note="added", details=[
                 ("Folder", item.path), ("Tab", item.tab_name), ("Template", item.template_name),
-                ("Image host", self._image_host_name(item.image_host_id)), ("Archive", archive_path)]),
+                ("Image host", get_display_name(host_id) if host_id else None), ("Archive", archive_path)]),
             level="info", category="queue")
 
     def _log_removed(self, items: list) -> None:
@@ -501,10 +488,10 @@ class GalleryQueueController(QObject):
         if not items:
             return
         if len(items) == 1:
-            text = entry(DONE, self._item_ref(items[0]), who="Queue", note="removed")
+            text = entry(DONE, item_ref(items[0]), who="Queue", note="removed")
         else:
             text = entry(DONE, f"{len(items)} galleries removed", who="Queue",
-                         details=[("", self._item_ref(i)) for i in items])
+                         details=[("", item_ref(i)) for i in items])
         log(text, level="info", category="queue")
 
     def _report_add_failure(self, reason: str, count: int) -> None:

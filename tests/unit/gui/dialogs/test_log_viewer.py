@@ -692,10 +692,9 @@ class TestTextFormatting:
         message_item = dialog_with_logs.log_view.item(0, 3)
         message_after = message_item.text()
 
-        # Either it expands \\n to \n, or it stays the same
-        # The expansion happens if the text contains the literal escape sequence
-        assert message_after is not None
-        assert len(message_after) > 0
+        # The two characters \n are text (Windows paths contain them), never a
+        # line break: only the entry separator opens details
+        assert message_after == "Line 1\\nLine 2\\nLine 3"
 
     def test_deselection_collapses_multiline(self, dialog_with_logs, qtbot):
         """Test deselecting a row collapses newlines back to \\n"""

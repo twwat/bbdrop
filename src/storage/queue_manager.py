@@ -779,6 +779,7 @@ class QueueManager(QObject):
                 use_median = settings.value('scanning/use_median', True, type=bool)
 
                 stats = calculate_dimensions_with_outlier_exclusion(dims, exclude_outliers, use_median)
+                result['dims_method'] = 'median' if use_median else 'average'
                 result['avg_width'] = stats['avg_width']
                 result['avg_height'] = stats['avg_height']
                 result['max_width'] = stats['max_width']
@@ -818,7 +819,9 @@ class QueueManager(QObject):
             return
         dims = None
         if result.get('avg_width') and result.get('avg_height'):
-            dims = f"{result['avg_width']:.0f}×{result['avg_height']:.0f} average"
+            dims = f"{result['avg_width']:.0f}×{result['avg_height']:.0f}"
+            if result.get('dims_method') in ('median', 'average'):
+                dims += f" {result['dims_method']}"
         log(entry(DONE, ref, who="Scan", details=[
                 ("Files", len(files)),
                 ("Size", format_binary_size(result['total_size'], precision=2)),

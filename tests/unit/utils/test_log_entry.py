@@ -55,3 +55,16 @@ def test_short_reason():
 
 def test_short_reason_ignores_success_codes_in_names():
     assert le.short_reason("Set (x200) (200) failed") == "Set (x200) (200) failed"
+
+
+def test_short_reason_ignores_bracketed_numbers_inside_paths():
+    msg = "[Errno 2] No such file or directory: 'G:/Sets/Pack (500)/a.jpg'"
+    assert le.short_reason(msg) == msg
+    assert le.short_reason("Forbidden: Access denied (403)") == "403 Forbidden"
+
+
+def test_item_ref():
+    from types import SimpleNamespace
+    assert le.item_ref(SimpleNamespace(db_id=7, name="G", path="/x/G")) == "#7 G"
+    assert le.item_ref(SimpleNamespace(db_id=None, name="", path="/x/folder")) == "folder"
+    assert le.item_ref(object()) == ""

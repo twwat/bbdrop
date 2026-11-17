@@ -103,3 +103,12 @@ def test_append_from_worker_thread(qtbot, make_dialog):
     t.join()
     qtbot.waitUntil(lambda: dlg.log_view.rowCount() == 1)
     assert _message(dlg) == "Scan: ✓ #2497 n ▸"
+
+
+def test_selecting_plain_row_still_resizes_to_show_it(make_dialog):
+    from unittest.mock import patch as _patch
+    dlg = make_dialog()
+    dlg.append_message("2026-11-16 16:06:53 INFO: [queue] " + "long text " * 40, "info", "queue")
+    with _patch.object(dlg.log_view, 'resizeRowToContents') as resize:
+        dlg.log_view.selectRow(0)
+    resize.assert_called_with(0)

@@ -57,3 +57,14 @@ def test_scan_line_uses_item_name(queue_manager, temp_dir):
     path = _folder(temp_dir, "n")
     lines, _ = _scan(queue_manager, path, 2497, "Nice Name")
     assert lines[0][1][0] == "Scan: ✓ #2497 Nice Name"
+
+
+def test_dimension_label_names_the_method(queue_manager, temp_dir):
+    path = _folder(temp_dir, "n")
+    queue_manager.items[path] = GalleryQueueItem(path=path, name="n", db_id=1)
+    with patch('src.storage.queue_manager.log') as mock_log:
+        queue_manager._log_scan_result(path, ["a"], {
+            'failed_files': [], 'total_size': 1, 'avg_width': 8.0, 'avg_height': 6.0,
+            'dims_method': 'median'})
+    first, details = split_entry(one_line(mock_log.call_args.args[0]))
+    assert "Dimensions: 8×6 median" in details

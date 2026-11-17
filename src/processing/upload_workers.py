@@ -14,7 +14,9 @@ from PyQt6.QtCore import QThread, pyqtSignal, QMutex, QSettings
 from src.utils.templates import save_gallery_artifacts
 from src.network.image_host_factory import create_image_host_client
 from src.utils.logger import log
-from src.utils.log_entry import FAIL, START, entry, gallery_ref, short_reason
+from src.utils.log_entry import FAIL, START, entry, item_ref, short_reason
+from src.core.host_registry import get_display_name
+from src.core.constants import QUEUE_STATE_UPLOAD_FAILED
 from src.utils.format_utils import format_binary_size
 from src.storage.queue_manager import GalleryQueueItem
 from src.core.engine import UploadEngine, AtomicCounter, COVER_THUMBNAIL_SIZE, cover_result_from_response
@@ -213,30 +215,15 @@ class UploadWorker(QThread):
             # Also print directly to ensure it's visible
             print(f"\n{'='*70}\nWORKER THREAD CRASH:\n{error_trace}\n{'='*70}\n", flush=True)
 
-    def _host_display(self, host_id: Optional[str]) -> str:
-        """The image host's display name for log lines (IMX.to, TurboImageHost, …)."""
-        name = None
-        if host_id and getattr(self, '_current_host_id', None) == host_id:
-            name = getattr(getattr(getattr(self, 'uploader', None), 'config', None), 'name', None)
-        if not isinstance(name, str) or not name:
-            try:
-                cfg = get_image_host_config_manager().get_host(host_id) if host_id else None
-                name = cfg.name if cfg else None
-            except Exception:
-                name = None
-        return name if isinstance(name, str) and name else (host_id or "Image host")
-
     @staticmethod
-    def _gallery_ref(item: GalleryQueueItem) -> str:
-        """``#N name`` for log lines; never raises, so a log line can't break an upload."""
-        number = getattr(item, 'db_id', None)
-        name = getattr(item, 'name', None) or os.path.basename(str(getattr(item, 'path', '') or ''))
-        return gallery_ref(number if isinstance(number, int) else None, name if isinstance(name, str) else None)
+    def _host_display(host_id: Optional[str]) -> str:
+        """The image host's display name for log lines (IMX.to, TurboImageHost, …)."""
+        return get_display_name(host_id) if host_id else "Image host"
 
     def _log_gallery_failed(self, item: GalleryQueueItem, host_id: Optional[str], reason: str,
                             details=()) -> None:
         """The one ✗ line for a gallery that failed to upload."""
-        log(entry(FAIL, self._gallery_ref(item), who=self._host_display(host_id),
+        log(entry(FAIL, item_ref(item), who=self._host_display(host_id),
                   note=reason, details=details), level="error", category="uploads")
 
     def _initialize_uploader(self, host_id: str = "imx"):
@@ -387,7 +374,7 @@ class UploadWorker(QThread):
             # Create per-gallery counter for running average
             self.current_gallery_counter = AtomicCounter()
 
-            log(entry(START, self._gallery_ref(item), who=self._host_display(host_id), details=[
+            log(entry(START, item_ref(item), who=self._host_display(host_id), details=[
                     ("Images", item.total_images or None),
                     ("Size", format_binary_size(item.total_size, precision=2) if item.total_size else None)]),
                 category="uploads", level="info")
@@ -913,6 +900,10 @@ class UploadWorker(QThread):
                 self.queue_manager.update_item_status(item.path, "incomplete")
                 item.status = "incomplete"
                 log(f"Marked incomplete: {item.name}", level="info", category="uploads")
+            elif item.status == QUEUE_STATE_UPLOAD_FAILED:
+                # Already failed, logged and reported with its real reason
+                # (e.g. the video path); don't overwrite it or report it twice
+                pass
             else:
                 self._log_gallery_failed(item, getattr(item, 'image_host_id', None), "upload failed")
                 self.queue_manager.mark_upload_failed(item.path, "Upload failed")

@@ -9,6 +9,7 @@ the log file and one row in every log view, which split them again with
 
 from __future__ import annotations
 
+import os
 import re
 from http import HTTPStatus
 from typing import Optional, Sequence, Tuple
@@ -24,12 +25,14 @@ RETRY = "↻"
 WARN = "⚠"
 FAIL = "✗"
 
-# A 4xx/5xx status: bracketed, after HTTP/status/code, or "HTTP/1.1 403".
-# 1xx-3xx are left out: "(200)" is common in set and file names.
+# A 4xx/5xx status: bracketed at the end of a line ("Access denied (403)"),
+# or after HTTP/status/code ("HTTP/1.1 403"). 1xx-3xx are left out, and a
+# bracketed number mid-text isn't taken: "(200)" or "Pack (500)" are common
+# in set names and paths.
 _HTTP_STATUS = re.compile(
-    r"\((?P<a>[45]\d\d)\)"
+    r"\((?P<a>[45]\d\d)\)\s*$"
     r"|\b(?:HTTP(?:/\d(?:\.\d)?)?|status|code)[\s:=]*(?P<b>[45]\d\d)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -38,6 +41,16 @@ def gallery_ref(number: Optional[int], name: Optional[str]) -> str:
     if number:
         return f"#{number} {name}" if name else f"#{number}"
     return name or ""
+
+
+def item_ref(item) -> str:
+    """``#N name`` for a gallery queue item; never raises, so a log line can't break anything."""
+    number = getattr(item, 'db_id', None)
+    name = getattr(item, 'name', None)
+    if not isinstance(name, str) or not name:
+        path = getattr(item, 'path', '')
+        name = os.path.basename(path) if isinstance(path, str) else ''
+    return gallery_ref(number if isinstance(number, int) else None, name)
 
 
 def entry(mark: str, subject: str, *, note: Optional[str] = None,

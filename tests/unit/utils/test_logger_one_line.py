@@ -102,3 +102,20 @@ def test_hook_output_uses_real_newlines(mock_run):
     messages = [c.args[0] for c in mock_log.call_args_list]
     assert "Hook 'completed' output\n[stdout]\na\nb" in messages
     assert not any("\\n" in m for m in messages)
+
+
+def test_failing_viewer_does_not_deadlock():
+    import threading
+    viewer = Mock()
+    viewer.append_message.side_effect = RuntimeError("closed")
+    logger.register_log_viewer(viewer)
+    done = threading.Event()
+
+    def run():
+        with patch.object(logger, "_get_app_logger", return_value=None):
+            logger.log("x")
+        done.set()
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    assert done.wait(2), "log() deadlocked removing a failing viewer"
+    assert viewer not in logger._log_viewers

@@ -168,3 +168,28 @@ def test_dedup_only_miss_logs_failure(worker):
         worker._process_single_pending_row(row, host_config=Mock(name="cfg"))
     failures = [(lvl, f) for lvl, (f, _) in worker.lines if f.startswith("✗")]
     assert len(failures) == 1 and failures[0][1].startswith("✗ #1555 Nubiles X — ")
+
+
+def test_non_retryable_failure_counts_one_attempt(worker, gallery, tmp_path):
+    with patch.object(worker, '_is_retryable_error', return_value=False):
+        _run(worker, gallery, [_archive(tmp_path, "bbdrop_1_g.zip", 10)],
+             error=Exception("Permission denied"), settings={"auto_retry": True, "max_retries": 3})
+    fails = [d for _, (f, d) in worker.lines if f.startswith("✗")]
+    assert len(fails) == 1 and "Attempt: 1 of 1" in fails[0]
+
+
+def test_failure_logged_even_if_retry_lookup_fails(worker, gallery, tmp_path):
+    worker.queue_store.get_file_host_uploads.side_effect = RuntimeError("database is locked")
+    try:
+        _run(worker, gallery, [_archive(tmp_path, "bbdrop_1_g.zip", 10)], error=Exception("boom"))
+    except RuntimeError:
+        pass
+    assert any(f.startswith("✗ #1555 Nubiles X — boom") for _, (f, _) in worker.lines)
+
+
+def test_cancel_with_nothing_uploading_has_no_none(worker):
+    worker.current_db_id = None
+    worker.current_host = None
+    with patch('src.processing.file_host_workers.log') as mock_log:
+        worker.cancel_current_upload()
+    assert not any("#None" in c.args[0] for c in mock_log.call_args_list)

@@ -17,6 +17,7 @@ from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot, QSettings
 
 from src.utils.credentials import get_credential, decrypt_password
 from src.core.engine import AtomicCounter
+from src.core.host_registry import get_display_name
 from src.core.file_host_config import (
     get_config_manager,
     HostConfig,
@@ -109,13 +110,10 @@ class FileHostWorker(QThread):
             ("Link", download_url), ("File", clean), ("File ID", file_id),
             ("Part", part), ("MD5", md5)])
 
-    def _host_display_name(self, host_id: Optional[str]) -> Optional[str]:
+    @staticmethod
+    def _host_display_name(host_id: Optional[str]) -> Optional[str]:
         """A host's display name (family rows store the id, e.g. 'keep2share')."""
-        if not host_id:
-            return None
-        cfg = self.config_manager.get_host(host_id)
-        name = getattr(cfg, "name", None) if cfg else None
-        return name if isinstance(name, str) and name else host_id
+        return get_display_name(host_id) if host_id else None
 
     def __init__(self, host_id: str, queue_store: QueueStore):
         """Initialize file host worker for a specific host.
@@ -530,7 +528,8 @@ class FileHostWorker(QThread):
         """Cancel the current upload."""
         self._should_stop_current = True
         self._log(
-            f"Cancel requested for current upload: {self.current_host} (#{self.current_db_id})",
+            f"Cancel requested for current upload: {self.current_host} "
+            f"({gallery_ref(self.current_db_id, None) or 'nothing uploading'})",
             level="info"
         )
 
@@ -1358,14 +1357,21 @@ class FileHostWorker(QThread):
         except Exception as e:
             error_msg = str(e)
 
-            # Get current retry count
-            uploads = self.queue_store.get_file_host_uploads(gallery_path)
-            current_upload = next((u for u in uploads if u['id'] == upload_id), None)
-            retry_count = current_upload['retry_count'] if current_upload else 0
+            try:
+                # Get current retry count
+                uploads = self.queue_store.get_file_host_uploads(gallery_path)
+                current_upload = next((u for u in uploads if u['id'] == upload_id), None)
+                retry_count = current_upload['retry_count'] if current_upload else 0
 
-            # Check if we should retry
-            auto_retry = get_file_host_setting(host_name, "auto_retry", "bool")
-            max_retries = get_file_host_setting(host_name, "max_retries", "int")
+                # Check if we should retry
+                auto_retry = get_file_host_setting(host_name, "auto_retry", "bool")
+                max_retries = get_file_host_setting(host_name, "max_retries", "int")
+            except Exception:
+                # Still say the upload failed, even if the retry bookkeeping can't be read
+                self._log(entry(FAIL, ref, note=short_reason(error_msg),
+                                details=[("Host said", error_msg), ("File", current_file)]),
+                          level="error")
+                raise
 
             # Check if error is retryable (don't retry folder/permission errors)
             is_retryable = self._is_retryable_error(e, error_msg)
@@ -1391,7 +1397,10 @@ class FileHostWorker(QThread):
                     RETRY, ref, note=f"{short_reason(error_msg)}, retry {retry_count + 1} of {max_retries}",
                     details=[("Host said", error_msg), ("File", current_file)]), level="warning")
             else:
-                attempts = (max_retries or 0) + 1 if auto_retry else 1
+                # Attempts it would have had; this one when it won't be retried anyway
+                # (not a retryable error, or stopped by the user)
+                retryable_failure = auto_retry and is_retryable and not self._should_stop_current
+                attempts = (max_retries or 0) + 1 if retryable_failure else retry_count + 1
                 self._log(entry(
                     FAIL, ref, note=short_reason(error_msg),
                     details=[("Host said", error_msg), ("File", current_file),

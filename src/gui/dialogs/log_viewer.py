@@ -623,11 +623,12 @@ class LogViewerDialog(QDialog):
             for item in selected:
                 if any(item is o for o in still_open):
                     continue
+                # Every selected row grows to show its full text (a long line
+                # wraps, as before); only rows with details change their text
                 full = item.data(_ENTRY_ROLE)
-                if not isinstance(full, str) or not log_entry.has_details(full):
-                    continue
+                if isinstance(full, str) and log_entry.has_details(full):
+                    item.setText(log_entry.expanded(full))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-                item.setText(log_entry.expanded(full))
                 self.log_view.resizeRowToContents(item.row())
                 still_open.append(item)
             self._expanded_items = still_open
