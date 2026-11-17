@@ -1,0 +1,91 @@
+"""One login check line per host, with the host's own answer."""
+from unittest.mock import Mock, patch
+
+import pytest
+
+from src.processing.file_host_worker_manager import FileHostWorkerManager
+from src.processing.file_host_workers import FileHostWorker
+from src.storage.database import QueueStore
+from src.utils.log_entry import one_line, split_entry
+
+pytestmark = pytest.mark.unit
+
+
+def _worker(host_id, name, requires_auth=True, credentials="user:pass"):
+    with patch('src.processing.file_host_workers.get_config_manager') as cm, \
+            patch('src.processing.file_host_workers.get_coordinator'), \
+            patch('src.processing.file_host_workers.get_archive_manager'), \
+            patch('src.processing.file_host_workers.QSettings'):
+        cfg = Mock(requires_auth=requires_auth)
+        cfg.name = name
+        cm.return_value.get_host.return_value = cfg
+        worker = FileHostWorker(host_id, Mock())
+    worker.config_manager = Mock()
+    worker.config_manager.get_host.return_value = cfg
+    worker.host_credentials = {host_id: credentials} if credentials else {}
+    return worker
+
+
+def _spin_up(worker, client=None, settings=None):
+    """Run the worker's spinup (it returns after a failure) and the manager's handler."""
+    settings = settings or {}
+    errors = []
+    worker.spinup_complete.connect(lambda host, err: errors.append(err))
+    manager = FileHostWorkerManager(Mock(spec=QueueStore))
+    manager.pending_workers[worker.host_id] = worker
+    worker.wait = Mock()
+    with patch('src.processing.file_host_workers.log') as worker_log, \
+            patch('src.processing.file_host_worker_manager.log') as manager_log, \
+            patch.object(worker, '_create_client', return_value=client or Mock()), \
+            patch('src.processing.file_host_workers.get_file_host_setting',
+                  side_effect=lambda h, k, t=None: settings.get(k)), \
+            patch.object(worker, '_wait_with_countdown', return_value=True), \
+            patch.object(worker, '_persist_on_spinup', False, create=True):
+        worker.run()
+        manager._on_spinup_complete(worker.host_id, errors[0])
+    calls = worker_log.call_args_list + manager_log.call_args_list
+    return [(c.kwargs.get("level"), split_entry(one_line(c.args[0]))) for c in calls]
+
+
+def _loud(lines):
+    return [(first, det) for lvl, (first, det) in lines if lvl in ("warning", "error", "critical")]
+
+
+def test_failed_login_one_line():
+    worker = _worker("fileboom", "FileBoom")
+    client = Mock()
+    client.test_credentials.side_effect = ValueError("Forbidden: Access denied (403)")
+    loud = _loud(_spin_up(worker, client, {"spinup_retry_enabled": False}))
+    assert loud == [("FileBoom: ✗ login check — 403 Forbidden",
+                     ["Host said: Forbidden: Access denied (403)"])]
+
+
+def test_no_credentials_one_line():
+    worker = _worker("katfile", "Katfile", credentials=None)
+    loud = _loud(_spin_up(worker))
+    assert [first for first, _ in loud] == ["Katfile: ✗ login check — no credentials set"]
+
+
+def test_retry_exhausted_keeps_host_answer():
+    worker = _worker("katfile", "Katfile")
+    client = Mock()
+    client.test_credentials.side_effect = ConnectionError("timed out")
+    with patch.object(worker, '_is_spinup_network_error', return_value=True), \
+            patch.object(worker, '_get_spinup_retry_delay', return_value=0), \
+            patch('src.processing.file_host_workers.time.time', side_effect=[0, 0, 1000, 1000, 1000, 1000]):
+        lines = _spin_up(worker, client, {"spinup_retry_enabled": True, "spinup_retry_max_time": 10})
+    loud = _loud(lines)
+    assert len(loud) == 1
+    first, details = loud[0]
+    assert first == "Katfile: ✗ login check — timed out"
+    assert details == ["Host said: timed out", "Gave up: Max retries exhausted"]
+
+
+def test_ready_line_auth_host():
+    worker = Mock(spinup_checked_login=True, spinup_storage=None)
+    assert FileHostWorkerManager._login_ok_entry(worker, "katfile") == "✓ login check"
+
+
+def test_ready_line_no_auth_host():
+    worker = Mock(spinup_checked_login=False, spinup_storage=None)
+    assert FileHostWorkerManager._login_ok_entry(worker, "gofile") == "ready"

@@ -16,6 +16,8 @@ from src.processing.host_family_coordinator import HostFamilyCoordinator
 from src.storage.database import QueueStore
 from src.utils.credentials import get_credential
 from src.utils.logger import log
+from src.utils.log_entry import DONE, FAIL, entry, short_reason
+from src.utils.format_utils import format_host_storage_size
 
 
 class FileHostWorkerManager(QObject):
@@ -254,6 +256,35 @@ class FileHostWorkerManager(QObject):
 
         log("All file host workers shutdown complete", level="info", category="file_hosts")
 
+    @staticmethod
+    def _login_failed_entry(worker, error: str) -> str:
+        """``✗ login check — reason`` with the host's answer from the last real attempt."""
+        detail = getattr(worker, 'spinup_error_detail', '')
+        detail = detail if isinstance(detail, str) else ''
+        if error == "Credentials required but not configured":
+            reason = "no credentials set"
+        else:
+            reason = short_reason(detail or error)
+        details = [("Host said", detail)]
+        if detail and error != detail:
+            details.append(("Gave up", error))
+        elif not detail:
+            details.append(("Error", error))
+        return entry(FAIL, "login check", note=reason, details=details)
+
+    @staticmethod
+    def _login_ok_entry(worker, host_id: str) -> str:
+        """``✓ login check`` (with storage when known), or ``ready`` for hosts without a login."""
+        if getattr(worker, 'spinup_checked_login', False) is not True:
+            return "ready"
+        storage = getattr(worker, 'spinup_storage', None)
+        text = None
+        if isinstance(storage, tuple) and len(storage) == 2:
+            total, left = storage
+            text = (f"{format_host_storage_size(host_id, left)} free of "
+                    f"{format_host_storage_size(host_id, total)}")
+        return entry(DONE, "login check", details=[("Storage", text)])
+
     def _on_spinup_complete(self, host_id: str, error: str) -> None:
         """Handle worker spinup result (success or failure).
 
@@ -279,13 +310,15 @@ class FileHostWorkerManager(QObject):
         persist = getattr(worker, '_persist_on_spinup', True)
 
         if error:
-            # Spinup failed - log and cleanup
-            log(f"{worker.log_prefix}: failed ({error})", level="warning", category="file_hosts")
+            # Spinup failed - one line with the host's answer, then cleanup
+            log(f"{worker.log_prefix}: {self._login_failed_entry(worker, error)}",
+                level="warning", category="file_hosts")
             worker.wait()  # Clean up thread
             # Do NOT persist state - keep previous INI value on failure
         else:
             # Spinup succeeded - move to enabled workers
-            log(f"{worker.log_prefix}: ready", level="info", category="file_hosts")
+            log(f"{worker.log_prefix}: {self._login_ok_entry(worker, host_id)}",
+                level="info", category="file_hosts")
             self.workers[host_id] = worker
 
             # Only persist if requested (skip during startup to avoid redundant writes)

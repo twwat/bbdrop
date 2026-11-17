@@ -136,6 +136,10 @@ class FileHostWorker(QThread):
         # Display name for logs (e.g., "RapidGator" instead of "rapidgator")
         host_config = self.config_manager.get_host(host_id)
         self.log_prefix = host_config.name if host_config else host_id
+        # Login check results, for the manager's one outcome line
+        self.spinup_checked_login = False          # True when this host's login was checked
+        self.spinup_error_detail = ""              # the host's answer from the last real attempt
+        self.spinup_storage: Optional[tuple] = None  # (total, left) bytes, when the host said
 
         self._stop_event = threading.Event()  # Thread-safe stop signal
         self._pause_event = threading.Event()  # Thread-safe pause signal (set = paused)
@@ -542,12 +546,14 @@ class FileHostWorker(QThread):
                 credentials = self.host_credentials.get(self.host_id)
             if not credentials:
                 error = "Credentials required but not configured"
-                self._log(error, level="warning")
+                self.spinup_checked_login = True
+                self._log(error, level="debug")
                 self.spinup_complete.emit(self.host_id, error)
                 self._stop_event.set()
                 return
 
             self.status_updated.emit(self.host_id, "authenticating")
+            self.spinup_checked_login = True
 
             # Load retry settings
             spinup_retry_enabled = get_file_host_setting(self.host_id, "spinup_retry_enabled", "bool")
@@ -569,7 +575,8 @@ class FileHostWorker(QThread):
 
                     if not cred_result.get('success'):
                         spinup_error = cred_result.get('message', 'Credential validation failed')
-                        self._log(f"Credential test failed: {spinup_error}", level="warning")
+                        self.spinup_error_detail = spinup_error
+                        self._log(f"Credential test failed: {spinup_error}", level="debug")
                     else:
                         # Success - save storage if available
                         user_info = cred_result.get('user_info', {})
@@ -581,6 +588,7 @@ class FileHostWorker(QThread):
                                     total = int(storage_total)
                                     left = int(storage_left)
                                     self._save_storage_cache(total, left)
+                                    self.spinup_storage = (total, left)
                                     self.storage_updated.emit(self.host_id, total, left)
                                 except (ValueError, TypeError) as e:
                                     self._log(f"Failed to parse storage: {e}", level="debug")
@@ -597,6 +605,7 @@ class FileHostWorker(QThread):
                 except Exception as e:
                     spinup_error = str(e)
                     last_exception = e
+                    self.spinup_error_detail = spinup_error
                     self._log(f"Credential test exception: {spinup_error}", level="debug")
 
                 # Handle spinup error (from either credential failure or exception)
@@ -604,7 +613,7 @@ class FileHostWorker(QThread):
                     # Check if this is an auth error (no retry) vs network error (retry)
                     if not spinup_retry_enabled or not self._is_spinup_network_error(last_exception, spinup_error):
                         # Auth error or retry disabled - fail immediately
-                        self._log(f"Authentication error, failing immediately: {spinup_error}", level="info")
+                        self._log(f"Authentication error, failing immediately: {spinup_error}", level="debug")
                         self.status_updated.emit(self.host_id, "failed:Authentication failed")
                         break
 
@@ -612,14 +621,15 @@ class FileHostWorker(QThread):
                     retry_num += 1
                     elapsed_time = time.time() - spinup_start_time
                     if elapsed_time >= spinup_retry_max_time:
-                        self._log(f"Max retry time ({spinup_retry_max_time}s) exceeded", level="warning")
+                        self._log(f"Max retry time ({spinup_retry_max_time}s) exceeded", level="debug")
                         self.status_updated.emit(self.host_id, "failed:Max retries exhausted")
                         spinup_error = "Max retries exhausted"
                         break
 
                     # Calculate delay and wait with countdown
                     delay = self._get_spinup_retry_delay(retry_num)
-                    self._log(f"Retry {retry_num}: waiting {delay}s...", level="info")
+                    self._log(entry(RETRY, "login check", note=f"retry {retry_num}, waiting {delay} s",
+                                    details=[("Host said", self.spinup_error_detail)]), level="info")
 
                     # Wait with countdown - returns False if stopped early
                     if not self._wait_with_countdown(delay, "retry_pending"):
