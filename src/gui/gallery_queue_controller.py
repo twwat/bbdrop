@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.utils.logger import log
+from src.utils.log_entry import DONE, FAIL, entry, gallery_ref
 from src.utils.archive_utils import is_archive_file
 from src.processing.archive_worker import ArchiveExtractionWorker
 from src.storage.queue_manager import GalleryQueueItem
@@ -280,10 +281,9 @@ class GalleryQueueController(QObject):
         )
 
         if result:
-            log(f"Added video to queue: {os.path.basename(path)}",
-                category="queue", level="info")
             self._apply_media_type(path, "video")
             item = mw.queue_manager.get_item(path)
+            self._log_added(item)
             if item:
                 mw._add_gallery_to_table(item)
                 QTimer.singleShot(
@@ -295,7 +295,7 @@ class GalleryQueueController(QObject):
                     )
                 )
         else:
-            log(f"Failed to add video: {os.path.basename(path)}",
+            log(entry(FAIL, os.path.basename(path), who="Queue", note="couldn't add the video"),
                 category="queue", level="warning")
 
     def add_folders(self, folder_paths: List[str]):
@@ -392,10 +392,9 @@ class GalleryQueueController(QObject):
         result = bool(added.added)
 
         if result:
-            log(f"Added to queue: {os.path.basename(path)}",
-                category="queue", level="info")
             self._apply_media_type(path, media_type)
             item = mw.queue_manager.get_item(path)
+            self._log_added(item)
             if item:
                 mw._add_gallery_to_table(item)
                 QTimer.singleShot(
@@ -407,7 +406,7 @@ class GalleryQueueController(QObject):
                     )
                 )
         else:
-            log(f"Failed to add: {os.path.basename(path)} (no images found)",
+            log(entry(FAIL, os.path.basename(path), who="Queue", note="no images found"),
                 category="queue", level="warning")
 
     def _add_archive_folder(self, folder_path: str, archive_path: str):
@@ -454,8 +453,7 @@ class GalleryQueueController(QObject):
                 item.is_from_archive = True
                 mw.queue_manager.save_persistent_queue([folder_path])
                 mw._add_gallery_to_table(item)
-                log(f"Added from archive: {gallery_name}",
-                    category="queue", level="info")
+                self._log_added(item, archive_path)
 
     def _add_batch(self, folder_paths: List[str], template_name: str, tab_name: str, image_host: str) -> None:
         """Add folders in one database call; tell the user once if the database fails."""
@@ -469,9 +467,45 @@ class GalleryQueueController(QObject):
             item = mw.queue_manager.get_item(path)
             if item:
                 mw._add_gallery_to_table(item)
-            log(f"Added to queue: {os.path.basename(path)}", category="queue", level="debug")
+            self._log_added(item)
         if result.error:
             self._report_add_failure(result.error, len(folder_paths))
+
+    @staticmethod
+    def _item_ref(item) -> str:
+        return gallery_ref(getattr(item, 'db_id', None),
+                           getattr(item, 'name', None) or os.path.basename(getattr(item, 'path', '') or ''))
+
+    @staticmethod
+    def _image_host_name(host_id) -> str:
+        try:
+            from src.core.image_host_config import get_image_host_config_manager
+            cfg = get_image_host_config_manager().get_host(host_id) if host_id else None
+            name = getattr(cfg, 'name', None) if cfg else None
+        except Exception:
+            name = None
+        return name if isinstance(name, str) and name else (host_id or "")
+
+    def _log_added(self, item, archive_path: str | None = None) -> None:
+        """The one Queue line for an added gallery: its number, name, folder, tab, template, host."""
+        if item is None:
+            return
+        log(entry(DONE, self._item_ref(item), who="Queue", note="added", details=[
+                ("Folder", item.path), ("Tab", item.tab_name), ("Template", item.template_name),
+                ("Image host", self._image_host_name(item.image_host_id)), ("Archive", archive_path)]),
+            level="info", category="queue")
+
+    def _log_removed(self, items: list) -> None:
+        """One Queue line per removal: the gallery, or a count with each gallery underneath."""
+        items = [i for i in items if i is not None]
+        if not items:
+            return
+        if len(items) == 1:
+            text = entry(DONE, self._item_ref(items[0]), who="Queue", note="removed")
+        else:
+            text = entry(DONE, f"{len(items)} galleries removed", who="Queue",
+                         details=[("", self._item_ref(i)) for i in items])
+        log(text, level="info", category="queue")
 
     def _report_add_failure(self, reason: str, count: int) -> None:
         what = "The gallery wasn't" if count == 1 else f"{count} galleries weren't"
@@ -537,7 +571,7 @@ class GalleryQueueController(QObject):
             total_processed = len(folders_to_add_normally) + len(folders_to_replace_in_queue)
             if total_processed > 0:
                 log(f"Added {total_processed} galleries to queue",
-                    level="info", category="queue")
+                    level="debug", category="queue")
                 QTimer.singleShot(
                     100,
                     lambda: (
@@ -697,8 +731,8 @@ class GalleryQueueController(QObject):
             log(f"No items actually removed", level="info", category="queue")
             return
 
-        log(f"Removed {len(removed_paths)} items from queue manager",
-            category="queue", level="info")
+        removed = set(removed_paths)
+        self._log_removed([it for it in items_snapshot if os.path.normpath(it.path) in removed])
 
         # Completion callback
         def on_clear_complete():
@@ -711,8 +745,6 @@ class GalleryQueueController(QObject):
 
             # Save queue
             QTimer.singleShot(100, mw.queue_manager.save_persistent_queue)
-            log(f"Cleared {len(removed_paths)} completed/failed uploads",
-                category="queue", level="info")
 
         # Use non-blocking batch removal for table updates
         mw._remove_galleries_batch(removed_paths, callback=on_clear_complete)
@@ -768,7 +800,9 @@ class GalleryQueueController(QObject):
         # delete is queued at once, so a re-add can't be wiped by a late delete
         log(f"Attempting to delete {len(selected_paths)} paths",
             level="debug", category="queue")
+        before = {os.path.normpath(p): mw.queue_manager.get_item(p) for p in selected_paths}
         removed_paths = mw.queue_manager.remove_items(selected_paths)
+        self._log_removed([before.get(os.path.normpath(p)) for p in removed_paths])
         for path in selected_paths:
             if os.path.normpath(path) not in removed_paths:
                 log(f"Not deleted (uploading or not in the queue): {path}",
@@ -790,8 +824,6 @@ class GalleryQueueController(QObject):
 
             # Defer database save to prevent GUI freeze
             QTimer.singleShot(100, mw.queue_manager.save_persistent_queue)
-            log(f"Deleted {len(removed_paths)} items from queue",
-                level="info", category="queue")
 
         # Use non-blocking batch removal for table updates
         mw._remove_galleries_batch(removed_paths, callback=on_deletion_complete)

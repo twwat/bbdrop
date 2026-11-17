@@ -2358,7 +2358,7 @@ class BBDropGUI(QMainWindow):
         # Get the item for display
         item = self.queue_manager.get_item(path)
         
-        log(f"Added to queue (user confirmed): {os.path.basename(path)}", category="queue", level="")
+        self.gallery_queue_controller._log_added(item)
         # Add to table display
         if item:
             self._add_gallery_to_table(item)
