@@ -31,7 +31,7 @@ from urllib.parse import urlencode
 from src.network.file_host_client import UploadRejectedError
 from src.network.hosts.base import FileHostAdapter, NeedsPremium
 from src.network.hosts.guard import RequestSpacer, key_digest
-from src.utils.format_utils import format_binary_size
+from src.utils.format_utils import format_host_storage_size
 
 if TYPE_CHECKING:
     from src.network.file_host_client import FileHostClient
@@ -137,13 +137,18 @@ def _token(client: "FileHostClient", token: Optional[str] = None) -> str:
     return value
 
 
-def _safe(text: Any, token: Optional[str] = None) -> str:
-    """Gofile's own text, safe to show: the token and email-shaped strings
-    replaced, cut to 100 characters."""
+def _scrub(text: Any, token: Optional[str] = None) -> str:
+    """Text safe to show: the token and email-shaped strings replaced. Not cut."""
     value = str(text or "")
     if token:
         value = value.replace(token, "[token]")
-    return _EMAIL_RE.sub("[email]", value)[:_STATUS_MAX]
+    return _EMAIL_RE.sub("[email]", value)
+
+
+def _safe(text: Any, token: Optional[str] = None) -> str:
+    """Gofile's own text (a status), safe to show: scrubbed and cut to 100
+    characters. Never use it on a message BBDrop wrote."""
+    return _scrub(text, token)[:_STATUS_MAX]
 
 
 def _rate_limited(until: float) -> GofileRateLimited:
@@ -349,10 +354,10 @@ class GofileAdapter(FileHostAdapter):
                     "message": NOT_CHECKED.format(hhmm=_hhmm(e.retry_at))}
         except Exception as e:
             held = (getattr(client, "auth_token", None) or "").strip()
-            message = TOKEN_REJECTED_TEST if str(e) == TOKEN_REJECTED else _safe(e, held)
+            message = TOKEN_REJECTED_TEST if str(e) == TOKEN_REJECTED else _scrub(e, held)
             return {"success": False, "message": message, "error": message}
 
-        used = format_binary_size(info["storage_used"])
+        used = format_host_storage_size(HOST_ID, info["storage_used"])
         if info["is_premium"]:
             message = TEST_OK_PREMIUM.format(tier=info["tier"], used=used)
         else:

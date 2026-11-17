@@ -1,7 +1,9 @@
 """Gofile's api_call: the guards, how an answer is read, and the registry entry."""
 
 import json
+import threading
 import time as real_time
+from unittest.mock import patch
 
 import pytest
 
@@ -286,3 +288,61 @@ def test_adapter_flags_and_urls():
     assert not a.has_file_manager and not a.has_inventory_scan
     assert a.file_url("9f8e7d6c-5b4a-3928-1716-151413121110") == \
         "https://gofile.io/d/9f8e7d6c-5b4a-3928-1716-151413121110"
+
+
+def _second_caller_waits_behind_first(first_answer):
+    """Thread A holds the spacer slot with a request that blocks, then answers
+    ``first_answer``. Thread B starts after its first guard check has passed
+    and so waits for the slot. A is released. Returns (B's result, A's result,
+    the client): an exception instance or the data."""
+    in_request = threading.Event()
+    release = threading.Event()
+
+    def blocked(call):
+        in_request.set()
+        assert release.wait(10)
+        return first_answer
+
+    c = _client(blocked, _answer(data={"sent": "by B"}))
+    results = {}
+
+    def run(name):
+        try:
+            results[name] = api_call(c, "GET", "accounts/getid")
+        except BaseException as e:      # the test compares the exception
+            results[name] = e
+
+    a = threading.Thread(target=run, args=("a",))
+    b = threading.Thread(target=run, args=("b",))
+    b_checked = threading.Event()
+    original = gofile._check_allowed
+
+    def spy(digest):
+        original(digest)
+        if threading.current_thread() is b:
+            b_checked.set()
+
+    with patch.object(gofile, "_check_allowed", spy):
+        a.start()
+        assert in_request.wait(10)
+        b.start()
+        assert b_checked.wait(10)       # B passed its first check; A has not answered
+        release.set()
+        a.join(10)
+        b.join(10)
+    assert not a.is_alive() and not b.is_alive()
+    return results["b"], results["a"], c
+
+
+def test_queued_call_is_not_sent_after_a_rate_limit_answer():
+    b, a, c = _second_caller_waits_behind_first(_answer(429, "error-rateLimit"))
+    assert isinstance(a, GofileRateLimited)
+    assert isinstance(b, GofileRateLimited)
+    assert len(c.calls) == 1
+
+
+def test_queued_call_is_not_sent_after_a_refused_token():
+    b, a, c = _second_caller_waits_behind_first(_answer(401, "error-auth"))
+    assert isinstance(a, GofileError) and str(a) == TOKEN_REJECTED
+    assert isinstance(b, GofileError) and str(b) == TOKEN_REJECTED
+    assert len(c.calls) == 1

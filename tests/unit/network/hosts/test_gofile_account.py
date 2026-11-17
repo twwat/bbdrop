@@ -8,6 +8,7 @@ import pytest
 import src.network.hosts.gofile as gofile
 from src.network.hosts.gofile import (
     NOT_CHECKED,
+    REFUSED,
     TEST_OK_FREE,
     TEST_OK_PREMIUM,
     TOKEN_REJECTED,
@@ -17,7 +18,7 @@ from src.network.hosts.gofile import (
     GofileRateLimited,
     account,
 )
-from src.utils.format_utils import format_binary_size
+from src.utils.format_utils import format_host_storage_size
 from tests.unit.network.hosts.fake_client import FakeClient
 
 pytestmark = pytest.mark.unit
@@ -127,7 +128,7 @@ def test_tier_follows_the_account_answer_after_an_upgrade(clock):
 def test_test_credentials_free_message():
     c = _client(_getid(), _details(storage=2481621))
     r = GofileAdapter().test_credentials(c)
-    used = format_binary_size(2481621)
+    used = format_host_storage_size("gofile", 2481621)
     assert r["success"] is True
     assert r["message"] == TEST_OK_FREE.format(tier="Free", used=used, items=81)
     assert r["message"] == f"Token accepted — Free account, {used} in 81 of 10,000 items"
@@ -138,7 +139,8 @@ def test_test_credentials_free_message():
 def test_test_credentials_premium_message():
     c = _client(_getid("premium"), _details("premium"))
     r = GofileAdapter().test_credentials(c)
-    assert r["message"] == TEST_OK_PREMIUM.format(tier="Premium", used=format_binary_size(2481621))
+    assert r["message"] == TEST_OK_PREMIUM.format(tier="Premium", used=format_host_storage_size(
+        "gofile", 2481621))
     assert r["message"].endswith(" used")
 
 
@@ -195,3 +197,37 @@ def test_on_credentials_saved_forgets_refused_tokens():
     assert str(e.value) == TOKEN_REJECTED
     GofileAdapter().on_credentials_saved()
     assert account(c)["items"] == 81
+
+
+def test_test_credentials_long_refusal_message_comes_back_whole():
+    status = "error-" + "x" * 150
+    r = GofileAdapter().test_credentials(_client(
+        (200, {}, json.dumps({"status": status}).encode())))
+    assert r["success"] is False
+    assert r["message"] == REFUSED.format(status=status[:100])
+    assert len(r["message"]) > 100
+    assert r["error"] == r["message"]
+
+
+def test_test_credentials_long_error_is_not_cut_but_loses_the_token():
+    def boom(call):
+        raise RuntimeError("failed " + "y" * 150 + f" with {TOKEN} for {EMAIL} " + "z" * 150)
+    r = GofileAdapter().test_credentials(_client(boom))
+    assert r["message"] == "failed " + "y" * 150 + " with [token] for [email] " + "z" * 150
+    assert TOKEN not in repr(r) and EMAIL not in repr(r)
+
+
+def test_account_checks_the_guards_before_the_cache(monkeypatch, clock):
+    c = _client(_getid(), _details())
+    account(c)
+    assert len(c.calls) == 2
+    monkeypatch.setattr(gofile, "_cooldown_until", clock.time() + 300)
+    with pytest.raises(GofileRateLimited):
+        account(c)
+    monkeypatch.setattr(gofile, "_cooldown_until", 0.0)
+    assert account(c)["items"] == 81        # cache again once the cool-down is over
+    gofile._rejected.add(gofile.key_digest(TOKEN))
+    with pytest.raises(GofileError) as e:
+        account(c)
+    assert str(e.value) == TOKEN_REJECTED
+    assert len(c.calls) == 2
