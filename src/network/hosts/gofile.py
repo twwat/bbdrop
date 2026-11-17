@@ -24,8 +24,9 @@ import json
 import re
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from src.network.file_host_client import UploadRejectedError
@@ -35,7 +36,7 @@ from src.utils.format_utils import format_host_storage_size
 
 if TYPE_CHECKING:
     from src.network.file_host_client import FileHostClient
-    from src.network.file_manager.client import FileInfo
+    from src.network.file_manager.client import FileInfo, FileManagerClient
 
 HOST_ID = "gofile"
 API = "https://api.gofile.io/"
@@ -55,6 +56,9 @@ NO_LINK = ("Gofile finished the upload but returned no usable link — check you
            "files before uploading again")
 REFUSED = "Gofile refused the request: {status}"
 BAD_ID = "Not a Gofile folder id: {id}"
+PARTIAL_FOLDER = "Gofile returned part of a folder's contents — not marking anything offline"
+TOO_MANY_PAGES = "Gofile's file list is longer than BBDrop reads — not marking anything offline"
+UNREADABLE_LISTING = "Gofile sent an unreadable file list — not marking anything offline"
 DELETE_NOTE = "deleted (in Gofile's recycle bin if it's switched on)"
 TEST_OK_FREE = "Token accepted — {tier} account, {used} in {items:,} of 10,000 items"
 TEST_OK_PREMIUM = "Token accepted — {tier} account, {used} used"
@@ -75,6 +79,10 @@ _MIN_GAP = 1.0            # seconds between api.gofile.io calls
 COOLDOWN = 300            # no request to Gofile for this long after a rate limit
 ACCOUNT_TTL = 60          # seconds an account answer is reused
 _TIMEOUT = 30
+INVENTORY_TTL = 600       # seconds a whole-account listing is reused
+INVENTORY_MAX_PAGES = 200
+LISTING_PAGE_SIZE = 1000  # the most items per page the file manager asks for
+INVENTORY_DEPTH = 16      # the deepest nesting contents/<id> returns
 _STATUS_MAX = 100         # longest Gofile status text shown
 
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
@@ -101,6 +109,11 @@ _account_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # digest -> (time.
 _inventory: Dict[str, Tuple[float, Dict[str, "FileInfo"]]] = {}
 # digest -> {folder id -> FileInfo} for the folders this process's uploads made
 _session_uploads: Dict[str, Dict[str, "FileInfo"]] = {}
+# digest -> {folder id -> (name, parent id)} that the file manager's listings have
+# shown, in the file manager's ids ("/" is the root). For the breadcrumb.
+_known_folders: Dict[str, Dict[str, Tuple[str, Optional[str]]]] = {}
+# Held across a whole-account walk: one walk at a time, so a second scan finds the list
+_inventory_lock = threading.Lock()
 
 
 def clear_state() -> None:
@@ -113,6 +126,7 @@ def clear_state() -> None:
         _account_cache.clear()
         _inventory.clear()
         _session_uploads.clear()
+        _known_folders.clear()
     _spacer.reset()
 
 
@@ -204,11 +218,13 @@ def _start_cooldown(client: "FileHostClient") -> GofileRateLimited:
 
 def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
                  token: Optional[str], http: int, body: bytes, *,
-                 after_upload: bool = False) -> Dict[str, Any]:
+                 after_upload: bool = False,
+                 meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Map Gofile's answer to its ``data`` or an error, recording refused
     tokens and cool-downs. ``after_upload``: the file has been sent, so an
     answer that can't be read is a GofileError (a retry could make a
-    second folder)."""
+    second folder). ``meta``, when given, receives the answer's ``metadata``
+    (the paging figures of a listing)."""
     _log(client, f"Gofile {what}: HTTP {http}")
     try:
         parsed = json.loads(body.decode("utf-8")) if body else None
@@ -232,6 +248,8 @@ def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
         _log(client, "Gofile refused the token; no more requests with it", "warning")
         raise GofileError(TOKEN_REJECTED)
     if s == "ok":
+        if meta is not None and isinstance(parsed.get("metadata"), dict):
+            meta.update(parsed["metadata"])
         data = parsed.get("data")
         return data if isinstance(data, dict) else {}
     if s == "error-limits":
@@ -247,11 +265,13 @@ def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
 
 def api_call(client: "FileHostClient", method: str, path: str, *,
              body: Optional[Dict[str, Any]] = None, query: Optional[Dict[str, Any]] = None,
-             token: Optional[str] = None, auth: bool = True) -> Dict[str, Any]:
+             token: Optional[str] = None, auth: bool = True,
+             meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Call api.gofile.io/<path> under every guard; returns the answer's ``data``.
 
     ``token`` overrides the client's. With ``auth=False`` no token is sent or
-    needed (account creation).
+    needed (account creation). ``meta`` is a dict that receives the answer's
+    ``metadata`` (paging figures) when it has one.
 
     Raises:
         GofileError: no token; token refused; Gofile refused the request.
@@ -283,7 +303,7 @@ def api_call(client: "FileHostClient", method: str, path: str, *,
         http, _headers, answer = client.request(
             method, url, headers=headers, body=data,
             follow_redirects=False, reauth=False, timeout=_TIMEOUT)
-        return _read_answer(client, path, digest, value, http, answer)
+        return _read_answer(client, path, digest, value, http, answer, meta=meta)
 
 
 def _as_int(value: Any) -> int:
@@ -348,6 +368,144 @@ def account(client: "FileHostClient", token: Optional[str] = None) -> Dict[str, 
     return info
 
 
+def require_premium(client: "FileHostClient") -> Dict[str, Any]:
+    """The account, once it is a Premium one. Listing an account is Premium-only
+    on Gofile, so a free account is stopped here with a plain message instead of
+    Gofile's ``error-notPremium``. Makes a request (cached for ACCOUNT_TTL), so
+    never call it on the GUI thread.
+
+    Raises:
+        NeedsPremium: the account is not Premium.
+    """
+    info = account(client)
+    if not info["is_premium"]:
+        raise NeedsPremium(NEEDS_PREMIUM)
+    return info
+
+
+def check_id(content_id: Any) -> str:
+    """The id, when it is a UUID. Ids go into request paths and bodies, so
+    anything else is refused before a request is made."""
+    if not isinstance(content_id, str) or not _UUID_RE.fullmatch(content_id):
+        raise GofileError(BAD_ID.format(id=_scrub(content_id)))
+    return content_id
+
+
+def node_info(node: Dict[str, Any], ident: Optional[str] = None,
+              parent_id: Optional[str] = None) -> "FileInfo":
+    """A FileInfo for a node of a ``contents`` answer (a folder or a file).
+
+    Raises:
+        GofileError: the node has no usable id.
+    """
+    from src.network.file_manager.client import FileInfo
+
+    own = node.get("id") if isinstance(node.get("id"), str) else ident
+    if not isinstance(own, str) or not own:
+        raise GofileError(UNREADABLE_LISTING)
+    created = None
+    stamp = node.get("createTime")
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        try:
+            created = datetime.fromtimestamp(stamp)
+        except (OverflowError, OSError, ValueError):
+            created = None
+    is_folder = node.get("type") == "folder"
+    mime = node.get("mimetype")
+    return FileInfo(
+        id=own, name=str(node.get("name") or ""), is_folder=is_folder,
+        size=0 if is_folder else _as_int(node.get("size")), created=created,
+        content_type=mime if isinstance(mime, str) and mime else None,
+        parent_id=parent_id)
+
+
+def forget(client: "FileHostClient", ids: Iterable[str]) -> None:
+    """Remove ids, and everything that was inside a removed folder, from the
+    held inventory and this run's uploads, as Gofile removes them with the
+    folder. Moves need nothing: a move keeps ids."""
+    gone = set(ids)
+    digest = key_digest(_token(client))
+    with _state_lock:
+        held = _inventory.get(digest)
+        for table in (_session_uploads.get(digest), held[1] if held else None):
+            if not table:
+                continue
+            removed = set(gone)
+            grew = True
+            while grew:
+                inside = {i for i, f in table.items()
+                          if f.parent_id in removed and i not in removed}
+                grew = bool(inside)
+                removed |= inside
+            for ident in removed:
+                table.pop(ident, None)
+
+
+def reparent(client: "FileHostClient", ids: Iterable[str], folder_id: str) -> None:
+    """Note that these ids now sit in ``folder_id`` (a move keeps ids), so
+    deleting their old folder later doesn't forget them."""
+    digest = key_digest(_token(client))
+    with _state_lock:
+        held = _inventory.get(digest)
+        for table in (_session_uploads.get(digest), held[1] if held else None):
+            for ident in ids:
+                if table and ident in table:
+                    table[ident].parent_id = folder_id
+
+
+def _walk(children: Dict[str, Any], parent_id: str, out: Dict[str, "FileInfo"]) -> None:
+    """Add every node under ``children`` (at any depth) to ``out``.
+
+    Raises:
+        GofileError: a node can't be read, or a folder holds fewer children than
+            it says it has (its list was cut short).
+    """
+    stack = [(children, parent_id)]
+    while stack:
+        level, parent = stack.pop()
+        for key, node in level.items():
+            if not isinstance(node, dict):
+                raise GofileError(UNREADABLE_LISTING)
+            info = node_info(node, key, parent)
+            out[info.id] = info
+            if not info.is_folder:
+                continue
+            below = node.get("children")
+            if below is not None and not isinstance(below, dict):
+                raise GofileError(UNREADABLE_LISTING)
+            if "childrenCount" in node:
+                count = node["childrenCount"]
+                if (not isinstance(count, int) or isinstance(count, bool)
+                        or count != len(below or {})):
+                    raise GofileError(PARTIAL_FOLDER)
+            if below:
+                stack.append((below, info.id))
+
+
+def account_inventory(client: "FileHostClient", root: str) -> Dict[str, "FileInfo"]:
+    """Every folder and file under the account's root, by id, read page by page.
+
+    Raises:
+        GofileError: more than INVENTORY_MAX_PAGES pages, a folder cut short, or
+            an answer that can't be read. Nothing partial is ever returned.
+    """
+    found: Dict[str, "FileInfo"] = {}
+    for number in range(1, INVENTORY_MAX_PAGES + 1):
+        meta: Dict[str, Any] = {}
+        data = api_call(client, "GET", f"contents/{root}", meta=meta, query={
+            "maxdepth": INVENTORY_DEPTH, "page": number, "pageSize": LISTING_PAGE_SIZE})
+        children = data.get("children")
+        more = meta.get("hasNextPage")
+        # The root's own childrenCount is exempt: its children are paged. A missing
+        # list or paging figure would read as "nothing more", so it is refused.
+        if not isinstance(children, dict) or not isinstance(more, bool):
+            raise GofileError(UNREADABLE_LISTING)
+        _walk(children, root, found)
+        if not more:
+            return found
+    raise GofileError(TOO_MANY_PAGES)
+
+
 def token_from_link(text: str) -> Optional[str]:
     """The account token in what the user pasted: a bare token, or a Gofile
     sign-in link that carries one. None when it holds none, or the link is
@@ -391,6 +549,8 @@ class GofileAdapter(FileHostAdapter):
     can_delete = True
     can_sign_up = True
     sign_up_check_email = CHECK_EMAIL
+    has_file_manager = True
+    has_inventory_scan = True
 
     def file_url(self, file_id: str) -> str:
         # Gofile's API takes a UUID wherever it takes a code; the website is
@@ -467,17 +627,58 @@ class GofileAdapter(FileHostAdapter):
         if not isinstance(file_id, str) or not _UUID_RE.fullmatch(file_id):
             raise GofileError(BAD_ID.format(id=file_id))
         data = api_call(client, "DELETE", "contents", body={"contentsId": file_id})
-        digest = key_digest(_token(client))
-        with _state_lock:
-            uploads = _session_uploads.get(digest)
-            if uploads:
-                uploads.pop(file_id, None)
-            listing = _inventory.get(digest)
-            if listing:
-                listing[1].pop(file_id, None)
+        forget(client, [file_id])
         _log(client, f"{file_id} {DELETE_NOTE}", "info")
         return {"status": "success", "file_id": file_id, "message": DELETE_NOTE,
                 "raw_response": data}
+
+    def get_inventory(self, client: "FileHostClient") -> Tuple[Dict[str, "FileInfo"], float]:
+        """Every folder and file on the account by id, and how old that list is
+        (seconds). Premium only.
+
+        Walks the whole account in a few paged requests instead of asking
+        about each gallery's folder in turn: one request a second per gallery
+        is the repeated-request pattern Gofile bans for. The list is kept for
+        INVENTORY_TTL seconds. This run's uploads count as present even when
+        the list lacks them. Folders nested deeper than INVENTORY_DEPTH levels
+        are not seen.
+
+        Raises:
+            NeedsPremium: the account is a free one; no listing is requested.
+            GofileError: the list is cut short or unreadable; nothing is kept.
+            Exception: a request failed; nothing is kept.
+        """
+        info = require_premium(client)
+        digest = key_digest(_token(client))
+        # One walk at a time: a second scan waits here, then finds the list
+        with _inventory_lock:
+            now = time.time()
+            with _state_lock:
+                held = _inventory.get(digest)
+                if held and 0 <= now - held[0] < INVENTORY_TTL:
+                    merged = dict(_session_uploads.get(digest, {}))
+                    merged.update(held[1])
+                    age = now - held[0]
+                else:
+                    merged = None
+            if merged is not None:
+                _log(client, f"Reusing the file list from {int(age // 60)} min ago", "info")
+                return merged, age
+
+            listed = account_inventory(client, info["root_folder"])
+            with _state_lock:
+                merged = dict(_session_uploads.get(digest, {}))
+                merged.update(listed)
+                _inventory[digest] = (now, dict(merged))
+            return merged, 0.0
+
+    def create_file_manager(self, client: "FileHostClient") -> Optional["FileManagerClient"]:
+        """Makes no request: the dialog calls this on the GUI thread. The
+        tier is checked by each listing, on the worker's thread."""
+        # Imported here: the file manager imports this module.
+        from src.network.file_manager.gofile_client import GofileFileManagerClient
+
+        return GofileFileManagerClient(client)
 
     def start_sign_up(self, client: "FileHostClient", email: str) -> Optional[str]:
         """Ask Gofile to make an account for ``email``. Gofile emails a
