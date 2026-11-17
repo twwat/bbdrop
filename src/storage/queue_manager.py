@@ -18,6 +18,8 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QMutex, QMutexLocker, QS
 from src.storage.database import QueueStore
 from src.utils.paths import load_user_defaults
 from src.utils.logger import log
+from src.utils.log_entry import DONE, FAIL, entry, gallery_ref, short_reason
+from src.utils.format_utils import format_binary_size
 from src.core.constants import (
     QUEUE_STATE_READY, QUEUE_STATE_QUEUED, QUEUE_STATE_UPLOADING,
     QUEUE_STATE_COMPLETED, QUEUE_STATE_FAILED, QUEUE_STATE_SCAN_FAILED,
@@ -367,7 +369,7 @@ class QueueManager(QObject):
             files = self._get_image_files(path)
             if not files:
                 self.mark_scan_failed(path, "No images found")
-                log(f"Scan Worker: No images found: {path}", level="warning", category="scan")
+                log(f"Scan Worker: No images found: {path}", level="debug", category="scan")
                 return
 
             # Check for existing gallery
@@ -395,7 +397,7 @@ class QueueManager(QObject):
                     f"Validation failed: {len(scan_result['failed_files'])}/{len(files)} images invalid",
                     scan_result['failed_files']
                 )
-                log(f"Scan Worker: Validation failed: {len(scan_result['failed_files'])}/{len(files)} images invalid", level="warning", category="scan")
+                log(f"Scan Worker: Validation failed: {len(scan_result['failed_files'])}/{len(files)} images invalid", level="debug", category="scan")
                 return
             
             # Update item with scan results
@@ -766,19 +768,6 @@ class QueueManager(QObject):
                 if i % 10 == 0:
                     time.sleep(0.001)  # Yield
 
-        # Log validation results
-        failed_count = len(result['failed_files'])
-        if failed_count > 0:
-            log(f"Scan Worker: Validation complete for '{gallery_name}': {failed_count}/{len(files)} files failed", level="warning", category="scan")
-        else:
-            log(
-                f"Scan Worker: Validation complete for"
-                f" '{gallery_name}': All {len(files)} files valid,"
-                f" total size:"
-                f" {result['total_size'] / 1024 / 1024:.2f} MB",
-                level="info", category="scan"
-            )
-
         # Calculate dimensions with sampling
         if not result['failed_files']:
             dims = self._calculate_dimensions(path, files, sampling)
@@ -811,8 +800,31 @@ class QueueManager(QObject):
             except ImportError:
                 pass
 
+        self._log_scan_result(path, files, result)
         return result
-    
+
+    def _log_scan_result(self, path: str, files: List[str], result: dict) -> None:
+        """One Scan line: ✓ with files, size and dimensions, or ✗ with each bad file."""
+        # A single dict read; no lock, so a log line can never wait on (or deadlock with) the queue
+        item = self.items.get(path)
+        number = getattr(item, 'db_id', None)
+        name = getattr(item, 'name', None) or os.path.basename(path)
+        ref = gallery_ref(number, name)
+        failed = result['failed_files']
+        if failed:
+            log(entry(FAIL, ref, who="Scan", note=f"{len(failed)} of {len(files)} files invalid",
+                      details=[("", f"{f}: {reason}") for f, reason in failed]),
+                level="warning", category="scan")
+            return
+        dims = None
+        if result.get('avg_width') and result.get('avg_height'):
+            dims = f"{result['avg_width']:.0f}×{result['avg_height']:.0f} average"
+        log(entry(DONE, ref, who="Scan", details=[
+                ("Files", len(files)),
+                ("Size", format_binary_size(result['total_size'], precision=2)),
+                ("Dimensions", dims)]),
+            level="info", category="scan")
+
     def _calculate_dimensions(self, path: str, files: List[str], sampling: int) -> List[tuple]:
         """Calculate image dimensions with sampling"""
         gallery_name = os.path.basename(path)
@@ -904,7 +916,9 @@ class QueueManager(QObject):
                 item.scan_complete = True
 
                 # Log scan failure
-                log(f"Scan failed - {item.name or os.path.basename(path)}: {error}", level="warning", category="scan")
+                log(entry(FAIL, gallery_ref(item.db_id, item.name or os.path.basename(path)), who="Scan",
+                          note=short_reason(error), details=[("Error", error)]),
+                    level="warning", category="scan")
 
 
         self._schedule_debounced_save([path])
