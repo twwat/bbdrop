@@ -1,0 +1,20 @@
+{
+  "name": "Gofile",
+  "icon": "gofile.png",
+  "referral_url": null,
+  "requires_auth": true,
+  "auth_type": "api_key",
+  "comments": {
+    "urls": "This host has no URLs here. Its adapter (src/network/hosts/gofile.py) owns every URL: it asks for the upload address, and calls the account and file endpoints itself.",
+    "credentials": "The API token is stored in the OS keyring, never in this file. The token is on gofile.io/myprofile, or BBDrop's \"Create account...\" gets one for you."
+  },
+  "upload": {
+    "inactivity_timeout": 300,
+    "upload_timeout": 14400
+  },
+  "defaults": {
+    "max_connections": 2,
+    "auto_retry": true,
+    "max_retries": 3
+  }
+}

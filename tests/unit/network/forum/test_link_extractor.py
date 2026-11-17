@@ -92,3 +92,8 @@ def test_katfile_links_on_either_domain_are_file_hosts():
 def test_1fichier_domains_are_file_hosts(domain):
     out = extract_link_map(f"see https://{domain}/?abcde12345 here")
     assert out["file_hosts"] == [{"url": f"https://{domain}/?abcde12345", "host_kind": "1fichier"}]
+
+
+def test_gofile_links_are_file_host_links():
+    out = extract_link_map("[url]https://gofile.io/d/x7k2p9Qm[/url]")
+    assert out["file_hosts"] == [{"url": "https://gofile.io/d/x7k2p9Qm", "host_kind": "gofile"}]
