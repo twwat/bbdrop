@@ -11,6 +11,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import src.network.hosts.gofile as gofile
 import src.network.hosts.onefichier as onefichier
 
 Call = namedtuple("Call", "method url headers body follow_redirects reauth")
@@ -20,10 +21,11 @@ Sent = namedtuple("Sent", "status body header_text effective_url", defaults=(b""
 
 
 class FakeClient:
-    def __init__(self, responses=None, key="KEY123", clock=None, send_results=None):
+    def __init__(self, responses=None, key="KEY123", clock=None, send_results=None,
+                 host_id="1fichier"):
         self.responses = list(responses or [])
         self.auth_token = key
-        self.host_id = "1fichier"
+        self.host_id = host_id
         self.calls = []
         self.times = []      # clock.monotonic() at each request, when a clock is given
         self.logs = []
@@ -61,7 +63,7 @@ class FakeClient:
 
 
 class FakeClock:
-    """Stands in for the time module inside onefichier.
+    """Stands in for the time module inside onefichier and gofile.
 
     sleep() advances the clock instead of waiting; strftime and localtime are
     the real ones.
@@ -112,6 +114,11 @@ def clear_state():
     onefichier._gone_paths.clear()
 
 
+def clear_gofile_state():
+    """Empty every piece of module state gofile keeps."""
+    gofile.clear_state()
+
+
 @contextmanager
 def onefichier_isolated(tmp_path):
     """Empty module state, a per-test INI and a fake clock; yields the clock.
@@ -119,7 +126,10 @@ def onefichier_isolated(tmp_path):
     Both tests/unit/network/hosts/conftest.py and the file-manager tests use it.
     """
     clear_state()
+    clear_gofile_state()
     clock = FakeClock()
-    with patch("src.utils.paths.get_config_path", return_value=str(tmp_path / "bbdrop.ini")),          patch.object(onefichier, "time", clock):
+    with patch("src.utils.paths.get_config_path", return_value=str(tmp_path / "bbdrop.ini")), \
+            patch.object(onefichier, "time", clock), patch.object(gofile, "time", clock):
         yield clock
     clear_state()
+    clear_gofile_state()

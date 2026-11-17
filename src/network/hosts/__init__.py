@@ -24,6 +24,14 @@ def _load_onefichier() -> Type["FileHostAdapter"]:
 
 _LOADERS["1fichier"] = _load_onefichier
 
+
+def _load_gofile() -> Type["FileHostAdapter"]:
+    from src.network.hosts.gofile import GofileAdapter
+    return GofileAdapter
+
+
+_LOADERS["gofile"] = _load_gofile
+
 _instances: Dict[str, "FileHostAdapter"] = {}
 _lock = threading.Lock()
 
