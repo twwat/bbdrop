@@ -30,6 +30,7 @@ from src.proxy.resolver import ProxyResolver
 from src.proxy.models import ProxyContext
 from src.storage.database import QueueStore
 from src.utils.logger import log
+from src.utils.log_entry import one_line
 from src.utils.archive_manager import get_archive_manager
 from src.utils.format_utils import format_binary_size
 
@@ -190,8 +191,9 @@ class FileHostWorker(QThread):
             message: Log message
             level: Log level (info, debug, warning, error)
         """
-        # Emit signal for any connected dialogs (specify two-argument overload)
-        self.log_message[str, str].emit(level, message)
+        # Emit signal for any connected dialogs (specify two-argument overload),
+        # in the same one-line form the log file gets
+        self.log_message[str, str].emit(level, one_line(message))
 
         # Write to file logger
         log(f"{self.log_prefix}: {message}", level=level, category="file_hosts")
@@ -1839,10 +1841,8 @@ class FileHostWorker(QThread):
                 self._log("Test #2: FAIL - Unable to get user info", level="debug")
             else:
                 self._log("Test #2: PASS - Successfully fetched user info", level="debug")
-            # Format user_info for log viewer (with escaped newlines for expansion)
-
-            user_info_formatted = json.dumps(user_info, indent=2).replace(chr(10), '\\n') if user_info else "None"
-            self._log(f"user_info from test: {user_info_formatted}", level="debug")
+            user_info_formatted = json.dumps(user_info, indent=2) if user_info else "None"
+            self._log(f"user_info from test\n{user_info_formatted}", level="debug")
 
             if user_info:
                 storage_total = user_info.get('storage_total')

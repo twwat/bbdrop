@@ -2396,11 +2396,9 @@ class FileHostClient:
 
                     pass  # Storage extracted from HTML
                 else:
-                    # Regex didn't match - log entire HTML response for debugging
-                    # Escape newlines for log viewer auto-expand (replace \n with literal \\n)
-                    response_escaped = response_text.replace('\n', '\\n').replace('\r', '')
+                    # Regex didn't match - log the entire HTML response in the details
                     if self._log_callback: self._log_callback(
-                        f"Storage regex did not match HTML response (full response): {response_escaped}",
+                        f"Storage regex did not match HTML response (full response)\n{response_text}",
                         "warning"
                     )
             else:

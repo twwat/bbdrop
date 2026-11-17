@@ -40,6 +40,8 @@ import sys
 from typing import Optional, TYPE_CHECKING
 from datetime import datetime
 
+from src.utils.log_entry import as_text, one_line
+
 if TYPE_CHECKING:
     from PyQt6.QtWidgets import QWidget
 
@@ -255,22 +257,20 @@ def log(message: str,
                 subtype = None
             cleaned_msg = message
 
-        # Add log level prefix (unless already present)
+        # Add log level prefix (unless the message already starts with one,
+        # after an optional HH:MM:SS timestamp). Only the start counts: a
+        # level word later in the text ("Upload error: ...") is not a prefix.
         level_prefix = ""
-        # Check if message already has the level prefix anywhere in first 50 chars
-        msg_upper = cleaned_msg.upper()[:50]
-        if level == "trace" and "TRACE:" not in msg_upper:
-            level_prefix = "TRACE: "
-        elif level == "debug" and "DEBUG:" not in msg_upper:
-            level_prefix = "DEBUG: "
-        elif level == "info" and "INFO:" not in msg_upper:
-            level_prefix = "INFO: "
-        elif level == "warning" and "WARNING:" not in msg_upper and "WARN:" not in msg_upper:
-            level_prefix = "WARNING: "
-        elif level == "error" and "ERROR:" not in msg_upper:
-            level_prefix = "ERROR: "
-        elif level == "critical" and "CRITICAL:" not in msg_upper:
-            level_prefix = "CRITICAL: "
+        head = cleaned_msg
+        if len(head) > 9 and head[2] == ":" and head[5] == ":" and head[8] == " ":
+            head = head[9:]
+        head_upper = head.upper()
+        own_prefixes = {
+            "trace": ("TRACE:",), "debug": ("DEBUG:",), "info": ("INFO:",),
+            "warning": ("WARNING:", "WARN:"), "error": ("ERROR:",), "critical": ("CRITICAL:",),
+        }[level]
+        if not head_upper.startswith(own_prefixes):
+            level_prefix = f"{level.upper()}: "
 
         # Ensure timestamp
         if not (cleaned_msg and len(cleaned_msg) > 8 and cleaned_msg[2] == ":" and cleaned_msg[5] == ":"):
@@ -301,6 +301,9 @@ def log(message: str,
             else:
                 formatted_message = f"{tag} {formatted_message}"
 
+        # One entry is one line everywhere: details travel joined by SEP
+        formatted_message = one_line(formatted_message)
+
         # Get AppLogger for file logging
         app_logger = _get_app_logger()
 
@@ -329,7 +332,16 @@ def log(message: str,
             if body == _last_console_msg:
                 return  # Suppress duplicate
             _last_console_msg = body
-            print(msg, **kwargs)
+            text = as_text(msg).replace(chr(10), chr(10) + "    ")
+            try:
+                print(text, **kwargs)
+            except (UnicodeEncodeError, OSError):
+                stream = kwargs.get("file") or sys.stdout
+                enc = getattr(stream, "encoding", None) or "ascii"
+                try:
+                    print(text.encode(enc, "replace").decode(enc), **kwargs)
+                except Exception:
+                    pass
 
         # Debug mode: print everything to console
         if _debug_mode:

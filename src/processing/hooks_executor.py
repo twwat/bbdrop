@@ -246,23 +246,19 @@ class HooksExecutor:
                 creationflags=creation_flags
             )
 
-            # Log combined stdout/stderr as single expandable message with \n line breaks
+            # One entry: the outcome first, stdout/stderr in the details
             output_parts = []
-            if result.stdout:
-                # Replace actual newlines with literal \n for log viewer auto-expand
-                stdout_display = result.stdout.replace('\n', '\\n').rstrip('\\n')
-                output_parts.append(f"[stdout]\\n{stdout_display}")
-            if result.stderr:
-                stderr_display = result.stderr.replace('\n', '\\n').rstrip('\\n')
-                output_parts.append(f"[stderr]\\n{stderr_display}")
-
-            combined_output = '\\n\\n'.join(output_parts) if output_parts else ""
+            if result.stdout and result.stdout.strip():
+                output_parts.append("[stdout]\n" + result.stdout.rstrip())
+            if result.stderr and result.stderr.strip():
+                output_parts.append("[stderr]\n" + result.stderr.rstrip())
+            details = ("\n" + "\n".join(output_parts)) if output_parts else ""
 
             if result.returncode != 0:
-                log(f"Hook {hook_type} failed with code {result.returncode}\\n{combined_output}", level="error", category="hooks")
+                log(f"Hook {hook_type} failed with code {result.returncode}{details}", level="error", category="hooks")
                 return False, None, ''
             else:
-                log(f"Hook '{hook_type}' output:\\n{combined_output}", level="info", category="hooks")
+                log(f"Hook '{hook_type}' output{details}", level="info", category="hooks")
         
             # Try to parse JSON from stdout
             json_data = None
