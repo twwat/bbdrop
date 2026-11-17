@@ -22,6 +22,7 @@ from typing import Callable, Optional, Tuple, List, Dict, Any, Set
 
 from src.utils.format_utils import format_binary_size, format_binary_rate
 from src.utils.logger import log
+from src.utils.log_entry import DONE, RETRY, WARN, entry, gallery_ref
 from src.network.image_host_client import ImageHostClient
 
 # IMX thumbnail size ID for 600 px; covers always use it (see the IMX API update design, section 4)
@@ -264,6 +265,8 @@ class UploadEngine:
         # When set, covers go into this gallery after the main pass instead of
         # creating or joining the gallery being uploaded.
         cover_gallery_id: Optional[str] = None,
+        # BBDrop's gallery number (the # column), for log lines; None when unknown
+        gallery_number: Optional[int] = None,
         # Callbacks (all optional)
         on_progress: Optional[ProgressCallback] = None,
         should_soft_stop: Optional[SoftStopCallback] = None,
@@ -360,6 +363,11 @@ class UploadEngine:
         if not gallery_name:
             gallery_name = os.path.basename(folder_path)
         original_name = gallery_name
+        # Who and what the gallery-level log lines name
+        who = getattr(getattr(self.uploader, 'config', None), 'name', None)
+        if not isinstance(who, str) or not who:
+            who = "Image host"
+        gref = gallery_ref(gallery_number, original_name or os.path.basename(str(folder_path)))
         # Sanitize gallery name using the uploader's per-host rules
         if hasattr(self.uploader, 'sanitize_gallery_name'):
             gallery_name = self.uploader.sanitize_gallery_name(gallery_name)
@@ -406,7 +414,7 @@ class UploadEngine:
             created_id = res.pop('gallery_id', None)
             record_cover(res)
             if res.get('status') == 'success':
-                log(f"Uploaded cover (in {time.time() - started:.3f}s): {cover_path}  ({res.get('image_url', '')})", category="uploads:file")
+                log(f"Uploaded cover (in {time.time() - started:.3f}s): {cover_path}  ({res.get('image_url', '')})", level="debug", category="uploads:file")
                 if create and created_id:
                     gallery_id = created_id
                     named = cover_named
@@ -467,7 +475,7 @@ class UploadEngine:
                 # Log first image success with URL
                 try:
                     first_url = first_response['data'].get('image_url', '')
-                    log(f"Uploaded (in {first_upload_duration:.3f}s): {first_image_path}  ({first_url})", category="uploads:file")
+                    log(f"Uploaded (in {first_upload_duration:.3f}s): {first_image_path}  ({first_url})", level="debug", category="uploads:file")
                 except Exception:
                     pass
                 # First image uploaded - set counters and files_to_upload
@@ -576,7 +584,7 @@ class UploadEngine:
                             img_url = image_data.get('image_url', '')
                             duration_str = f"{upload_duration:.3f}" if upload_duration is not None else "?.???"
                             url_suffix = f"  ({img_url})" if img_url else ""
-                            log(f"Uploaded (in {duration_str}s): {image_path}{url_suffix}", category="uploads:file")
+                            log(f"Uploaded (in {duration_str}s): {image_path}{url_suffix}", level="debug", category="uploads:file")
                         except Exception:
                             pass
                         # Per-image callback for resume-aware consumers
@@ -589,7 +597,7 @@ class UploadEngine:
                     else:
                         failed_images.append((image_file, error or "unknown error"))
                         # Log the failure immediately with clear error indication
-                        log(f"[uploads:file] ✗ Upload failed: {image_file} - {error or 'unknown error'}", level="warning", category="uploads:file")
+                        log(f"✗ Upload failed: {image_file} - {error or 'unknown error'}", level="debug", category="uploads:file")
                     # Progress
                     completed_count = initial_completed + len(uploaded_images)
                     if on_progress:
@@ -606,7 +614,10 @@ class UploadEngine:
         while failed_images and retry_count < max_retries and not maybe_soft_stopping():
             retry_count += 1
             retry_failed: List[Tuple[str, str]] = []
-            log(f"[uploads] Retrying {len(failed_images)} failed uploads (attempt {retry_count}/{max_retries})", level="info", category="uploads")
+            log(entry(RETRY, gref, who=who,
+                      note=f"retrying {len(failed_images)} images, attempt {retry_count} of {max_retries}",
+                      details=[("", f"{f}: {r}") for f, r in failed_images]),
+                level="info", category="uploads")
             with ThreadPoolExecutor(max_workers=parallel_batch_size) as executor:
                 remaining = [img for img, _ in failed_images]
                 futures_map = {executor.submit(upload_single_image, img): img for img in remaining[:parallel_batch_size]}
@@ -629,12 +640,12 @@ class UploadEngine:
                                 img_url = image_data.get('image_url', '')
                                 duration_str = f"{upload_duration:.3f}" if upload_duration is not None else "?.???"
                                 url_suffix = f"  ({img_url})" if img_url else ""
-                                log(f"[uploads] Retry successful (in {duration_str}s): {image_path}{url_suffix}", level="info", category="uploads:file")
+                                log(f"Retry successful (in {duration_str}s): {image_path}{url_suffix}", level="debug", category="uploads:file")
                             except Exception:
                                 pass
                         else:
                             retry_failed.append((image_file, error or "unknown error"))
-                            log(f"[uploads] ✗ Retry failed: {image_file} - {error or 'unknown error'}", level="warning", category="uploads")
+                            log(f"✗ Retry failed: {image_file} - {error or 'unknown error'}", level="debug", category="uploads")
                         completed_count = initial_completed + len(uploaded_images)
                         if on_progress:
                             percent = int((completed_count / max(original_total_images, 1)) * 100)
@@ -815,42 +826,33 @@ class UploadEngine:
         if cover_paths:
             results['cover_result'] = cover_results
 
-        # Emit consolidated success at gallery level when appropriate
+        # One line for the gallery: ✓ when every image made it, ⚠ with each
+        # failed image and its reason otherwise
         try:
             total_attempted = len(all_image_files)
+            gallery_url = results.get('gallery_url', '')
             if failed_images:
                 log(
-                    f"[uploads] ✗ Gallery '{gallery_id}'"
-                    f" completed with failures in"
-                    f" {upload_time:.1f}s"
-                    f" ({results['successful_count']}"
-                    f"/{total_attempted} images)",
+                    entry(WARN, gref, who=who,
+                          note=f"{len(failed_images)} of {total_attempted} images failed",
+                          details=[("", f"{fname}: {reason}") for fname, reason in failed_images] + [
+                              ("Link", gallery_url),
+                              ("Images", f"{results['successful_count']} of {total_attempted} uploaded"),
+                              ("Time", f"{upload_time:.2f} s")]),
                     level="warning",
-                    category="uploads:gallery"
+                    category="uploads"
                 )
-                for fname, reason in failed_images:
-                    log(f"[uploads] ✗ {fname}: {reason}", level="warning", category="uploads")
             else:
-                # Include gallery name and link for clarity
-                try:
-                    gname = results.get('gallery_name') or gallery_name
-                except Exception:
-                    gname = gallery_name
-
-                # Calculate metrics
-                size_str = format_binary_size(uploaded_size, precision=2)
-                rate_bytes_per_sec = uploaded_size / upload_time if upload_time > 0 else 0
-                rate_kib_per_sec = rate_bytes_per_sec / 1024
-                rate_str = format_binary_rate(rate_kib_per_sec, precision=2)
+                rate_kib_per_sec = (uploaded_size / upload_time / 1024) if upload_time > 0 else 0
                 time_per_file = upload_time / results['successful_count'] if results['successful_count'] > 0 else 0
-
                 log(
-                    f"[uploads:gallery] ✓ Gallery '{gname}'"
-                    f" uploaded in {upload_time:.3f}s"
-                    f" ({results['successful_count']} images,"
-                    f" {size_str})"
-                    f" [{rate_str},"
-                    f" {time_per_file:.3f}s/file]",
+                    entry(DONE, gref, who=who, details=[
+                        ("Images", results['successful_count']),
+                        ("Size", format_binary_size(uploaded_size, precision=2)),
+                        ("Time", f"{upload_time:.2f} s"),
+                        ("Speed", format_binary_rate(rate_kib_per_sec, precision=2)),
+                        ("Time per file", f"{time_per_file:.2f} s"),
+                        ("Link", gallery_url)]),
                     level="info",
                     category="uploads:gallery"
                 )

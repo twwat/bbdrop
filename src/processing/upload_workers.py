@@ -14,6 +14,8 @@ from PyQt6.QtCore import QThread, pyqtSignal, QMutex, QSettings
 from src.utils.templates import save_gallery_artifacts
 from src.network.image_host_factory import create_image_host_client
 from src.utils.logger import log
+from src.utils.log_entry import FAIL, START, entry, gallery_ref, short_reason
+from src.utils.format_utils import format_binary_size
 from src.storage.queue_manager import GalleryQueueItem
 from src.core.engine import UploadEngine, AtomicCounter, COVER_THUMBNAIL_SIZE, cover_result_from_response
 from src.core.image_host_config import get_image_host_setting, get_image_host_config_manager, is_image_host_enabled, get_enabled_hosts
@@ -211,6 +213,32 @@ class UploadWorker(QThread):
             # Also print directly to ensure it's visible
             print(f"\n{'='*70}\nWORKER THREAD CRASH:\n{error_trace}\n{'='*70}\n", flush=True)
 
+    def _host_display(self, host_id: Optional[str]) -> str:
+        """The image host's display name for log lines (IMX.to, TurboImageHost, …)."""
+        name = None
+        if host_id and getattr(self, '_current_host_id', None) == host_id:
+            name = getattr(getattr(getattr(self, 'uploader', None), 'config', None), 'name', None)
+        if not isinstance(name, str) or not name:
+            try:
+                cfg = get_image_host_config_manager().get_host(host_id) if host_id else None
+                name = cfg.name if cfg else None
+            except Exception:
+                name = None
+        return name if isinstance(name, str) and name else (host_id or "Image host")
+
+    @staticmethod
+    def _gallery_ref(item: GalleryQueueItem) -> str:
+        """``#N name`` for log lines; never raises, so a log line can't break an upload."""
+        number = getattr(item, 'db_id', None)
+        name = getattr(item, 'name', None) or os.path.basename(str(getattr(item, 'path', '') or ''))
+        return gallery_ref(number if isinstance(number, int) else None, name if isinstance(name, str) else None)
+
+    def _log_gallery_failed(self, item: GalleryQueueItem, host_id: Optional[str], reason: str,
+                            details=()) -> None:
+        """The one ✗ line for a gallery that failed to upload."""
+        log(entry(FAIL, self._gallery_ref(item), who=self._host_display(host_id),
+                  note=reason, details=details), level="error", category="uploads")
+
     def _initialize_uploader(self, host_id: str = "imx"):
         """Initialize uploader with API-only mode and separate RenameWorker"""
         # Stop old RenameWorker before creating new one (prevent thread leak)
@@ -308,6 +336,7 @@ class UploadWorker(QThread):
             if not host_id:
                 error_msg = "No image hosts are enabled. Enable one in Settings > Image Hosts."
                 item.error_message = error_msg
+                self._log_gallery_failed(item, None, "no image hosts enabled", [("Error", error_msg)])
                 self.queue_manager.mark_upload_failed(item.path, error_msg)
                 self.gallery_failed.emit(item.path, error_msg)
                 return
@@ -324,6 +353,7 @@ class UploadWorker(QThread):
                 else:
                     error_msg = "No image hosts are enabled. Enable one in Settings > Image Hosts."
                     item.error_message = error_msg
+                    self._log_gallery_failed(item, host_id, "no image hosts enabled", [("Error", error_msg)])
                     self.queue_manager.mark_upload_failed(item.path, error_msg)
                     self.gallery_failed.emit(item.path, error_msg)
                     return
@@ -343,6 +373,7 @@ class UploadWorker(QThread):
                         f"Set up your API key or login in Settings > Image Hosts."
                     )
                     item.error_message = error_msg
+                    self._log_gallery_failed(item, host_id, "no credentials set", [("Error", error_msg)])
                     self.queue_manager.mark_upload_failed(item.path, error_msg)
                     self.gallery_failed.emit(item.path, error_msg)
                     return
@@ -356,7 +387,10 @@ class UploadWorker(QThread):
             # Create per-gallery counter for running average
             self.current_gallery_counter = AtomicCounter()
 
-            log(f"Starting upload: {item.name or os.path.basename(item.path)}", category="uploads", level="info")
+            log(entry(START, self._gallery_ref(item), who=self._host_display(host_id), details=[
+                    ("Images", item.total_images or None),
+                    ("Size", format_binary_size(item.total_size, precision=2) if item.total_size else None)]),
+                category="uploads", level="info")
 
             # Update status to uploading
             self.queue_manager.update_item_status(item.path, "uploading")
@@ -438,7 +472,8 @@ class UploadWorker(QThread):
 
         except FileNotFoundError:
             error_msg = f"Gallery folder not found: {item.path}\nThe folder may have been moved or deleted."
-            log(error_msg, level="error", category="uploads")
+            self._log_gallery_failed(item, host_id, "folder not found",
+                                     [("Folder", item.path), ("Error", error_msg)])
             item.error_message = error_msg
             self.queue_manager.mark_upload_failed(item.path, error_msg)
             self.gallery_failed.emit(item.path, error_msg)
@@ -446,7 +481,8 @@ class UploadWorker(QThread):
             import traceback
             error_msg = str(e)
             error_trace = traceback.format_exc()
-            log(f"Error uploading {item.name}: {error_msg}\n{error_trace}", level="error", category="uploads")
+            self._log_gallery_failed(item, host_id, short_reason(error_msg),
+                                     [("Error", error_msg), ("Traceback", error_trace)])
 
             # Record metrics for failed upload with dynamic host name
             from src.utils.metrics_store import get_metrics_store
@@ -542,8 +578,8 @@ class UploadWorker(QThread):
             sheet_result = strategy.generate_primary_content(item, video_settings)
             if sheet_result['status'] == 'error':
                 error_msg = sheet_result.get('error', 'Screenshot sheet generation failed')
-                log(f"Video processing failed for {item.name}: {error_msg}",
-                    level="error", category="uploads")
+                self._log_gallery_failed(item, host_id, short_reason(error_msg),
+                                         [("Error", f"Video processing failed: {error_msg}")])
                 self.queue_manager.mark_upload_failed(item.path, error_msg)
                 self.gallery_failed.emit(item.path, error_msg)
                 return {}
@@ -571,15 +607,15 @@ class UploadWorker(QThread):
             )
         except Exception as e:
             error_msg = f"Screenshot sheet upload failed: {e}"
-            log(error_msg, level="error", category="uploads")
+            self._log_gallery_failed(item, host_id, short_reason(str(e)), [("Error", error_msg)])
             self.queue_manager.mark_upload_failed(item.path, error_msg)
             self.gallery_failed.emit(item.path, error_msg)
             return {}
 
         if not response or response.get('status') != 'success':
             error_msg = (response or {}).get('error', 'Screenshot sheet upload failed')
-            log(f"Screenshot sheet upload failed for {item.name}: {error_msg}",
-                level="error", category="uploads")
+            self._log_gallery_failed(item, host_id, short_reason(error_msg),
+                                     [("Error", f"Screenshot sheet upload failed: {error_msg}")])
             self.queue_manager.mark_upload_failed(item.path, error_msg)
             self.gallery_failed.emit(item.path, error_msg)
             return {}
@@ -878,6 +914,7 @@ class UploadWorker(QThread):
                 item.status = "incomplete"
                 log(f"Marked incomplete: {item.name}", level="info", category="uploads")
             else:
+                self._log_gallery_failed(item, getattr(item, 'image_host_id', None), "upload failed")
                 self.queue_manager.mark_upload_failed(item.path, "Upload failed")
                 self.gallery_failed.emit(item.path, "Upload failed")
 
@@ -1195,6 +1232,7 @@ class UploadWorker(QThread):
         results = engine.run(
             folder_path=folder_path,
             gallery_name=item.name,
+            gallery_number=item.db_id,
             thumbnail_size=thumbnail_size,
             thumbnail_format=thumbnail_format,
             max_retries=max_retries,

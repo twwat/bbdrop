@@ -616,7 +616,8 @@ class UploadLifecycleHandler(QObject):
         QTimer.singleShot(0, mw.progress_tracker._update_counts_and_progress)
 
         gallery_name = os.path.basename(path)
-        log(f"Failed: {gallery_name} - {error_message}", level="warning")
+        # The upload worker has already logged the ✗ line with the reason
+        log(f"Failed: {gallery_name} - {error_message}", level="debug", category="uploads")
 
         # Fire notification
         if hasattr(mw, 'notification_manager'):
