@@ -536,7 +536,7 @@ class ForumController(QObject):
                 post_ids.append(post_id)
             except Exception as exc:
                 log(
-                    f"forum: failed to enqueue post for gallery {gallery_id} "
+                    f"forum: failed to enqueue post for #{gallery_id} "
                     f"dest {dest}: {exc}",
                     level="warning", category="forum",
                 )

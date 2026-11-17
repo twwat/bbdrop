@@ -576,13 +576,13 @@ class ArtifactHandler(QObject):
                         self._db_id_to_path[db_id] = path
                         break
             if not path:
-                log(f"Auto-regen skipped: no gallery path for db_id={db_id}",
+                log(f"Auto-regen skipped: no gallery path for #{db_id}",
                     level="warning", category="artifact")
                 return
             if self.should_auto_regenerate_bbcode(path):
                 self.regenerate_bbcode_for_gallery(path, force=False)
         except Exception as e:
-            log(f"Auto-regen failed for db_id={db_id}: {e}",
+            log(f"Auto-regen failed for #{db_id}: {e}",
                 level="warning", category="artifact")
 
     def _get_regen_debounce_ms(self) -> int:

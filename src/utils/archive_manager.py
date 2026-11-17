@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from src.utils.logger import log
+from src.utils.log_entry import gallery_ref
 
 try:
     import py7zr
@@ -134,7 +135,7 @@ class ArchiveManager:
             video_files = self._get_video_files(folder)
             if video_files:
                 log(
-                    f"Video passthrough for gallery {db_id}: "
+                    f"Video passthrough for {gallery_ref(db_id, gallery_name)}: "
                     f"{len(video_files)} file(s), skipping archive creation",
                     level="debug", category="file_hosts",
                 )
@@ -150,14 +151,14 @@ class ArchiveManager:
                     return paths
                 else:
                     log(
-                        f"Cached archive no longer exists for gallery {db_id}, recreating...",
+                        f"Cached archive no longer exists for {gallery_ref(db_id, gallery_name)}, recreating...",
                         level="warning", category="file_hosts"
                     )
                     del self.archive_cache[db_id]
 
             # Create new archive
             base_name = self._generate_archive_name(db_id, gallery_name)
-            log(f"Creating {archive_format.upper()} archive for gallery {db_id}: {base_name}",
+            log(f"Creating {archive_format.upper()} archive for {gallery_ref(db_id, gallery_name)}: {base_name}",
                 level="debug", category="file_hosts")
 
             try:
@@ -181,7 +182,7 @@ class ArchiveManager:
                 return paths
 
             except Exception as e:
-                log(f"Failed to create archive for gallery {db_id}: {e}",
+                log(f"Failed to create archive for {gallery_ref(db_id, gallery_name)}: {e}",
                     level="error", category="file_hosts")
                 raise
 
@@ -197,7 +198,7 @@ class ArchiveManager:
         """
         with self.lock:
             if db_id not in self.archive_cache:
-                log(f"Attempted to release non-existent archive for gallery {db_id}",
+                log(f"Attempted to release non-existent archive for #{db_id}",
                     level="warning", category="file_hosts")
                 return False
 

@@ -3122,7 +3122,7 @@ class QueueStore:
                 'hosts': hosts,
             }
         except Exception as e:
-            log(f"Error getting worst status for gallery {gallery_fk}: {e}",
+            log(f"Error getting worst status for #{gallery_fk}: {e}",
                 level="error", category="database")
             return None
 

@@ -52,7 +52,7 @@ class FileHostController(QObject):
                 try:
                     manager.forget_gallery(db_id)
                 except Exception as e:
-                    log(f"Couldn't drop the cached archive for gallery {db_id}: {e}",
+                    log(f"Couldn't drop the cached archive for #{db_id}: {e}",
                         level="warning", category="file_hosts")
 
     def _refresh_file_host_widgets_for_db_id(self, db_id: int, gallery_path: str = ""):
@@ -79,7 +79,7 @@ class FileHostController(QObject):
                         break
 
             if not gallery_path:
-                log(f"File host widget refresh skipped: no gallery path for db_id={db_id}",
+                log(f"File host widget refresh skipped: no gallery path for #{db_id}",
                     level="warning", category="file_hosts")
                 return
 

@@ -530,7 +530,7 @@ class FileHostWorker(QThread):
         """Cancel the current upload."""
         self._should_stop_current = True
         self._log(
-            f"Cancel requested for current upload: {self.current_host} (gallery {self.current_db_id})",
+            f"Cancel requested for current upload: {self.current_host} (#{self.current_db_id})",
             level="info"
         )
 
@@ -732,7 +732,7 @@ class FileHostWorker(QThread):
                 host_enabled = get_file_host_setting(host_name, "enabled", "bool")
                 if not host_config or not host_enabled:
                     self._log(
-                        f"Host {host_name} is disabled, skipping upload for gallery {db_id}",
+                        f"Host {host_name} is disabled, skipping upload for {ref}",
                         level="warning")
                     self.queue_store.update_file_host_upload(
                         upload_id,
@@ -1158,7 +1158,7 @@ class FileHostWorker(QThread):
                         )
                     else:
                         self._log(
-                            f"No sibling md5s in DB for {host_name} gallery_fk={db_id} "
+                            f"No sibling md5s in DB for {host_name} {ref} "
                             f"family={family} — will upload normally",
                             level="debug",
                         )
@@ -1461,7 +1461,7 @@ class FileHostWorker(QThread):
             rows = self.queue_store.get_file_host_uploads(gallery_path)
         except Exception as e:
             self._log(
-                f"Could not check archive settle state for gallery {db_id}: {e}",
+                f"Could not check archive settle state for #{db_id}: {e}",
                 level="debug")
             return
 
@@ -1471,7 +1471,7 @@ class FileHostWorker(QThread):
         try:
             self.archive_manager.cleanup_gallery(db_id)
         except Exception as e:
-            self._log(f"Archive cleanup failed for gallery {db_id}: {e}",
+            self._log(f"Archive cleanup failed for #{db_id}: {e}",
                       level="warning")
 
     def _sibling_md5s_by_part(
@@ -1612,7 +1612,7 @@ class FileHostWorker(QThread):
         except Exception as e:
             self._log(
                 f"Family mirror exception for {host_name} "
-                f"gallery_path={gallery_path}: {e}",
+                f"{gallery_ref(row.get('gallery_fk'), row.get('gallery_name'))}: {e}",
                 level="warning",
             )
             return False
@@ -1701,7 +1701,7 @@ class FileHostWorker(QThread):
         except Exception as e:
             self._log(
                 f"Family mirror commit phase failed for {host_name} "
-                f"gallery_path={gallery_path}: {e}",
+                f"{gallery_ref(row.get('gallery_fk'), row.get('gallery_name'))}: {e}",
                 level="warning",
             )
             return False

@@ -180,7 +180,7 @@ class WorkerSignalHandler(QObject):
             return gallery_path
         resolved = mw.file_host_controller._db_id_to_path.get(db_id)
         if not resolved:
-            log(f"Could not resolve gallery path for db_id={db_id}; "
+            log(f"Could not resolve gallery path for #{db_id}; "
                 "row display may go stale", level="warning", category="file_hosts")
         return resolved or ""
 

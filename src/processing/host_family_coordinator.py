@@ -119,7 +119,7 @@ def _md5_fetch_worker(
     read the populated value via `get_family_completed_parts`. On permanent
     miss, unblocks siblings anyway — they will fall through to full upload.
     """
-    tag = f"[family-md5-poll gallery_fk={gallery_fk} host={host_name}]"
+    tag = f"[family-md5-poll #{gallery_fk} {host_name}]"
     md5: Optional[str] = None
     for attempt in range(K2S_MD5_MAX_ATTEMPTS):
         md5 = fetch_and_store_md5(
@@ -211,7 +211,7 @@ class HostFamilyCoordinator(QObject):
             except Exception as e:
                 log(
                     f"HostFamilyCoordinator error releasing waiters on "
-                    f"{host_name}/{gallery_fk}: {e}",
+                    f"{host_name} #{gallery_fk}: {e}",
                     level="warning",
                     category="file_hosts",
                 )
@@ -226,7 +226,7 @@ class HostFamilyCoordinator(QObject):
             self._run_family_retry_scan(gallery_fk, family)
         except Exception as e:
             log(
-                f"HostFamilyCoordinator error handling {host_name}/{gallery_fk}: {e}",
+                f"HostFamilyCoordinator error handling {host_name} #{gallery_fk}: {e}",
                 level="warning",
                 category="file_hosts",
             )
@@ -294,7 +294,7 @@ class HostFamilyCoordinator(QObject):
         canonical_id = _canonical_file_id_from_url(done_row.get("download_url"))
         if not canonical_id:
             log(
-                f"HostFamilyCoordinator: {host_name} gallery_fk={gallery_fk} "
+                f"HostFamilyCoordinator: {host_name} #{gallery_fk} "
                 f"has no canonical file id — unblocking siblings without md5, "
                 f"they will fall through to full upload",
                 level="debug",
@@ -366,7 +366,7 @@ class HostFamilyCoordinator(QObject):
         t.start()
         log(
             f"HostFamilyCoordinator: scheduled md5 poll for {host_name} "
-            f"gallery_fk={gallery_fk} in {K2S_MD5_INITIAL_DELAY_SEC}s",
+            f"#{gallery_fk} in {K2S_MD5_INITIAL_DELAY_SEC}s",
             level="debug",
             category="file_hosts",
         )
