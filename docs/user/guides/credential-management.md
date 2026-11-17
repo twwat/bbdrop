@@ -61,7 +61,7 @@ BBDrop handles four types of credentials, each with different authentication met
 2. Navigate to **Account Settings** or **API Settings**
 3. Copy your API Key
 4. In BBDrop: **Settings → File Hosts → [Host] → Credentials**
-5. Paste the API key and click **Test Connection**
+5. Paste the API key and click **Test Credentials**
 
 **Example Hosts:**
 - **Fileboom** (fboom.me): Account → API Settings → Copy API Key
@@ -182,7 +182,7 @@ open /Applications/Utilities/Keychain\ Access.app
    - **API Key hosts** (Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier, Gofile): Paste API key (for Gofile, paste the account token)
    - **Token Login** (Rapidgator): Enter `username:password`
    - **Session-Based** (Filedot, FileJoker, Filespace): Enter `username:password` (for FileJoker, the username is your account email)
-5. Click **Test Connection**
+5. Click **Test Credentials**
 
 ### Step 3: Test Connection
 

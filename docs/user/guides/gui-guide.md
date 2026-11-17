@@ -180,11 +180,11 @@ The file manager is a non-modal dialog — you can keep it open while uploading.
 | Move files | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier, Gofile (Premium) |
 | Copy files | RapidGator (full copy); Katfile, Filespace (clone/reference); 1fichier (files only); Gofile (Premium) |
 | Delete files | All hosts (Gofile: Premium only) |
-
-Gofile Premium file manager operations are not tested on a live Premium account yet.
 | Trash / restore | RapidGator; 1fichier (deleted files go to 1fichier's Trash; restore them on 1fichier's site) |
 | Remote URL upload | K2S family, RapidGator |
 | File properties | Filedot (extended metadata) |
+
+Gofile Premium file manager operations are not tested on a live Premium account yet.
 
 See [File Manager](file-manager.md) for the full guide.
 
