@@ -12,16 +12,25 @@ from PyQt6.QtWidgets import (
     QComboBox, QSpinBox, QLabel, QPushButton, QTabWidget, QWidget,
     QTableWidget, QTableWidgetItem, QLineEdit, QDialogButtonBox, QHeaderView, QAbstractItemView, QApplication
 )
-from PyQt6.QtCore import Qt, QSettings
+from PyQt6.QtCore import Qt, QSettings, QThread, pyqtSignal
 from PyQt6.QtGui import QFont
 from src.gui.widgets.custom_widgets import CopyableLogTableWidget
 from src.utils.logger import log
+from src.utils import log_entry
+
+
+_ENTRY_ROLE = Qt.ItemDataRole.UserRole
 
 
 class LogViewerDialog(QDialog):
     """Popout viewer for application logs."""
+
+    _message_from_other_thread = pyqtSignal(str, str, str)
+
     def __init__(self, initial_text: str = "", parent=None):
         super().__init__(parent)
+        self._message_from_other_thread.connect(
+            self._append_message_now, Qt.ConnectionType.QueuedConnection)
         self.setWindowTitle("Log Viewer")
         self.setModal(False)
         self.resize(1000, 720)
@@ -108,7 +117,7 @@ class LogViewerDialog(QDialog):
 
         # Body: log view table with timestamp, level, category, message columns
         body_hbox = QHBoxLayout()
-        self.log_view = QTableWidget()
+        self.log_view = CopyableLogTableWidget()
         self.log_view.setColumnCount(4)
         self.log_view.setHorizontalHeaderLabels(["Timestamp", "Level", "Category", "Message"])
         self.log_view.setAlternatingRowColors(True)
@@ -150,7 +159,9 @@ class LogViewerDialog(QDialog):
         logs_vbox.addLayout(body_hbox)
         # Connect selection handler for auto-expand
         self.log_view.itemSelectionChanged.connect(self._on_selection_changed)
-        self._selected_rows: set[int] = set()  # Track which rows are currently selected
+        # Message cells currently showing their details (items, not row
+        # numbers: live rows are inserted at the top and shift every row)
+        self._expanded_items: list = []
 
 
         # Just show the logs tab (no tabs needed)
@@ -296,7 +307,7 @@ class LogViewerDialog(QDialog):
                     self.log_view.setItem(row, 0, QTableWidgetItem(timestamp))
                     self.log_view.setItem(row, 1, QTableWidgetItem(level))
                     self.log_view.setItem(row, 2, QTableWidgetItem(category))
-                    self.log_view.setItem(row, 3, QTableWidgetItem(_decode_unicode(message)))
+                    self.log_view.setItem(row, 3, self._message_item(_decode_unicode(message)))
                     row_num += 1
 
         _load_logs_list()
@@ -361,7 +372,7 @@ class LogViewerDialog(QDialog):
                     self.log_view.setItem(row, 0, QTableWidgetItem(timestamp))
                     self.log_view.setItem(row, 1, QTableWidgetItem(level))
                     self.log_view.setItem(row, 2, QTableWidgetItem(category))
-                    self.log_view.setItem(row, 3, QTableWidgetItem(_decode_unicode(message)))
+                    self.log_view.setItem(row, 3, self._message_item(_decode_unicode(message)))
                     row_num += 1
             
             # Apply find filter to maintain search during refresh
@@ -449,7 +460,22 @@ class LogViewerDialog(QDialog):
             message: Formatted log message
             level: Log level (trace/debug/info/warning/error/critical)
             category: Log category (uploads/auth/network/etc.)
+
+        Safe from any thread: log() calls it from worker threads, so those
+        calls are queued to the dialog's own thread.
         """
+        if QThread.currentThread() is not self.thread():
+            self._message_from_other_thread.emit(message, level, category)
+            return
+        self._append_message_now(message, level, category)
+
+    def _message_item(self, text: str) -> QTableWidgetItem:
+        """A message cell: the entry's first line (▸ when it has details), full text kept."""
+        item = QTableWidgetItem(log_entry.collapsed(text))
+        item.setData(_ENTRY_ROLE, text)
+        return item
+
+    def _append_message_now(self, message: str, level: str = "info", category: str = "general"):
         try:
             # Extract timestamp from message
             timestamp = ""
@@ -498,7 +524,7 @@ class LogViewerDialog(QDialog):
             self.log_view.setItem(0, 0, QTableWidgetItem(timestamp))
             self.log_view.setItem(0, 1, QTableWidgetItem(level.upper()))
             self.log_view.setItem(0, 2, QTableWidgetItem(category))
-            self.log_view.setItem(0, 3, QTableWidgetItem(msg_text))
+            self.log_view.setItem(0, 3, self._message_item(msg_text))
 
             # Scroll to top if follow enabled
             if self.follow_enabled:
@@ -564,7 +590,11 @@ class LogViewerDialog(QDialog):
         match_found = False
         for col in range(4):  # 4 columns: timestamp, level, category, message
             item = self.log_view.item(row, col)
-            if item and pattern in item.text().lower():
+            if not item:
+                continue
+            full = item.data(_ENTRY_ROLE)
+            text = log_entry.as_text(full) if isinstance(full, str) else item.text()
+            if pattern in text.lower():
                 match_found = True
                 break
         self.log_view.setRowHidden(row, not match_found)
@@ -575,37 +605,32 @@ class LogViewerDialog(QDialog):
         for row in range(self.log_view.rowCount()):
             self._apply_find_filter_to_row(row, pattern)
     def _on_selection_changed(self):
-        """Handle row selection changes - enable word wrap and line breaks for selected rows"""
+        """Selected entries show their details; deselected ones close again."""
         try:
-            selected_rows = set()
-            for item in self.log_view.selectedItems():
-                selected_rows.add(item.row())
-
-            # Process newly selected rows
-            for row in selected_rows - self._selected_rows:
-                message_item = self.log_view.item(row, 3)  # Message column
-                if message_item:
-                    # Enable word wrap
-                    message_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-                    # Store original text and replace \n with actual line breaks
-                    original_text = message_item.text()
-                    if '\\n' in original_text:
-                        message_item.setText(original_text.replace('\\n', '\n'))
-                    # Resize row to fit content
-                    self.log_view.resizeRowToContents(row)
-
-            # Process deselected rows
-            for row in self._selected_rows - selected_rows:
-                message_item = self.log_view.item(row, 3)  # Message column
-                if message_item:
-                    # Get text and collapse line breaks back to \n
-                    text = message_item.text()
-                    if '\n' in text:
-                        message_item.setText(text.replace('\n', '\\n'))
-                    # Reset row height to default
-                    self.log_view.setRowHeight(row, self.log_view.verticalHeader().defaultSectionSize())
-
-            self._selected_rows = selected_rows
+            selected = [i for i in self.log_view.selectedItems() if i.column() == 3]
+            still_open = []
+            for item in self._expanded_items:
+                try:
+                    if any(item is s for s in selected):
+                        still_open.append(item)
+                        continue
+                    full = item.data(_ENTRY_ROLE)
+                    if isinstance(full, str):
+                        item.setText(log_entry.collapsed(full))
+                    self.log_view.setRowHeight(item.row(), self.log_view.verticalHeader().defaultSectionSize())
+                except RuntimeError:
+                    pass  # the row was cleared
+            for item in selected:
+                if any(item is o for o in still_open):
+                    continue
+                full = item.data(_ENTRY_ROLE)
+                if not isinstance(full, str) or not log_entry.has_details(full):
+                    continue
+                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+                item.setText(log_entry.expanded(full))
+                self.log_view.resizeRowToContents(item.row())
+                still_open.append(item)
+            self._expanded_items = still_open
         except Exception:
             # Silently handle any errors in selection handling
             pass

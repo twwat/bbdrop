@@ -360,8 +360,9 @@ class TestSearchFunctionality:
 
     def test_search_matches_multiple_columns(self, dialog_with_logs, qtbot):
         """Test search matches across all columns"""
-        # Search for category name
-        dialog_with_logs.find_input.setText("auth")
+        # Search for a category name. "ui" is the ERROR line's category, shown
+        # whatever level filter another test saved ([auth] is DEBUG).
+        dialog_with_logs.find_input.setText("ui")
         qtbot.wait(100)
 
         visible_count = sum(

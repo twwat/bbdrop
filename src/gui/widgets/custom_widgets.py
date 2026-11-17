@@ -881,9 +881,13 @@ class CopyableLogTableWidget(QTableWidget):
             category_item = self.item(row, 2)
             category = category_item.text() if category_item else ""
 
-            # Get message (column 3)
+            # Get message (column 3): the full entry when the cell keeps one
             message_item = self.item(row, 3)
-            message = message_item.text() if message_item else ""
+            full = message_item.data(Qt.ItemDataRole.UserRole) if message_item else None
+            if isinstance(full, str):
+                message = log_entry.as_text(full)
+            else:
+                message = message_item.text() if message_item else ""
 
             # Format: "2025-11-20 00:49:47 DEBUG [template]: Message text"
             if timestamp or level or category or message:
