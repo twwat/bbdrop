@@ -321,7 +321,7 @@ CREATE TABLE galleries (
 - **Authentication:** Account token from gofile.io/myprofile, entered in the API key field. Create an account from the **Create account…** button in Gofile's settings, or paste an existing token
 - **Max File Size:** Gofile publishes no per-file limit
 - **Items:** Free accounts hold 10,000 items (files and folders); past that, uploads are refused with a message saying so
-- **Storage:** No storage bar, because Gofile reports no total. **Test** shows the account tier, the space used, and the item count
+- **Storage:** No storage bar, because Gofile reports no total. **Test Credentials** shows the account tier and the space used, and on free accounts also the item count
 - **Upload:** Each upload, and each part of a split archive, gets its own folder and its own gofile.io/d/ link
 - **Features:**
   - Rate limits: when Gofile asks BBDrop to slow down or blocks requests, BBDrop sends nothing to Gofile for 5 minutes; queued galleries fail with that message and can be retried afterwards. A refused token is not retried
@@ -1674,10 +1674,10 @@ LOG_LEVELS = {
 | Copy | — | Yes | Clone | Clone | — | — | Files only |
 | Delete | Yes | Yes | Yes | Yes | Yes | Yes | Yes (to Trash) |
 | Trash / restore | — | Yes | — | — | — | — | Restore on 1fichier's site (30 days) |
-
-**Gofile (Premium accounts only):** browse, rename, move, copy, delete, and new folder. No trash or restore in BBDrop, and no remote upload. Free accounts see "Needs Gofile Premium". Not tested on a live Premium account yet.
 | Remote URL upload | Yes | Yes | — | — | — | — | — |
 | File properties | — | — | — | — | Yes | — | — |
+
+**Gofile (Premium accounts only):** browse, rename, move, copy, delete, and new folder. No trash or restore in BBDrop, and no remote upload. Free accounts see "Needs Gofile Premium". Not tested on a live Premium account yet.
 
 **Keyboard Shortcuts:**
 - `Delete` — Remove selected files/folders

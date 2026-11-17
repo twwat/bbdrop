@@ -57,7 +57,7 @@ When Gofile asks BBDrop to slow down or blocks its requests, BBDrop sends nothin
 
 The configuration dialog shows a storage bar with used and available space. This updates automatically when the host is active.
 
-Gofile reports no total, so BBDrop shows no storage bar for Gofile. Its **Test** result shows the account tier, the space used, and the item count.
+Gofile reports no total, so BBDrop shows no storage bar for Gofile. Its **Test Credentials** result shows the account tier and the space used. On a free account, it also shows the item count.
 
 ## Auto-Upload Triggers
 

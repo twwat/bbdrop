@@ -141,7 +141,7 @@ If you already have a Gofile account:
 
 1. Go to gofile.io/myprofile and copy your token.
 2. In the **Credentials** section, paste the token into the API key field.
-3. Click **Test**.
+3. Click **Test Credentials**.
 
 If you do not have a Gofile account:
 
@@ -149,6 +149,8 @@ If you do not have a Gofile account:
 2. Enter your email address, then click **Create account**. Gofile emails you a sign-in link.
 3. Open the email, right-click the sign-in link, and select **Copy link**.
 4. Paste the link into the dialog, then click **Done**. BBDrop checks the token with Gofile and saves it, the same as pressing **Apply**.
+
+If Gofile returns the token straight away, BBDrop saves it without the paste step.
 
 !!! warning
     If a token is already saved, BBDrop asks before it replaces the token. Galleries uploaded with the old account can no longer be deleted or scanned from BBDrop.
@@ -160,7 +162,7 @@ Keep these account details in mind:
 
 - Each upload gets its own folder and its own gofile.io/d/ link. Each part of a split archive does too.
 - Free accounts hold 10,000 items (files and folders). When the account is full, Gofile refuses uploads, and BBDrop shows a message that says so.
-- BBDrop shows no storage bar for Gofile, because Gofile reports no total. **Test** shows the account tier, the space used, and the item count, for example "Token accepted — Free account, 1.2 GiB in 40 of 10,000 items".
+- BBDrop shows no storage bar for Gofile, because Gofile reports no total. **Test Credentials** shows the account tier and the space used. On a free account, it also shows the item count, for example "Token accepted — Free account, 1.2 GiB in 40 of 10,000 items". A Premium account shows no item count.
 - When Gofile asks BBDrop to slow down or blocks its requests, BBDrop sends nothing to Gofile for 5 minutes. Galleries queued for Gofile in that time fail with that message. Retry them afterwards. A refused token is not retried. Fix the token in Gofile's settings instead.
 - Deleting a file goes to Gofile's recycle bin if the recycle bin is switched on for your account. Otherwise, the delete is permanent.
 
