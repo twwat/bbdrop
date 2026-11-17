@@ -284,7 +284,7 @@ def test_adapter_flags_and_urls():
     a = GofileAdapter()
     assert (a.api_url, a.panel_url) == ("https://api.gofile.io/", "https://gofile.io/myfiles")
     assert a.has_user_info and a.can_delete
-    assert not a.can_sign_up
+    assert a.can_sign_up
     assert not a.has_file_manager and not a.has_inventory_scan
     assert a.file_url("9f8e7d6c-5b4a-3928-1716-151413121110") == \
         "https://gofile.io/d/9f8e7d6c-5b4a-3928-1716-151413121110"

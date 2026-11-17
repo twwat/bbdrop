@@ -6,7 +6,7 @@ Provides credential setup, testing, and configuration for file host uploads
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QLabel, QGroupBox,
     QPushButton, QLineEdit, QCheckBox, QProgressBar, QComboBox, QWidget, QListWidget,
-    QSplitter, QSpinBox, QSizePolicy, QPlainTextEdit
+    QSplitter, QSpinBox, QSizePolicy, QPlainTextEdit, QMessageBox
 )
 from PyQt6.QtCore import QSettings, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -22,6 +22,7 @@ from src.gui.widgets.info_button import InfoButton
 from src.gui.dialogs.connection_test_dialog import ConnectionTestDialog
 from src.gui.dialogs.bbcode_link_format_dialog import PlaceholderEditorDialog, LINK_PLACEHOLDERS
 from src.gui.dialogs.credential_test_dialog import CredentialTestDialog
+from src.gui.dialogs.host_signup_dialog import REPLACE_TOKEN, HostSignUpDialog
 from src.network.hosts import get_adapter, network_check_url, supports_storage
 
 
@@ -226,6 +227,15 @@ class FileHostConfigDialog(QDialog):
                     lambda checked: self.creds_api_key_input.set_masked(not checked)
                 )
                 api_key_row.addWidget(show_api_btn)
+
+                # Hosts whose adapter can sign a new account up get a button for it
+                sign_up_adapter = get_adapter(self.host_id)
+                if sign_up_adapter is not None and sign_up_adapter.can_sign_up:
+                    self.create_account_btn = QPushButton("Create account…")
+                    self.create_account_btn.setToolTip(
+                        f"Create a new {self.host_config.name} account and save its key")
+                    self.create_account_btn.clicked.connect(self._on_create_account_clicked)
+                    api_key_row.addWidget(self.create_account_btn)
 
                 api_key_label = QWidget()
                 _l = QHBoxLayout(api_key_label)
@@ -1145,6 +1155,28 @@ class FileHostConfigDialog(QDialog):
             self.browse_files_btn.setToolTip("Enable the host to browse its files")
         elif self._browse_files_supported:
             self.browse_files_btn.setToolTip("Open the file manager for this host")
+
+    def _on_create_account_clicked(self):
+        """Create an account on the host and save the token it gives, like a typed key."""
+        host_name = self.host_config.name
+        if self.saved_credentials:
+            answer = QMessageBox.question(
+                self, "Create account", REPLACE_TOKEN.format(host=host_name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        def client_factory():
+            from src.network.service_client import build_service_client
+            # credentials="" keeps the saved token out of the sign-up client
+            return build_service_client(self.host_id, credentials="", require_credentials=False)
+
+        dialog = HostSignUpDialog(self, self.host_id, get_adapter(self.host_id),
+                                  client_factory, host_name=host_name)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.token:
+            self.creds_api_key_input.setText(dialog.token)
+            self._on_apply_clicked()
 
     def _on_browse_files_clicked(self):
         """Emit browse_files_requested and close the dialog.

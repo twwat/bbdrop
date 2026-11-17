@@ -26,7 +26,7 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from src.network.file_host_client import UploadRejectedError
 from src.network.hosts.base import FileHostAdapter, NeedsPremium
@@ -61,6 +61,15 @@ TEST_OK_PREMIUM = "Token accepted — {tier} account, {used} used"
 UNREADABLE_ACCOUNT = "Gofile sent an unreadable account answer"
 UNREADABLE_AFTER_UPLOAD = ("Gofile answered {http} after the upload — check your Gofile "
                            "files before uploading again")
+# Sign-up
+BAD_EMAIL = "That doesn't look like an email address"
+SIGNUP_REFUSED = ("Gofile refused the sign-up ({status}). If this email already has a Gofile "
+                  "account, open the sign-in link Gofile emails you, or paste your token from "
+                  "gofile.io/myprofile")
+CHECK_EMAIL = ("Gofile sent a sign-in link to {email}. Open that email, copy the link "
+               "(right-click → Copy link) and paste it here.")
+BAD_LINK = "That isn't a Gofile sign-in link or token — copy the whole link from Gofile's email"
+LINK_REFUSED = "Gofile didn't accept the token in that link — request a new link and try again"
 
 _MIN_GAP = 1.0            # seconds between api.gofile.io calls
 COOLDOWN = 300            # no request to Gofile for this long after a rate limit
@@ -71,6 +80,10 @@ _STATUS_MAX = 100         # longest Gofile status text shown
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 _PAGE_RE = re.compile(r"https://gofile\.io/d/[A-Za-z0-9]+")
 _EMAIL_RE = re.compile(r"\S+@\S+")
+_SIGNUP_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{20,}")
+# Query keys that most likely hold the token in a sign-in link, in order
+_LINK_TOKEN_KEYS = ("token", "t", "accessToken", "access_token")
 # Keys of Gofile's data that hold a secret or the account email
 _SECRET_KEYS = frozenset({"token", "guestToken", "email"})
 _TIER_NAMES = {"premium": "Premium", "standard": "Free", "free": "Free", "guest": "Guest"}
@@ -104,7 +117,12 @@ def clear_state() -> None:
 
 
 class GofileError(UploadRejectedError):
-    """Gofile refused the request, or the answer can't be trusted. Never retried."""
+    """Gofile refused the request, or the answer can't be trusted. Never retried.
+
+    ``status`` is Gofile's own status text (scrubbed, cut) when Gofile named
+    one as the reason, else None."""
+
+    status: Optional[str] = None
 
 
 class GofileRateLimited(GofileError):
@@ -155,6 +173,14 @@ def _rate_limited(until: float) -> GofileRateLimited:
     return GofileRateLimited(RATE_LIMITED.format(hhmm=_hhmm(until)), until)
 
 
+def _refused(status: Any, token: Optional[str] = None, cls: type = GofileError) -> GofileError:
+    """A GofileError for a status Gofile gave as its reason (kept in ``.status``)."""
+    shown = _safe(status, token)
+    error = cls(REFUSED.format(status=shown))
+    error.status = shown
+    return error
+
+
 def _check_allowed(digest: Optional[str]) -> None:
     """Raise when no request may be made with this token (None: no token) right now."""
     with _state_lock:
@@ -200,7 +226,7 @@ def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
         raise NeedsPremium(NEEDS_PREMIUM)
     if http == 401 or "token" in s or "auth" in s:
         if digest is None:
-            raise GofileError(REFUSED.format(status=_safe(status or http, token)))
+            raise _refused(status or http, token)
         with _state_lock:
             _rejected.add(digest)
         _log(client, "Gofile refused the token; no more requests with it", "warning")
@@ -211,9 +237,9 @@ def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
     if s == "error-limits":
         raise GofileError(LIMITS)
     if s == "error-notfound":
-        raise GofileNotFound(REFUSED.format(status=_safe(status, token)))
+        raise _refused(status, token, GofileNotFound)
     if s.startswith("error-"):
-        raise GofileError(REFUSED.format(status=_safe(status, token)))
+        raise _refused(status, token)
     if after_upload:
         raise GofileError(UNREADABLE_AFTER_UPLOAD.format(http=http))
     raise Exception(f"Gofile answered {http}")
@@ -322,12 +348,49 @@ def account(client: "FileHostClient", token: Optional[str] = None) -> Dict[str, 
     return info
 
 
+def token_from_link(text: str) -> Optional[str]:
+    """The account token in what the user pasted: a bare token, or a Gofile
+    sign-in link that carries one. None when it holds none, or the link is
+    not on gofile.io (a link elsewhere must never be mined for a token)."""
+    value = (text or "").strip()
+    for left, right in (("<", ">"), ('"', '"'), ("'", "'")):
+        if len(value) >= 2 and value[0] == left and value[-1] == right:
+            value = value[1:-1].strip()
+            break
+    if not value:
+        return None
+    if "://" not in value:
+        return value if _TOKEN_RE.fullmatch(value) else None
+
+    try:
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower()
+        query = parse_qsl(parts.query)
+    except ValueError:
+        return None
+    if host != "gofile.io" and not host.endswith(".gofile.io"):
+        return None
+
+    candidates = []
+    for key in _LINK_TOKEN_KEYS:
+        candidates += [v for k, v in query if k == key]
+    candidates += [v for k, v in query if k not in _LINK_TOKEN_KEYS]
+    candidates += re.split(r"[&=/]", parts.fragment)
+    candidates += sorted(parts.path.split("/"), key=len, reverse=True)
+    for candidate in candidates:
+        if _TOKEN_RE.fullmatch(candidate):
+            return candidate
+    return None
+
+
 class GofileAdapter(FileHostAdapter):
     host_id = HOST_ID
     api_url = API
     panel_url = "https://gofile.io/myfiles"
     has_user_info = True
     can_delete = True
+    can_sign_up = True
+    sign_up_check_email = CHECK_EMAIL
 
     def file_url(self, file_id: str) -> str:
         # Gofile's API takes a UUID wherever it takes a code; the website is
@@ -415,6 +478,61 @@ class GofileAdapter(FileHostAdapter):
         _log(client, f"{file_id} {DELETE_NOTE}", "info")
         return {"status": "success", "file_id": file_id, "message": DELETE_NOTE,
                 "raw_response": data}
+
+    def start_sign_up(self, client: "FileHostClient", email: str) -> Optional[str]:
+        """Ask Gofile to make an account for ``email``. Gofile emails a
+        sign-in link that carries the token. If Gofile's answer already holds
+        a token and Gofile accepts it, that token is returned; otherwise None
+        (the user finishes from the email).
+
+        Raises:
+            ValueError: the address is malformed, or Gofile named a reason for
+                refusing (the text is BBDrop's; Gofile's status is scrubbed).
+            GofileError: Gofile is limiting requests, or the call failed.
+        """
+        email = (email or "").strip()
+        if not _SIGNUP_EMAIL_RE.fullmatch(email):
+            raise ValueError(BAD_EMAIL)
+        try:
+            data = api_call(client, "POST", "accounts", body={"email": email}, auth=False)
+        except GofileRateLimited:
+            raise
+        except GofileError as e:
+            if e.status:
+                raise ValueError(SIGNUP_REFUSED.format(status=e.status)) from None
+            raise
+
+        token = data.get("token")
+        if isinstance(token, str) and token.strip():
+            token = token.strip()
+            try:
+                account(client, token=token)
+            except Exception as e:
+                # The account exists and the email is on its way: not a failure.
+                _log(client, f"Gofile sign-up: token not usable yet ({_scrub(e, token)})",
+                     "warning")
+                return None
+            return token
+        return None
+
+    def finish_sign_up(self, client: "FileHostClient", pasted: str) -> str:
+        """The token in the pasted link or token, once Gofile accepts it.
+        One request to Gofile per call.
+
+        Raises:
+            ValueError: nothing token-like was pasted, or Gofile refused it.
+            GofileError: Gofile is limiting requests, or the call failed.
+        """
+        token = token_from_link(pasted)
+        if token is None:
+            raise ValueError(BAD_LINK)
+        try:
+            account(client, token=token)
+        except GofileError as e:
+            if str(e) == TOKEN_REJECTED:
+                raise ValueError(LINK_REFUSED) from None
+            raise
+        return token
 
     def on_credentials_saved(self) -> None:
         """The user saved the token, possibly the same one, on purpose: forget
