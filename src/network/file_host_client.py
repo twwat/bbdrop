@@ -23,7 +23,8 @@ from src.core.engine import AtomicCounter
 from src.proxy.pycurl_adapter import PyCurlProxyAdapter
 from src.proxy.models import ProxyEntry
 from src.core.constants import CHROME_UA as _CHROME_UA
-from src.utils.format_utils import format_binary_size, parse_size
+from src.utils.format_utils import parse_size
+from src.utils.log_entry import WARN, entry
 from src.utils.paths import read_advanced_setting
 from src.network.hosts import get_adapter, supports_delete, supports_user_info
 
@@ -311,6 +312,9 @@ class FileHostClient:
         self.credentials = credentials
         self.host_id = host_id
         self._log_callback = log_callback
+        # "#N name" of the gallery being uploaded, set by the worker, so the
+        # gallery events this client notices name their gallery
+        self.log_gallery = ""
         self.proxy = proxy
         self.adapter = get_adapter(host_id)
 
@@ -1221,14 +1225,6 @@ class FileHostClient:
         self.last_uploaded_for_speed = 0
         self.current_speed_bps = 0.0
 
-        if self._log_callback:
-            size = file_path.stat().st_size if file_path.exists() else 0
-            md5_str = f" — MD5: {md5_hash}" if md5_hash else ""
-            self._log_callback(
-                f"Uploading '{get_clean_filename(file_path.name)}' ({format_binary_size(size)}){md5_str}",
-                "info",
-            )
-
         if self.adapter:
             return self.adapter.upload(self, file_path)
 
@@ -1571,19 +1567,21 @@ class FileHostClient:
                         self._discard_hash_stub(info_id)
                         return None
                     if self._log_callback:
-                        self._log_callback(
-                            f"Hash copy accepted but the file never appeared on "
-                            f"{self.config.name} — uploading normally", "warning")
+                        self._log_callback(entry(
+                            WARN, self.log_gallery or get_clean_filename(filename),
+                            note="copy didn't appear, uploading",
+                            details=[("File", get_clean_filename(filename))]), "warning")
                     self._discard_hash_stub(info_id)
                     return None
                 if self._log_callback:
                     self._log_callback(
-                        f"Hash match found — file created without upload: {link}", "info")
+                        f"Hash match found — file created without upload: {link}", "debug")
                 return {
                     "status": "success",
                     "url": link,
                     "file_id": file_id,
                     "deduplication": True,
+                    "hash_copy": True,
                     "raw_response": data
                 }
 
@@ -1689,14 +1687,14 @@ class FileHostClient:
             if self._log_callback:
                 self._log_callback(
                     f"Attempting {self.config.dedupe_endpoint} with md5={md5_hash} for {clean_name}",
-                    "info",
+                    "debug",
                 )
             dedup_result = self.try_create_by_hash(md5_hash, clean_name)
             if dedup_result:
                 if self._log_callback:
                     self._log_callback(
                         f"Hash dedup hit for {clean_name} — skipping upload",
-                        "info",
+                        "debug",
                     )
                 return dedup_result
 

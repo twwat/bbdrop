@@ -433,6 +433,7 @@ class TestHashCopyVerification:
         k2s_config.delete_body_json = True
         client = _make_client(k2s_config, bandwidth_counter, auth_token="tok")
         logs = []
+        client.log_gallery = "#5 G"
         client._log_callback = lambda msg, level: logs.append((msg, level))
         factory, calls = _curl_factory({
             "createFileByHash": [ACCEPTED],
@@ -447,7 +448,8 @@ class TestHashCopyVerification:
 
         assert result is None  # caller falls through to a real upload
         assert not any("file created without upload" in m for m, _ in logs)
-        assert any("never appeared" in m and lvl == "warning" for m, lvl in logs)
+        assert any(m.startswith("⚠ #5 G — copy didn't appear, uploading") and lvl == "warning"
+                   for m, lvl in logs)
         info_calls = [b for ep, b in calls if ep == "getFilesInfo"]
         assert len(info_calls) == 10
         assert info_calls[0]["ids"] == ["9b29053e83d75"]

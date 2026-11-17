@@ -631,51 +631,54 @@ class TestFileHostWorkerEdgeCases:
 
 
 class TestUploadSuccessMessage:
-    """Success line names the host-facing file, then URL, size, time, speed."""
+    """Success line: the gallery first; size, time, speed, link and file in the details."""
 
     def test_format(self):
         from pathlib import Path
-        from src.utils.format_utils import format_binary_size
+        from src.utils.format_utils import format_binary_rate, format_binary_size
 
         size = 150 * 1024 * 1024
-        msg = FileHostWorker._format_upload_success(
+        msg = FileHostWorker._upload_success_entry(
+            "#2339 Nubiles 2026-09-05 Boni Ready",
             Path("/tmp/bbdrop_2339_Nubiles 2026-09-05 Boni Ready.zip"),
             "https://filedot.to/psk9f6emzjp3", size, 7.5,
         )
 
-        assert msg == (
-            "Successfully uploaded 'Nubiles 2026-09-05 Boni Ready.zip': "
-            f"https://filedot.to/psk9f6emzjp3 ({format_binary_size(size)}) "
-            "in 7.5s (20.0 MiB/s)"
-        )
+        assert msg.splitlines() == [
+            "✓ #2339 Nubiles 2026-09-05 Boni Ready",
+            f"Uploaded: {format_binary_size(size, precision=2)} in 7.50 s "
+            f"({format_binary_rate(size / 7.5 / 1024, precision=2)})",
+            "Link: https://filedot.to/psk9f6emzjp3",
+            "File: Nubiles 2026-09-05 Boni Ready.zip",
+        ]
 
-    def test_split_part_is_identified_by_filename(self):
+    def test_split_part_is_identified_by_filename_and_part(self):
         from pathlib import Path
 
-        msg = FileHostWorker._format_upload_success(
-            Path("/tmp/bbdrop_1_Set.z01"), "https://h/x", 1024, 1.0,
-        )
+        msg = FileHostWorker._upload_success_entry(
+            "#1 Set", Path("/tmp/bbdrop_1_Set.z01"), "https://h/x", 1024, 1.0, part="2 of 3")
 
-        assert msg.startswith("Successfully uploaded 'Set.z01': https://h/x ")
-        assert "(part" not in msg
+        assert "File: Set.z01" in msg.splitlines()
+        assert "Part: 2 of 3" in msg.splitlines()
 
     def test_zero_elapsed_does_not_divide_by_zero(self):
         from pathlib import Path
+        from src.utils.format_utils import format_binary_size
 
-        msg = FileHostWorker._format_upload_success(Path("a.zip"), "u", 10, 0.0)
+        msg = FileHostWorker._upload_success_entry("#1 a", Path("a.zip"), "u", 10, 0.0)
 
-        assert msg.endswith("in 0.0s (0.0 MiB/s)")
+        assert f"Uploaded: {format_binary_size(10, precision=2)}" in msg.splitlines()
 
     def test_deduplicated_omits_time_and_speed(self):
         """Nothing was sent, so a speed figure would be meaningless."""
         from pathlib import Path
-        from src.utils.format_utils import format_binary_size
 
-        msg = FileHostWorker._format_upload_success(
-            Path("bbdrop_1_Set.zip"), "https://h/x", 2048, 0.3, deduplicated=True)
+        msg = FileHostWorker._upload_success_entry(
+            "#1 Set", Path("bbdrop_1_Set.zip"), "https://h/x", 2048, 0.3, deduplicated=True)
 
-        assert msg == (f"Successfully uploaded 'Set.zip': https://h/x "
-                       f"({format_binary_size(2048)}, deduplicated)")
+        lines = msg.splitlines()
+        assert "Deduplicated: nothing sent" in lines
+        assert not any(line.startswith("Uploaded:") for line in lines)
 
 
 class TestSlotWaitLog:

@@ -369,9 +369,10 @@ class WorkerSignalHandler(QObject):
 
     def on_file_host_upload_failed(self, db_id: int, host_name: str, error_message: str,
                                     gallery_path: str = ""):
-        """Handle file host upload failed - ASYNC to prevent blocking main thread."""
-        log(f"File host upload failed: {host_name} for gallery {db_id}: {error_message}",
-            level="warning", category="file_hosts")
+        """Handle file host upload failed - ASYNC to prevent blocking main thread.
+
+        The worker has already logged the failure (one ✗ line with the host's answer).
+        """
         gallery_path = self._seed_db_id_path(db_id, gallery_path)
         # A failed transfer's live bytes are stale — the retry restarts at zero.
         if self._mw is not None:

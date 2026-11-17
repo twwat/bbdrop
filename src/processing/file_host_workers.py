@@ -5,6 +5,7 @@ Background workers that process file host upload queue, create ZIPs,
 upload to hosts, and emit progress signals to the GUI.
 """
 
+import os
 import time
 import json
 import hashlib
@@ -30,9 +31,11 @@ from src.proxy.resolver import ProxyResolver
 from src.proxy.models import ProxyContext
 from src.storage.database import QueueStore
 from src.utils.logger import log
-from src.utils.log_entry import one_line
+from src.utils.log_entry import (
+    DONE, FAIL, RETRY, START, entry, gallery_ref, one_line, short_reason,
+)
 from src.utils.archive_manager import get_archive_manager
-from src.utils.format_utils import format_binary_size
+from src.utils.format_utils import format_binary_rate, format_binary_size
 
 
 class FileHostWorker(QThread):
@@ -80,18 +83,39 @@ class FileHostWorker(QThread):
         return md5.hexdigest()
 
     @staticmethod
-    def _format_upload_success(archive_path, download_url: str, size_bytes: int,
-                               elapsed_s: float, deduplicated: bool = False) -> str:
-        """Success log line: host-facing filename, URL, size, time, speed.
+    def _upload_success_entry(ref: str, archive_path, download_url: str, size_bytes: int,
+                              elapsed_s: float, *, deduplicated: bool = False, file_id: str = "",
+                              part: Optional[str] = None, md5: Optional[str] = None,
+                              hash_copy: bool = False, copied_from: Optional[str] = None) -> str:
+        """The ✓ line for one uploaded file: the gallery, then size, time, speed, link.
 
-        A deduplicated upload sent nothing, so time and speed are omitted.
+        A deduplicated upload sent nothing, so time and speed are left out. A
+        hash copy says which sibling host it was copied from.
         """
-        head = (f"Successfully uploaded '{get_clean_filename(archive_path.name)}': "
-                f"{download_url} ({format_binary_size(size_bytes)}")
+        clean = get_clean_filename(archive_path.name)
+        size = format_binary_size(size_bytes, precision=2)
+        if hash_copy:
+            return entry(DONE, ref, note=f"copied from {copied_from}" if copied_from else "copied",
+                         details=[("Link", download_url), ("Size", size), ("File", clean),
+                                  ("File ID", file_id), ("Part", part)])
         if deduplicated:
-            return f"{head}, deduplicated)"
-        speed_mibs = (size_bytes / elapsed_s / (1024 * 1024)) if elapsed_s > 0 else 0
-        return f"{head}) in {elapsed_s:.1f}s ({speed_mibs:.1f} MiB/s)"
+            sent = [("Deduplicated", "nothing sent")]
+        elif elapsed_s > 0:
+            speed = format_binary_rate(size_bytes / elapsed_s / 1024, precision=2)
+            sent = [("Uploaded", f"{size} in {elapsed_s:.2f} s ({speed})")]
+        else:
+            sent = [("Uploaded", size)]
+        return entry(DONE, ref, details=sent + [
+            ("Link", download_url), ("File", clean), ("File ID", file_id),
+            ("Part", part), ("MD5", md5)])
+
+    def _host_display_name(self, host_id: Optional[str]) -> Optional[str]:
+        """A host's display name (family rows store the id, e.g. 'keep2share')."""
+        if not host_id:
+            return None
+        cfg = self.config_manager.get_host(host_id)
+        name = getattr(cfg, "name", None) if cfg else None
+        return name if isinstance(name, str) and name else host_id
 
     def __init__(self, host_id: str, queue_store: QueueStore):
         """Initialize file host worker for a specific host.
@@ -660,12 +684,15 @@ class FileHostWorker(QThread):
                 from src.utils.system_utils import convert_to_wsl_path
                 folder_path = convert_to_wsl_path(gallery_path)
 
+                ref = gallery_ref(db_id, upload.get('gallery_name') or os.path.basename(gallery_path or ""))
                 if not folder_path.exists():
                     error_msg = f"Gallery folder not found: {gallery_path}"
                     if str(gallery_path) != str(folder_path):
                         error_msg += f" (tried WSL2 path: {folder_path})"
 
-                    self._log(f"FAIL FAST: {error_msg}", level="warning")
+                    self._log(entry(FAIL, ref, note="folder not found",
+                                    details=[("Folder", gallery_path), ("Error", error_msg)]),
+                              level="warning")
                     # CRITICAL: Emit signal FIRST before DB write (fail-fast path)
                     self.upload_failed.emit(db_id, host_name, error_msg, gallery_path)
                     self.queue_store.update_file_host_upload(
@@ -678,7 +705,9 @@ class FileHostWorker(QThread):
 
                 if not folder_path.is_dir() and not folder_path.is_file():
                     error_msg = f"Path does not exist: {gallery_path}"
-                    self._log(f"FAIL FAST: {error_msg}", level="warning")
+                    self._log(entry(FAIL, ref, note="folder not found",
+                                    details=[("Folder", gallery_path), ("Error", error_msg)]),
+                              level="warning")
                     self.upload_failed.emit(db_id, host_name, error_msg, gallery_path)
                     self.queue_store.update_file_host_upload(
                         upload_id,
@@ -810,10 +839,12 @@ class FileHostWorker(QThread):
                     level="debug",
                 )
 
+        ref = gallery_ref(db_id, row.get("gallery_name") or os.path.basename(gallery_path or ""))
         mirror_succeeded = False
         # Hashes the mirror already tried; the full upload must not wait on them again.
         probed_md5s: Set[str] = set()
         if family and mirror_client is not None:
+            mirror_client.log_gallery = ref
             mirror_succeeded = self._try_family_mirror(
                 row, mirror_client, family, probed=probed_md5s)
 
@@ -835,6 +866,8 @@ class FileHostWorker(QThread):
                 error_msg = f"Hash copies to {name} are off"
             else:
                 error_msg = "family dedup retry could not mirror sibling md5"
+            self._log(entry(FAIL, ref, note=short_reason(error_msg),
+                            details=[("Host said", error_msg)]), level="error")
             self.queue_store.update_file_host_upload(
                 upload_id,
                 status="failed",
@@ -907,10 +940,9 @@ class FileHostWorker(QThread):
         # Initialize timing and size tracking for metrics
         upload_start_time = time.time()
 
-        self._log(
-            f"Starting upload to {host_name} for gallery {db_id} ({gallery_name})",
-            level="debug"
-        )
+        ref = gallery_ref(db_id, gallery_name or os.path.basename(str(gallery_path)))
+        split_reason: Optional[str] = None   # why the archive is split, for the ↑ line
+        current_file: Optional[str] = None   # the file being sent, for failure lines
 
         # CRITICAL: Emit started signal FIRST before database write
         # This ensures GUI gets immediate notification without waiting for DB
@@ -958,18 +990,11 @@ class FileHostWorker(QThread):
                 # Host limit takes priority; fall back to user split setting
                 if host_max_bytes > 0 and file_size > host_max_bytes:
                     split_size_mb = host_max_mb
-                    self._log(
-                        f"File {folder_path.name} ({file_size // (1024*1024)}MB) exceeds "
-                        f"host limit ({host_max_mb}MB), archiving with split",
-                        level="info"
-                    )
+                    split_reason = f"over the {format_binary_size(host_max_bytes, precision=2)} host limit"
                 elif user_split_size_mb > 0 and file_size > user_split_size_mb * 1024 * 1024:
                     split_size_mb = user_split_size_mb
-                    self._log(
-                        f"File {folder_path.name} ({file_size // (1024*1024)}MB) exceeds "
-                        f"split size ({user_split_size_mb}MB), archiving with split",
-                        level="info"
-                    )
+                    split_reason = (f"over your {format_binary_size(user_split_size_mb * 1024 * 1024, precision=2)}"
+                                    f" split size")
                 else:
                     split_size_mb = 0
 
@@ -1005,6 +1030,8 @@ class FileHostWorker(QThread):
                             f.stat().st_size for f in folder_path.iterdir() if f.is_file()
                         )
                         split_size_mb = host_max_mb if estimated_bytes > host_max_mb * 1024 * 1024 else 0
+                        split_reason = (f"over the {format_binary_size(host_max_mb * 1024 * 1024, precision=2)}"
+                                        f" host limit")
                     else:
                         self._log(
                             "Split mode is 'only when exceeding host limit' but no max file size "
@@ -1014,6 +1041,9 @@ class FileHostWorker(QThread):
                         split_size_mb = 0
                 else:
                     split_size_mb = defaults.get('archive_split_size_mb', 0)
+                    if split_size_mb:
+                        split_reason = (f"over your {format_binary_size(split_size_mb * 1024 * 1024, precision=2)}"
+                                        f" split size")
 
                 # Pre-flight disk space check before archive creation
                 import shutil as _shutil
@@ -1050,6 +1080,7 @@ class FileHostWorker(QThread):
 
             # Step 2: Create client (reuses session if available)
             client = self._create_client(host_config)
+            client.log_gallery = ref
 
             def on_progress(uploaded: int, total: int, speed_bps: float = 0.0):
                 """Progress callback from pycurl with speed tracking."""
@@ -1101,11 +1132,14 @@ class FileHostWorker(QThread):
             # value is present (or the coordinator gave up and we'll get an empty
             # lookup — harmless, we just upload normally).
             sibling_md5_by_part: Dict[int, str] = {}
+            sibling_host_by_part: Dict[int, str] = {}
             family = get_host_family(host_name) if is_hash_copy_enabled(host_name) else None
             if family:
                 try:
-                    sibling_md5_by_part = self._sibling_md5s_by_part(
+                    sibling_parts = self._sibling_parts_by_part(
                         db_id, host_name, family, skip=skip_hash_md5s)
+                    sibling_md5_by_part = {n: p["md5_hash"] for n, p in sibling_parts.items()}
+                    sibling_host_by_part = {n: p["host_name"] for n, p in sibling_parts.items()}
                     if sibling_md5_by_part:
                         self._log(
                             f"Family sibling md5s available for {host_name}: "
@@ -1158,11 +1192,9 @@ class FileHostWorker(QThread):
                         started_ts=int(time.time())
                     )
 
-                if len(archive_paths) > 1:
-                    self._log(
-                        f"Uploading part {part_idx + 1}/{len(archive_paths)} "
-                        f"({format_binary_size(part_size)}): '{get_clean_filename(archive_path.name)}'",
-                        level="debug")
+                current_file = get_clean_filename(archive_path.name)
+                part_label = (f"{part_idx + 1} of {len(archive_paths)}"
+                              if len(archive_paths) > 1 else None)
 
                 # Persist file size before upload. MD5 handling:
                 #   - Hosts that embed the md5 in their init request (e.g.
@@ -1198,6 +1230,14 @@ class FileHostWorker(QThread):
                 # Drop the throttle state too, so this part's first real tick
                 # isn't held back by the previous part's emit timestamp.
                 self._cleanup_upload_throttle_state(db_id, host_name)
+
+                split_detail = None
+                if part_idx == 0 and len(archive_paths) > 1:
+                    split_detail = (f"{len(archive_paths)} parts ({split_reason})" if split_reason
+                                    else f"{len(archive_paths)} parts")
+                self._log(entry(START, ref, details=[
+                    ("File", current_file), ("Size", format_binary_size(part_size, precision=2)),
+                    ("Part", part_label), ("Split", split_detail), ("MD5", md5_hash)]))
 
                 # Reset upload timing just before actual transfer
                 upload_start_time = time.time()
@@ -1273,9 +1313,12 @@ class FileHostWorker(QThread):
                             bytes_saved=part_size if is_dedup else 0,
                         )
                     self._log(
-                        self._format_upload_success(
-                            archive_path, download_url, part_size, upload_elapsed_time,
-                            deduplicated=bool(result.get('deduplication'))),
+                        self._upload_success_entry(
+                            ref, archive_path, download_url, part_size, upload_elapsed_time,
+                            deduplicated=bool(result.get('deduplication')),
+                            file_id=file_id, part=part_label, md5=md5_hash,
+                            hash_copy=bool(result.get('hash_copy')),
+                            copied_from=self._host_display_name(sibling_host_by_part.get(part_idx))),
                         level="info")
 
                     # Update session after successful upload (in case tokens refreshed)
@@ -1304,9 +1347,6 @@ class FileHostWorker(QThread):
 
         except Exception as e:
             error_msg = str(e)
-            self._log(
-                f"Upload failed for gallery {db_id}: {error_msg}",
-                level="error")
 
             # Get current retry count
             uploads = self.queue_store.get_file_host_uploads(gallery_path)
@@ -1337,11 +1377,16 @@ class FileHostWorker(QThread):
                     retry_count=retry_count + 1
                 )
 
-                self._log(
-                    f"Retrying upload '{gallery_name}' (attempt {retry_count + 1}/{max_retries})",
-                    level="info"
-                )
+                self._log(entry(
+                    RETRY, ref, note=f"{short_reason(error_msg)}, retry {retry_count + 1} of {max_retries}",
+                    details=[("Host said", error_msg), ("File", current_file)]), level="warning")
             else:
+                attempts = (max_retries or 0) + 1 if auto_retry else 1
+                self._log(entry(
+                    FAIL, ref, note=short_reason(error_msg),
+                    details=[("Host said", error_msg), ("File", current_file),
+                             ("Attempt", f"{min(retry_count + 1, attempts)} of {attempts}")]),
+                    level="error")
                 # CRITICAL: Emit failed signal FIRST before blocking operations
                 # This ensures GUI gets immediate notification
                 self.upload_failed.emit(db_id, host_name, error_msg, gallery_path)
@@ -1423,13 +1468,20 @@ class FileHostWorker(QThread):
         self, db_id: int, host_name: str, family: str, skip: AbstractSet[str]
     ) -> Dict[int, str]:
         """Return {part_number: md5} from completed family siblings, minus ``skip``."""
-        by_part: Dict[int, str] = {}
+        return {n: p["md5_hash"] for n, p in
+                self._sibling_parts_by_part(db_id, host_name, family, skip).items()}
+
+    def _sibling_parts_by_part(
+        self, db_id: int, host_name: str, family: str, skip: AbstractSet[str]
+    ) -> Dict[int, dict]:
+        """Return {part_number: sibling part row} for the parts whose md5 can be reused."""
+        by_part: Dict[int, dict] = {}
         for p in self.queue_store.get_family_completed_parts(db_id, family):
             if p["host_name"] == host_name:
                 continue
             md5 = p["md5_hash"]
             if md5 and md5 not in skip and p["part_number"] not in by_part:
-                by_part[p["part_number"]] = md5
+                by_part[p["part_number"]] = p
         return by_part
 
     def _fill_missing_sibling_md5s(self, parts: list) -> bool:
@@ -1623,6 +1675,18 @@ class FileHostWorker(QThread):
                     bytes_saved=total_bytes,
                 )
 
+            sibling = self._host_display_name(sibling_parts[0]["host_name"])
+            details = []
+            for part_number, _md5, file_name, file_size, result in sorted(part_results, key=lambda r: r[0]):
+                if len(part_results) > 1:
+                    details.append(("Part", f"{part_number + 1} of {len(part_results)}"))
+                details += [("Link", result.get("url", "")),
+                            ("Size", format_binary_size(file_size, precision=2) if file_size else None),
+                            ("File", file_name)]
+            ref = gallery_ref(row.get("gallery_fk"),
+                              row.get("gallery_name") or os.path.basename(gallery_path or ""))
+            self._log(entry(DONE, ref, note=f"copied from {sibling}" if sibling else "copied",
+                            details=details), level="info")
             return True
         except Exception as e:
             self._log(
