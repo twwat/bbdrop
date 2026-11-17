@@ -552,3 +552,28 @@ class TestSessionHostConfigs:
         body = '{"file_code": "ldw7tefsiyzn", "file_status": "OK"}'
 
         assert client._detect_stale_token_error(body, 200) is False
+
+
+@pytest.mark.unit
+class TestFailedReloginIsPartOfTheError:
+    """A dead session whose re-login is refused: the error carries both causes,
+    and nothing is logged above debug (the caller reports the failure once)."""
+
+    def test_refused_relogin_joins_the_session_error(self, filedot_config, bandwidth_counter):
+        client = build_client(filedot_config, bandwidth_counter)
+        logs = []
+        client._log_callback = lambda msg, level="info": logs.append((level, msg))
+        client._refresh_auth_token = Mock(side_effect=ValueError("Login failed with status 503"))
+
+        def _dead(*args, **kwargs):
+            raise SessionExpiredError(
+                "Filedot: account page redirected to login (https://filedot.to/login) — session expired")
+
+        with pytest.raises(SessionExpiredError) as exc:
+            client._with_token_retry(_dead)
+
+        assert str(exc.value) == (
+            "Filedot: account page redirected to login (https://filedot.to/login) — session expired"
+            " — logging in again failed: Login failed with status 503")
+        assert client._refresh_auth_token.call_count == 1
+        assert [m for lvl, m in logs if lvl not in ("debug",)] == []

@@ -466,7 +466,7 @@ class FileHostWorker(QThread):
 
         for pattern in auth_error_patterns:
             if pattern in error_lower:
-                self._log(f"Error classified as auth (no retry): {error_msg[:100]}", level="debug")
+                self._log(f"Error classified as auth (no retry): {error_msg}", level="debug")
                 return False
 
         # Check for pycurl error codes (network errors)
@@ -475,7 +475,7 @@ class FileHostWorker(QThread):
 
         for code in network_pycurl_codes:
             if f"pycurl error {code}" in error_lower or f"({code})" in error_msg:
-                self._log(f"Error classified as network/pycurl code {code} (retry allowed): {error_msg[:100]}", level="debug")
+                self._log(f"Error classified as network/pycurl code {code} (retry allowed): {error_msg}", level="debug")
                 return True
 
         # Network error string patterns - RETRY
@@ -496,11 +496,11 @@ class FileHostWorker(QThread):
 
         for pattern in network_error_patterns:
             if pattern in error_lower:
-                self._log(f"Error classified as network (retry allowed): {error_msg[:100]}", level="debug")
+                self._log(f"Error classified as network (retry allowed): {error_msg}", level="debug")
                 return True
 
         # Default: fail fast on unknown errors to avoid masking new auth error patterns
-        self._log(f"Error classified as unknown (no retry): {error_msg[:100]}", level="warning")
+        self._log(f"Error classified as unknown (no retry): {error_msg}", level="debug")
         return False
 
     def _get_spinup_retry_delay(self, retry_num: int) -> int:

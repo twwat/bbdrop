@@ -89,3 +89,28 @@ def test_ready_line_auth_host():
 def test_ready_line_no_auth_host():
     worker = Mock(spinup_checked_login=False, spinup_storage=None)
     assert FileHostWorkerManager._login_ok_entry(worker, "gofile") == "ready"
+
+
+def test_expired_session_with_refused_relogin_is_one_line():
+    """FileJoker 2026-11-17: the session had expired and logging in again got a
+    503. One line, the refusal as the note, the whole answer once, nothing cut."""
+    worker = _worker("filejoker", "FileJoker")
+    worker.log_prefix = "FileJoker"
+    answer = ("FileJoker: account page redirected to login (https://filejoker.net/login)"
+              " — session expired — logging in again failed: Login failed with status 503")
+    client = Mock()
+    client.test_credentials.return_value = {
+        "success": False, "message": f"Credential validation failed: {answer}", "error": answer}
+    loud = _loud(_spin_up(worker, client, {"spinup_retry_enabled": True}))
+    assert loud == [("FileJoker: ✗ login check — 503 Service Unavailable",
+                     ["Host said: account page redirected to login (https://filejoker.net/login)"
+                      " — session expired — logging in again failed: Login failed with status 503"])]
+
+
+def test_unknown_error_classification_is_not_cut():
+    worker = _worker("filejoker", "FileJoker")
+    long_text = "x" * 150 + " the end"
+    with patch('src.processing.file_host_workers.log') as worker_log:
+        worker._is_spinup_network_error(None, long_text)
+    lines = [(c.kwargs.get("level"), c.args[0]) for c in worker_log.call_args_list]
+    assert [lvl for lvl, line in lines if long_text in line] == ["debug"]

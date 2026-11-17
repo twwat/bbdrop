@@ -1107,9 +1107,17 @@ class FileHostClient:
                 try:
                     self._refresh_auth_token()
                 except (pycurl.error, ConnectionError, ValueError, OSError) as refresh_error:
-                    # If refresh fails (network/auth error), raise the original error
+                    # If refresh fails (network/auth error), raise the original
+                    # error carrying the refusal too: the caller reports the
+                    # failure once, so the re-login's answer must not be lost
+                    # in a separate log line.
+                    joined = len(e.args) == 1 and isinstance(e.args[0], str)
+                    if joined:
+                        e.args = (f"{e.args[0]} — logging in again failed: {refresh_error}",)
                     if self._log_callback:
-                        self._log_callback(f"Token refresh failed: {refresh_error}", "warning")
+                        # Only the error that couldn't carry it needs its own line
+                        self._log_callback(f"Token refresh failed: {refresh_error}",
+                                           "debug" if joined else "warning")
                     raise e
                 # Any other exception (AttributeError, TypeError, etc.) propagates immediately
 

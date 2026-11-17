@@ -261,12 +261,18 @@ class FileHostWorkerManager(QObject):
         """``✗ login check — reason`` with the host's answer from the last real attempt."""
         detail = getattr(worker, 'spinup_error_detail', '')
         detail = detail if isinstance(detail, str) else ''
+        raw = detail
+        # The line already says who and what failed: keep only the answer
+        detail = detail.removeprefix("Credential validation failed: ")
+        prefix = getattr(worker, 'log_prefix', '')
+        if isinstance(prefix, str) and prefix:
+            detail = detail.removeprefix(f"{prefix}: ")
         if error == "Credentials required but not configured":
             reason = "no credentials set"
         else:
             reason = short_reason(detail or error)
         details = [("Host said", detail)]
-        if detail and error != detail:
+        if detail and error not in (raw, detail):
             details.append(("Gave up", error))
         elif not detail:
             details.append(("Error", error))
