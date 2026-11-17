@@ -19,6 +19,11 @@ if TYPE_CHECKING:
     from src.network.file_manager.client import FileInfo, FileManagerClient
 
 
+class NeedsPremium(ValueError):
+    """The account's tier lacks the feature. ``str(e)`` is the user-facing
+    text, for example "Needs Gofile Premium"."""
+
+
 class FileHostAdapter(ABC):
     """Code that does a host's jobs for FileHostClient."""
 
@@ -31,6 +36,11 @@ class FileHostAdapter(ABC):
     can_delete: bool = True
     has_file_manager: bool = False
     has_inventory_scan: bool = False
+    # Sign-up from the credentials dialog. Hosts that allow it set can_sign_up
+    # and implement start_sign_up / finish_sign_up.
+    can_sign_up: bool = False
+    # Page-2 text of the sign-up dialog; {email} is replaced with the address.
+    sign_up_check_email: str = ""
 
     @abstractmethod
     def upload(self, client: "FileHostClient", file_path: Path) -> Dict[str, Any]:
@@ -65,3 +75,14 @@ class FileHostAdapter(ABC):
     def on_credentials_saved(self) -> None:
         """Called after the user saves this host's credentials in the settings.
         Does nothing unless the host keeps state about its credentials."""
+
+    def start_sign_up(self, client: "FileHostClient", email: str) -> Optional[str]:
+        """Start a sign-up for ``email``. Returns a verified token when the
+        host hands one back at once, or None when the user must finish from
+        an email."""
+        raise NotImplementedError(f"{self.host_id} has no sign-up")
+
+    def finish_sign_up(self, client: "FileHostClient", pasted: str) -> str:
+        """Finish a sign-up from what the user pasted. Returns a verified
+        token, or raises ValueError with a user-facing message."""
+        raise NotImplementedError(f"{self.host_id} has no sign-up")

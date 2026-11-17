@@ -21,6 +21,7 @@ from src.network.k2s_file_checker import K2SFileChecker
 from src.network.rapidgator_file_checker import RapidgatorFileChecker
 from src.network.connection_limiter import ConnectionLimiter
 from src.network.hosts import adapter_host_ids, get_adapter
+from src.network.hosts.base import NeedsPremium
 from src.network.hosts.onefichier import ListingNotAllowedYet
 from src.network.inventory_check import check_gallery_from_inventory
 from src.network.service_client import build_service_client
@@ -491,6 +492,9 @@ class ScanCoordinator:
             inventory, _age = adapter.get_inventory(client)
         except ListingNotAllowedYet as e:
             log(f"{label}: {e}", level="info", category="scanner")
+            return []
+        except NeedsPremium as e:
+            log(f"{label}: {e} — link scan skipped", level="info", category="scanner")
             return []
         except Exception as e:
             log(f"{label}: File list failed: {e}", level="error", category="scanner")

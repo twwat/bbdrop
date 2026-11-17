@@ -268,3 +268,14 @@ def test_no_direct_file_host_client_construction_outside_workers():
             offenders.append(str(rel))
 
     assert offenders == []
+
+
+def test_service_client_without_credentials():
+    """require_credentials=False builds a real client with no key; the default still raises."""
+    with patch(f"{_NS}.get_credential", return_value=None), \
+         patch(f"{_NS}.ProxyResolver") as resolver_cls:
+        resolver_cls.return_value.resolve.return_value = None
+        client = build_service_client("gofile", require_credentials=False)
+        assert client.auth_token is None
+        with pytest.raises(ValueError):
+            build_service_client("gofile")

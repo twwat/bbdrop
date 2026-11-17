@@ -57,6 +57,7 @@ def build_service_client(
     credentials: Optional[str] = None,
     host_config: Optional[HostConfig] = None,
     log_callback: Optional[Callable[[str, str], None]] = None,
+    require_credentials: bool = True,
 ) -> FileHostClient:
     """Build a FileHostClient for ``host_id`` that goes through the host's proxy.
 
@@ -66,6 +67,9 @@ def build_service_client(
         host_config: Host configuration. Looked up by ``host_id`` when omitted.
         log_callback: Optional ``(message, level)`` logger. Defaults to the
             "file_hosts" log category.
+        require_credentials: When False, a host that needs credentials but has
+            none still gets a client (its ``auth_token`` is None), for sign-up
+            and other calls made before there is a key.
 
     Raises:
         ValueError: No host config, or the host needs credentials and has none.
@@ -80,7 +84,7 @@ def build_service_client(
         encrypted = get_credential(f"file_host_{host_id}_credentials")
         if encrypted:
             credentials = decrypt_password(encrypted) or None
-    if not credentials and config.requires_auth:
+    if not credentials and config.requires_auth and require_credentials:
         raise ValueError(f"No credentials available for {host_id}")
 
     proxy = resolve_file_host_proxy(host_id)

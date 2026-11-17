@@ -31,7 +31,6 @@ message, the cache keys or raw_response.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import re
 import threading
@@ -44,6 +43,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Set, Tuple
 from src.core.file_host_config import get_file_host_setting, save_file_host_setting
 from src.network.file_host_client import UploadRejectedError
 from src.network.hosts.base import FileHostAdapter
+from src.network.hosts.guard import RequestSpacer, key_digest
 
 if TYPE_CHECKING:
     from src.network.file_host_client import FileHostClient
@@ -107,11 +107,10 @@ _EMAIL_RE = re.compile(r"\S+@\S+")
 _SCRUB_MAX = 200
 
 # ---------------------------------------------------------------- module state
-# All guarded by _state_lock, except _last_call (guarded by _gap_lock).
+# All guarded by _state_lock.
 _state_lock = threading.Lock()
 # Held across each api.1fichier.com request: one request at a time, spaced.
-_gap_lock = threading.Lock()
-_last_call = 0.0                                    # time.monotonic() of the last send
+_spacer = RequestSpacer(_MIN_GAP, lambda: time)
 _rejected: Set[str] = set()                         # digests 1fichier answered 401/403 for
 _cooldown_until: Dict[Tuple[str, str], float] = {}  # (digest, "account"|"other") -> time.time()
 _account_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # digest -> (time.time(), info)
@@ -168,11 +167,6 @@ class OneFichierRateLimited(OneFichierError):
 class OneFichierGone(OneFichierError):
     """1fichier answered 404 or 410 for a request. The id it was about is
     remembered as gone (see mark_gone) and nothing more is sent for it."""
-
-
-def key_digest(key: str) -> str:
-    """The name the guards and the cache use for an API key."""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 def _key(client: "FileHostClient") -> str:
@@ -257,7 +251,6 @@ def api_call(client: "FileHostClient", path: str, payload: Dict[str, Any], *,
         OneFichierRateLimited: inside a cool-down, or a rate-limit answer.
         Exception: any other status or an unreadable answer (retryable).
     """
-    global _last_call
     key = _key(client)
     digest = key_digest(key)
     _check_allowed(digest, account, path)
@@ -267,14 +260,10 @@ def api_call(client: "FileHostClient", path: str, payload: Dict[str, Any], *,
 
     # Held until the answer has been classified, so a request queued behind
     # this one sees a rejection or cool-down this answer starts.
-    with _gap_lock:
-        wait = _last_call + _MIN_GAP - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
+    with _spacer.slot():
         # Checked again right before sending: another thread's answer may
         # have rejected the key or started a cool-down while this one waited.
         _check_allowed(digest, account, path)
-        _last_call = time.monotonic()
         status, _headers, answer = client.request(
             "POST", API + path, headers=headers, body=body,
             follow_redirects=False, reauth=False, timeout=_TIMEOUT,

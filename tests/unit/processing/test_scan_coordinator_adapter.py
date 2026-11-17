@@ -111,3 +111,17 @@ def test_capped_listing_marks_nothing_and_says_why(tmp_path):
     assert any("1fichier returned 1 of 3 files — not marking anything offline" in str(c.args[0])
                and c.kwargs["level"] == "error" for c in log.call_args_list)
     assert len(client.calls) == 1
+
+
+def test_scan_needs_premium_is_info_not_error():
+    from src.network.hosts.base import NeedsPremium
+
+    coord = _coord(client=object())
+    with patch.object(OneFichierAdapter, "get_inventory",
+                      side_effect=NeedsPremium("Needs Gofile Premium")), \
+         patch("src.processing.scan_coordinator._host_label", return_value="Gofile"), \
+         patch("src.processing.scan_coordinator.log") as log:
+        assert coord._run_job(_job()) == []
+    messages = [(c.args[0], c.kwargs["level"]) for c in log.call_args_list]
+    assert ("Gofile: Needs Gofile Premium — link scan skipped", "info") in messages
+    assert not any("File list failed" in m or lvl == "error" for m, lvl in messages)

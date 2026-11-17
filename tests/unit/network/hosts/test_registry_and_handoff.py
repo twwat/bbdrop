@@ -205,3 +205,24 @@ def test_importing_hosts_and_client_first_has_no_cycle(mod):
     r = subprocess.run([sys.executable, "-c", f"import {mod}"], cwd=REPO,
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_base_sign_up_defaults():
+    class A(FileHostAdapter):
+        def upload(self, c, p): ...
+        def delete(self, c, f): ...
+        def get_user_info(self, c): ...
+        def test_credentials(self, c): ...
+
+    assert A.can_sign_up is False and A.sign_up_check_email == ""
+    with pytest.raises(NotImplementedError):
+        A().start_sign_up(object(), "a@b.c")
+    with pytest.raises(NotImplementedError):
+        A().finish_sign_up(object(), "pasted")
+
+
+def test_needs_premium_is_a_value_error_with_user_text():
+    from src.network.hosts.base import NeedsPremium
+
+    assert issubclass(NeedsPremium, ValueError)
+    assert str(NeedsPremium("Needs Gofile Premium")) == "Needs Gofile Premium"

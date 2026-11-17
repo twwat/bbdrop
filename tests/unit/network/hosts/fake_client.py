@@ -97,7 +97,7 @@ class FakeClock:
 
 def clear_state():
     """Empty every piece of module state onefichier keeps."""
-    onefichier._last_call = 0.0
+    onefichier._spacer.reset()
     onefichier._rejected.clear()
     onefichier._cooldown_until.clear()
     onefichier._account_cache.clear()
