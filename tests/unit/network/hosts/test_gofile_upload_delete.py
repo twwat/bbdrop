@@ -228,3 +228,43 @@ def test_delete_not_found_is_not_retried():
     c = _client(responses=[(200, {}, _body("error-notFound"))])
     with pytest.raises(GofileError):
         GofileAdapter().delete(c, FOLDER)
+
+
+# ---- an account at its limit is remembered (no second archive streamed) ----
+
+def _at_limit(f):
+    c = _client([Sent(200, _body("error-limits")), _good(), _good()],
+                responses=[(200, {}, _body())])
+    with pytest.raises(GofileError) as e:
+        GofileAdapter().upload(c, f)
+    assert str(e.value) == LIMITS
+    assert len(c.sent) == 1
+    return c
+
+
+def test_limit_answer_stops_the_next_upload_before_it_sends(f):
+    c = _at_limit(f)
+    with pytest.raises(GofileError) as e:
+        GofileAdapter().upload(c, f)
+    assert str(e.value) == LIMITS
+    assert len(c.sent) == 1 and c.calls == []
+
+
+def test_limit_is_remembered_per_token(f):
+    _at_limit(f)
+    other = _client([_good()], key="tok_other_0123456789abcdef")
+    assert GofileAdapter().upload(other, f)["url"] == LINK
+
+
+def test_saving_credentials_clears_the_limit(f):
+    c = _at_limit(f)
+    GofileAdapter().on_credentials_saved()
+    assert GofileAdapter().upload(c, f)["url"] == LINK
+    assert len(c.sent) == 2
+
+
+def test_a_delete_clears_the_limit(f):
+    c = _at_limit(f)
+    GofileAdapter().delete(c, FOLDER)
+    assert GofileAdapter().upload(c, f)["url"] == LINK
+    assert len(c.sent) == 2

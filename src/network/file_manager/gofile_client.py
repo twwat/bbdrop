@@ -34,7 +34,6 @@ from src.network.hosts.gofile import (
     LISTING_PAGE_SIZE,
     TOO_MANY_PAGES,
     UNREADABLE_LISTING,
-    GofileAdapter,
     GofileError,
     GofileNotFound,
     _state_lock,
@@ -49,6 +48,7 @@ from src.network.hosts.gofile import (
     node_info,
     reparent,
     require_premium,
+    user_info,
 )
 
 if TYPE_CHECKING:
@@ -307,4 +307,4 @@ class GofileFileManagerClient(FileManagerClient):
     def get_account_info(self) -> dict:
         """The account as the adapter reads it. A free account is returned too,
         so the dialog's account line says "Free"."""
-        return GofileAdapter().get_user_info(self._client)
+        return user_info(self._client)

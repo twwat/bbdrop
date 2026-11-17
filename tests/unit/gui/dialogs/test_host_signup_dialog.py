@@ -296,6 +296,39 @@ def test_accepted_sign_up_fills_the_key_and_saves_it(
     assert adapter.can_sign_up is True
 
 
+def test_sign_up_dialog_is_deleted_after_its_token_is_read(
+        qtbot, dialog_patches, mock_worker_manager, mock_main_widgets, monkeypatch):
+    dialog = _settings(qtbot, "gofile", "Gofile", mock_worker_manager, mock_main_widgets)
+    events = []
+
+    class Fake:
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        @property
+        def token(self):
+            events.append("token")
+            return TOKEN
+
+        def deleteLater(self):
+            events.append("deleteLater")
+
+    monkeypatch.setattr(config_module, "HostSignUpDialog", lambda *a, **k: Fake())
+    monkeypatch.setattr(dialog, "_on_apply_clicked", lambda: None)
+    _create_button(dialog).click()
+    assert events and events[-1] == "deleteLater" and "token" in events
+
+
+def test_cancelled_sign_up_dialog_is_deleted_too(
+        qtbot, dialog_patches, mock_worker_manager, mock_main_widgets, monkeypatch):
+    dialog = _settings(qtbot, "gofile", "Gofile", mock_worker_manager, mock_main_widgets)
+    fake = Mock()
+    fake.exec.return_value = QDialog.DialogCode.Rejected
+    monkeypatch.setattr(config_module, "HostSignUpDialog", lambda *a, **k: fake)
+    _create_button(dialog).click()
+    fake.deleteLater.assert_called_once()
+
+
 def test_cancelled_sign_up_changes_nothing(
         qtbot, dialog_patches, mock_worker_manager, mock_main_widgets, monkeypatch):
     dialog = _settings(qtbot, "gofile", "Gofile", mock_worker_manager, mock_main_widgets)

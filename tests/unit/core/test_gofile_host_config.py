@@ -18,7 +18,7 @@ def test_gofile_config_loads():
 
 def test_gofile_config_other_fields():
     cfg = get_config_manager().get_host("gofile")
-    assert cfg.icon == "gofile.png"
+    assert cfg.icon is None  # no icon file: the host name shows as text
     assert cfg.inactivity_timeout == 300
     assert cfg.upload_timeout == 14400
     assert cfg.defaults["max_connections"] == 2

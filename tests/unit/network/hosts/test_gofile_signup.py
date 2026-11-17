@@ -156,8 +156,9 @@ def test_finish_sign_up_verifies_once():
     c = _client(_getid(), _details())
     link = f"https://gofile.io/login/{TOKEN}"
     assert GofileAdapter().finish_sign_up(c, link) == TOKEN
-    assert c.calls[0].url == "https://api.gofile.io/accounts/getid"
-    assert c.calls[0].headers["Authorization"] == "Bearer " + TOKEN
+    assert [x.url for x in c.calls] == [
+        "https://api.gofile.io/accounts/getid", f"https://api.gofile.io/accounts/{ACCOUNT_ID}"]
+    assert all(x.headers["Authorization"] == "Bearer " + TOKEN for x in c.calls)
 
 
 def test_finish_sign_up_one_verify_request_per_click_when_refused():

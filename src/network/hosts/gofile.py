@@ -8,7 +8,7 @@ keep BBDrop from hammering a host that has told it to stop:
   are keyed by sha256(token);
 - calls to api.gofile.io are made one at a time, at least 1 s apart, and each
   one checks the token's state just before it is sent;
-- a refused token (401, or a status naming the token or auth) is remembered in
+- a refused token (401, or one of Gofile's token-refusal statuses) is remembered in
   memory only and is not sent again until the user saves it in the settings
   (on_credentials_saved);
 - a rate-limit answer, or a 403 that is not Gofile's JSON (an edge block such
@@ -94,6 +94,11 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{20,}")
 _LINK_TOKEN_KEYS = ("token", "t", "accessToken", "access_token")
 # Keys of Gofile's data that hold a secret or the account email
 _SECRET_KEYS = frozenset({"token", "guestToken", "email"})
+# Gofile statuses that mean the token itself was refused (exact, lower-case); a
+# per-item status such as error-notAuthorizedForThisItem is not one of them
+_TOKEN_REFUSED_STATUSES = frozenset({
+    "error-token", "error-auth", "error-wrongtoken", "error-notauthenticated",
+    "error-unauthorized"})
 _TIER_NAMES = {"premium": "Premium", "standard": "Free", "free": "Free", "guest": "Guest"}
 
 # ---------------------------------------------------------------- module state
@@ -102,6 +107,7 @@ _state_lock = threading.Lock()
 # Held across each api.gofile.io request: one request at a time, spaced.
 _spacer = RequestSpacer(_MIN_GAP, lambda: time)
 _rejected: Set[str] = set()                         # digests Gofile refused
+_at_limit: Set[str] = set()                         # digests whose account Gofile says is full
 _cooldown_until = 0.0                               # time.time(); any token
 _id_cache: Dict[str, Tuple[str, str]] = {}          # digest -> (account id, tier from getid)
 _account_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # digest -> (time.time(), info)
@@ -125,6 +131,7 @@ def clear_state() -> None:
     global _cooldown_until
     with _state_lock:
         _rejected.clear()
+        _at_limit.clear()
         _cooldown_until = 0.0
         _id_cache.clear()
         _account_cache.clear()
@@ -245,7 +252,7 @@ def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
         raise _start_cooldown(client)
     if s == "error-notpremium":
         raise NeedsPremium(NEEDS_PREMIUM)
-    if http == 401 or "token" in s or "auth" in s:
+    if http == 401 or s in _TOKEN_REFUSED_STATUSES:
         if digest is None:
             raise _refused(status or http, token)
         with _state_lock:
@@ -258,6 +265,9 @@ def _read_answer(client: "FileHostClient", what: str, digest: Optional[str],
         data = parsed.get("data")
         return data if isinstance(data, dict) else {}
     if s == "error-limits":
+        if digest is not None:
+            with _state_lock:
+                _at_limit.add(digest)
         raise GofileError(LIMITS)
     if s == "error-notfound":
         raise _refused(status, token, GofileNotFound)
@@ -373,6 +383,18 @@ def account(client: "FileHostClient", token: Optional[str] = None) -> Dict[str, 
     return info
 
 
+def user_info(client: "FileHostClient") -> Dict[str, Any]:
+    """The account in the shape the settings dialog and file manager show."""
+    info = account(client)
+    return {
+        "storage_used": info["storage_used"],
+        "is_premium": info["is_premium"],
+        "tier": info["tier"],
+        "items": info["items"],
+        "raw_response": info,
+    }
+
+
 def require_premium(client: "FileHostClient") -> Dict[str, Any]:
     """The account, once it is a Premium one. Listing an account is Premium-only
     on Gofile, so a free account is stopped here with a plain message instead of
@@ -444,6 +466,7 @@ def forget(client: "FileHostClient", ids: Iterable[str]) -> None:
     gone = set(ids)
     digest = key_digest(_token(client))
     with _state_lock:
+        _at_limit.discard(digest)   # a delete frees room
         if digest in _walk_forgotten:
             _walk_forgotten[digest] |= gone
         held = _inventory.get(digest)
@@ -508,8 +531,12 @@ def account_inventory(client: "FileHostClient", root: str) -> Dict[str, "FileInf
             "maxdepth": INVENTORY_DEPTH, "page": number, "pageSize": LISTING_PAGE_SIZE})
         children = data.get("children")
         more = meta.get("hasNextPage")
-        # The root's own childrenCount is exempt: its children are paged. A missing
-        # list or paging figure would read as "nothing more", so it is refused.
+        # The root's own childrenCount is exempt from the count check (its children
+        # are paged), but an empty root is only believed when it says so itself:
+        # no list and childrenCount == 0. Any other missing list, or a missing
+        # paging figure, would read as "nothing more", so it is refused.
+        if children is None and data.get("childrenCount") == 0:
+            children = {}
         if not isinstance(children, dict) or not isinstance(more, bool):
             raise GofileError(UNREADABLE_LISTING)
         _walk(children, root, found)
@@ -571,14 +598,7 @@ class GofileAdapter(FileHostAdapter):
         return f"https://gofile.io/d/{file_id}"
 
     def get_user_info(self, client: "FileHostClient") -> Dict[str, Any]:
-        info = account(client)
-        return {
-            "storage_used": info["storage_used"],
-            "is_premium": info["is_premium"],
-            "tier": info["tier"],
-            "items": info["items"],
-            "raw_response": info,
-        }
+        return user_info(client)
 
     def test_credentials(self, client: "FileHostClient") -> Dict[str, Any]:
         """One account check; never raises."""
@@ -612,6 +632,11 @@ class GofileAdapter(FileHostAdapter):
         token = _token(client)
         digest = key_digest(token)
         _check_allowed(digest)
+        with _state_lock:
+            full = digest in _at_limit
+        if full:
+            # Gofile already said this account is full: don't stream another archive.
+            raise GofileError(LIMITS)
         response = client.send_file(
             UPLOAD_URL, file_path, file_field="file",
             headers=[f"Authorization: Bearer {token}"], follow_redirects=False)
@@ -636,8 +661,7 @@ class GofileAdapter(FileHostAdapter):
     def delete(self, client: "FileHostClient", file_id: str) -> Dict[str, Any]:
         """Delete a folder (and what is in it). Only a UUID is sent: the id
         goes into Gofile's request, so anything else is refused here."""
-        if not isinstance(file_id, str) or not _UUID_RE.fullmatch(file_id):
-            raise GofileError(BAD_ID.format(id=file_id))
+        check_id(file_id)
         data = api_call(client, "DELETE", "contents", body={"contentsId": file_id})
         forget(client, [file_id])
         _log(client, f"{file_id} {DELETE_NOTE}", "info")
@@ -739,7 +763,8 @@ class GofileAdapter(FileHostAdapter):
 
     def finish_sign_up(self, client: "FileHostClient", pasted: str) -> str:
         """The token in the pasted link or token, once Gofile accepts it.
-        One request to Gofile per call.
+        One account() call: getid, then accounts/<id>, on a token's first use;
+        just accounts/<id> after that.
 
         Raises:
             ValueError: nothing token-like was pasted, or Gofile refused it.
@@ -758,7 +783,8 @@ class GofileAdapter(FileHostAdapter):
 
     def on_credentials_saved(self) -> None:
         """The user saved the token, possibly the same one, on purpose: forget
-        the refused tokens, so the next request tries once more. One deliberate
-        action, so never a loop of 401s."""
+        the refused tokens and full accounts, so the next request tries once more.
+        One deliberate action, so never a loop of 401s."""
         with _state_lock:
             _rejected.clear()
+            _at_limit.clear()

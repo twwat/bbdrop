@@ -197,6 +197,27 @@ def test_inventory_unreadable_answer_raises(answer):
     assert gofile._inventory == {}
 
 
+def test_inventory_empty_root_with_zero_count_is_empty():
+    c = _client(_ok({"id": ROOT, "type": "folder", "childrenCount": 0},
+                    metadata={"hasNextPage": False}))
+    found, age = GofileAdapter().get_inventory(c)
+    assert found == {} and age == 0.0
+    assert len(_contents_calls(c)) == 1
+
+
+@pytest.mark.parametrize("data", [
+    {"id": ROOT, "type": "folder", "childrenCount": 3},        # says it has children
+    {"id": ROOT, "type": "folder", "childrenCount": "0"},      # not the integer 0
+    {"id": ROOT, "type": "folder", "childrenCount": None},
+])
+def test_inventory_root_without_children_and_not_zero_count_raises(data):
+    c = _client(_ok(data, metadata={"hasNextPage": False}))
+    with pytest.raises(GofileError) as e:
+        GofileAdapter().get_inventory(c)
+    assert str(e.value) == gofile.UNREADABLE_LISTING
+    assert gofile._inventory == {}
+
+
 def test_inventory_includes_session_uploads():
     c = _client(_page([_folder(F1)]))
     gofile._session_uploads[DIGEST] = {F4: FileInfo(id=F4, name="new", is_folder=True)}

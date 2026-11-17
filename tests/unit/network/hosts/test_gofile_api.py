@@ -113,7 +113,10 @@ def test_refused_token_is_never_sent_again():
 
 @pytest.mark.parametrize("answer", [
     _answer(200, "error-token"),
-    _answer(200, "error-authentication"),
+    _answer(200, "error-auth"),
+    _answer(200, "error-wrongToken"),
+    _answer(200, "error-notAuthenticated"),
+    _answer(403, "error-unauthorized"),
     (401, {}, b""),
 ])
 def test_token_or_auth_status_or_401_is_a_refusal(answer):
@@ -122,6 +125,18 @@ def test_token_or_auth_status_or_401_is_a_refusal(answer):
         api_call(c, "GET", "accounts/getid")
     assert str(e.value) == TOKEN_REJECTED
     assert not isinstance(e.value, GofileRateLimited)
+
+
+@pytest.mark.parametrize("http", [200, 403])
+def test_per_item_not_authorized_status_does_not_refuse_the_token(http):
+    c = _client(_answer(http, "error-notAuthorizedForThisItem"), _answer())
+    with pytest.raises(GofileError) as e:
+        api_call(c, "GET", "contents/x")
+    assert str(e.value) == REFUSED.format(status="error-notAuthorizedForThisItem")
+    assert not isinstance(e.value, GofileRateLimited)
+    assert gofile._rejected == set()
+    assert api_call(c, "GET", "accounts/getid") == {}
+    assert len(c.calls) == 2
 
 
 def test_refusal_without_auth_records_nothing():

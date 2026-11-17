@@ -1,6 +1,6 @@
 {
   "name": "Gofile",
-  "icon": "gofile.png",
+  "icon": null,
   "referral_url": null,
   "requires_auth": true,
   "auth_type": "api_key",

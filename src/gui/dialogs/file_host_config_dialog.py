@@ -1174,8 +1174,11 @@ class FileHostConfigDialog(QDialog):
 
         dialog = HostSignUpDialog(self, self.host_id, get_adapter(self.host_id),
                                   client_factory, host_name=host_name)
-        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.token:
-            self.creds_api_key_input.setText(dialog.token)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        token = dialog.token if accepted else None
+        dialog.deleteLater()    # parented to this dialog: don't keep one per click
+        if token:
+            self.creds_api_key_input.setText(token)
             self._on_apply_clicked()
 
     def _on_browse_files_clicked(self):
