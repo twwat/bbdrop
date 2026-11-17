@@ -4,15 +4,16 @@ Provides specialized UI components.
 """
 
 import os
+import re
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QProgressBar,
     QLabel, QPushButton, QTableWidget, QTableWidgetItem,
     QHeaderView, QStyle, QMenu, QMessageBox, QTabBar, QListWidget, QApplication,
-    QAbstractItemView
+    QAbstractItemView, QListWidgetItem
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QMimeData, QPoint, QSize
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QMimeData, QPoint, QSize, QThread
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen, QDragEnterEvent, QDropEvent, QKeyEvent
 
 from src.core.constants import (
@@ -21,6 +22,7 @@ from src.core.constants import (
     QUEUE_STATE_INCOMPLETE, ICON_SIZE, TABLE_UPDATE_INTERVAL
 )
 from src.utils.logger import log
+from src.utils import log_entry
 
 
 class OverallProgressWidget(QWidget):
@@ -682,14 +684,72 @@ class GalleryTableWidget(QTableWidget):
         return None
 
 
+_LOG_ENTRY_ROLE = Qt.ItemDataRole.UserRole
+_LOG_OPEN_ROLE = Qt.ItemDataRole.UserRole + 1
+_LOG_TIME_PREFIX = re.compile(r"^(?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\d ")
+
+
 class CopyableLogListWidget(QListWidget):
-    """QListWidget with copy support for log messages"""
+    """Log list: one line per entry, details open in place, copy support.
+
+    Entries are added with ``add_entry`` in their one-line form (details
+    joined by ``log_entry.SEP``). A row with details shows its first line
+    and ▸; double-click opens the details under it (▾) and closes them
+    again. Double-clicking a row without details emits
+    ``plain_row_activated``. Copy always copies the full entry.
+    """
+
+    plain_row_activated = pyqtSignal()
+    _entry_from_other_thread = pyqtSignal(str, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self.show_context_menu)
+        self._entry_from_other_thread.connect(
+            self._insert_entry, Qt.ConnectionType.QueuedConnection)
+
+    def add_entry(self, text: str, max_rows: Optional[int] = None) -> None:
+        """Add an entry at the top; keep at most ``max_rows`` rows. Safe from any thread."""
+        if QThread.currentThread() is not self.thread():
+            self._entry_from_other_thread.emit(text, max_rows)
+            return
+        self._insert_entry(text, max_rows)
+
+    def _insert_entry(self, text: str, max_rows: Optional[int] = None) -> None:
+        item = QListWidgetItem(log_entry.collapsed(text))
+        item.setData(_LOG_ENTRY_ROLE, text)
+        self.insertItem(0, item)
+        if max_rows is not None:
+            while self.count() > max_rows:
+                self.takeItem(self.count() - 1)
+
+    def entry_text(self, item: QListWidgetItem) -> str:
+        """The full entry behind a row (its one-line form)."""
+        text = item.data(_LOG_ENTRY_ROLE)
+        return text if isinstance(text, str) else item.text()
+
+    def toggle_entry(self, item: QListWidgetItem) -> None:
+        text = self.entry_text(item)
+        if item.data(_LOG_OPEN_ROLE):
+            item.setData(_LOG_OPEN_ROLE, False)
+            item.setText(log_entry.collapsed(text))
+        else:
+            match = _LOG_TIME_PREFIX.match(text)
+            indent = " " * (match.end() if match else 4)
+            item.setData(_LOG_OPEN_ROLE, True)
+            item.setText(log_entry.expanded(text, indent))
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        super().mouseDoubleClickEvent(event)
+        item = self.itemAt(event.position().toPoint())
+        if item is None:
+            return
+        if log_entry.has_details(self.entry_text(item)):
+            self.toggle_entry(item)
+        else:
+            self.plain_row_activated.emit()
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         """Handle Ctrl+C to copy selected log entries"""
@@ -708,7 +768,7 @@ class CopyableLogListWidget(QListWidget):
 
         # Sort by row index to ensure consistent order
         sorted_items = sorted(selected_items, key=lambda item: self.row(item))
-        texts = [item.text() for item in sorted_items]
+        texts = [log_entry.as_text(self.entry_text(item)) for item in sorted_items]
         # Reverse to get chronological order (display is reverse chronological)
         texts = list(reversed(texts))
 

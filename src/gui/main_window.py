@@ -2704,15 +2704,11 @@ class BBDropGUI(QMainWindow):
 
             display = prefix + rest
 
-            # Prepend to top of list (newest first)
-            self.log_text.insertItem(0, display)
-
-            # Limit to 5000 items
-            if self.log_text.count() > 5000:
-                self.log_text.takeItem(5000)
+            # Prepend to top of list (newest first), keeping 5000 entries
+            self.log_text.add_entry(display, max_rows=5000)
         except Exception as e:
             # Fallback: add raw message if stripping fails
-            self.log_text.insertItem(0, message)
+            self.log_text.add_entry(message, max_rows=5000)
 
     def show_status_message(self, message: str, timeout: int = 2500):
         """

@@ -12,6 +12,7 @@ from PyQt6.QtCore import QSettings, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from datetime import datetime
 from typing import Optional
+import re
 import time
 
 from src.utils.format_utils import format_binary_size, format_binary_rate
@@ -1898,21 +1899,19 @@ class FileHostConfigDialog(QDialog):
             # Take only last 100 (most recent) and insert in reverse order (newest first)
             for line in matching_lines[-100:]:
                 # Strip log level prefixes and category tags for cleaner display
-                cleaned_line = line.replace("DEBUG: ", "").replace("[file_hosts] ", "")
-                self.log_list.insertItem(0, cleaned_line)  # Most recent at top
+                # (the level only where it sits, after the date and time, and the
+                # first tag, so an entry's details stay as written)
+                cleaned_line = re.sub(r"^(\S+ \S+ )DEBUG: ", r"\1", line, count=1)
+                cleaned_line = cleaned_line.replace("[file_hosts] ", "", 1)
+                self.log_list.add_entry(cleaned_line)  # Most recent at top
         except Exception:
             pass  # Silent fail if logging disabled
 
     def _add_log(self, level: str, message: str):
         """Add new log message from worker signal"""
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        # Replace escaped newlines with actual newlines for proper display
-        message = message.replace("\\n", "\n")
-        self.log_list.insertItem(0, f"{timestamp} {message}")
-
-        # Limit to 100 entries
-        while self.log_list.count() > 100:
-            self.log_list.takeItem(100)
+        # One line per entry; details open on double-click. Keep 100 entries.
+        self.log_list.add_entry(f"{timestamp} {message}", max_rows=100)
 
     def _connect_worker_signals(self):
         """Connect to worker signals (disconnects first to prevent duplicates).

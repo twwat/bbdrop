@@ -675,9 +675,10 @@ class LayoutManager(QObject):
         mw.log_text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         mw.log_text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
-        # Double-click to open popout viewer
+        # Double-click opens an entry's details in place; on a row without
+        # details it opens the popout viewer
         try:
-            mw.log_text.doubleClicked.connect(mw.open_log_viewer_popup)
+            mw.log_text.plain_row_activated.connect(mw.open_log_viewer_popup)
         except Exception as e:
             log(f"Exception in main_window: {e}", level="error", category="ui")
             raise

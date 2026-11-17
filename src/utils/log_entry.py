@@ -78,6 +78,28 @@ def split_entry(text: str) -> Tuple[str, list]:
     return parts[0], parts[1:]
 
 
+CLOSED = "▸"
+OPEN = "▾"
+
+
+def collapsed(text: str) -> str:
+    """The first line, with ▸ when there are details to open."""
+    first, details = split_entry(text)
+    return f"{first} {CLOSED}" if details else first
+
+
+def expanded(text: str, indent: str = "") -> str:
+    """The first line with ▾, then each detail on its own line after ``indent``."""
+    first, details = split_entry(text)
+    if not details:
+        return first
+    return "\n".join([f"{first} {OPEN}"] + [indent + d for d in details])
+
+
+def has_details(text: str) -> bool:
+    return bool(split_entry(text)[1])
+
+
 def as_text(text: str) -> str:
     """An entry with real line breaks (for Copy and the console)."""
     return text.replace(SEP, "\n")
