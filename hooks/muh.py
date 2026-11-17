@@ -107,8 +107,7 @@ class HostConfig:
 HOSTS = {
     "gofile": HostConfig(
         name="GoFile",
-        get_server="https://api.gofile.io/servers",
-        upload_endpoint="https://{server}.gofile.io/contents/uploadfile",
+        upload_endpoint="https://upload.gofile.io/uploadfile",
         method="POST",
         auth_type="bearer",
         file_field="file",
@@ -773,11 +772,6 @@ class MultiHostUploader:
             response = self.session.get(self.config.get_server, timeout=10)
             response.raise_for_status()
             data = response.json()
-
-            # GoFile: server name in nested structure
-            if self.host == "gofile":
-                server = data["data"]["server"]
-                return self.config.upload_endpoint.replace("{server}", server)
 
             # FileDot: full server URL returned
             if self.host == "filedot":
