@@ -48,7 +48,7 @@ pycurl exposes libcurl options that `requests` cannot provide:
   handle before `perform()`.
 
 All three pycurl-based image host clients (`TurboImageHostClient`,
-`PixhostClient`) and the `FileHostClient` (covering 9 file hosts) follow this
+`PixhostClient`) and the `FileHostClient` (covering 10 file hosts) follow this
 pattern. Each creates thread-local curl handles via `_get_thread_curl()` and
 reuses them across uploads within a gallery.
 

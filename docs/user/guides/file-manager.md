@@ -71,6 +71,12 @@ Use **right-click > Upload from URL** to submit a URL for the host to fetch dire
 
 Right-click a file and choose **Properties** to view and edit extended metadata including title, description, and content flags. When multiple files are selected, the diff view highlights fields that differ across the selection.
 
+### Gofile
+
+On a free Gofile account, the file manager shows **Needs Gofile Premium** instead of your files. With a Premium account, you can browse, rename, move, copy, delete, and create folders. The file manager has no trash or restore for Gofile, and it cannot upload from a URL. Deletes follow the recycle-bin setting in your Gofile account.
+
+The Premium file manager operations are not tested on a live Premium account yet.
+
 ---
 
 ## Keyboard Shortcuts
@@ -99,6 +105,7 @@ The file manager uses the same credentials as the upload workers. No separate lo
 | Filedot | Session cookie (web scraping) |
 | FileJoker | Session cookie (web scraping); uses the upload worker's login, so enable FileJoker in **File Hosts** settings first |
 | 1fichier | API key; works without the 1fichier upload worker running |
+| Gofile | Account token (the API key field); Premium account needed |
 
 ---
 
@@ -106,4 +113,4 @@ The file manager uses the same credentials as the upload workers. No separate lo
 
 - The file manager opens without blocking the main window — uploads keep running while you browse
 - On Filedot, folder navigation is not supported; all files appear in a flat list
-- RapidGator's trash and 1fichier's Trash are the only recoverable deletes — use them before removing files you might need back
+- RapidGator's trash, 1fichier's Trash, and Gofile's recycle bin (when it is switched on) are the recoverable deletes — use them before removing files you might need back

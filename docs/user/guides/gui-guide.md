@@ -80,7 +80,7 @@ Click **Settings** in the toolbar to open the settings dialog. Settings are orga
 |---------|------------------|
 | **General** | Storage location, auto-start/clear, appearance (theme, font size) |
 | **Image Hosts** | IMX.to and TurboImageHost — credentials, thumbnails, connection settings |
-| **File Hosts** | 9 file hosts — credentials, storage monitoring, auto-upload triggers |
+| **File Hosts** | 10 file hosts — credentials, storage monitoring, auto-upload triggers |
 | **Templates** | Create and edit BBCode templates |
 | **Image Scan** | Corruption checking, dimension sampling, exclusion patterns |
 | **Covers** | Cover photo detection rules and upload settings |
@@ -175,11 +175,11 @@ The file manager is a non-modal dialog — you can keep it open while uploading.
 | Operation | Hosts |
 |---|---|
 | Browse files and folders | All hosts |
-| Create folders | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier |
-| Rename files and folders | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier |
-| Move files | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier |
-| Copy files | RapidGator (full copy); Katfile, Filespace (clone/reference); 1fichier (files only) |
-| Delete files | All hosts |
+| Create folders | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier, Gofile (Premium) |
+| Rename files and folders | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier, Gofile (Premium) |
+| Move files | K2S family, RapidGator, Katfile, Filespace, FileJoker, 1fichier, Gofile (Premium) |
+| Copy files | RapidGator (full copy); Katfile, Filespace (clone/reference); 1fichier (files only); Gofile (Premium) |
+| Delete files | All hosts (Gofile: Premium only) |
 | Trash / restore | RapidGator; 1fichier (deleted files go to 1fichier's Trash; restore them on 1fichier's site) |
 | Remote URL upload | K2S family, RapidGator |
 | File properties | Filedot (extended metadata) |

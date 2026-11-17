@@ -6,7 +6,7 @@ In this tutorial, you enable a file host so that BBDrop automatically creates a 
 
 - BBDrop installed and running.
 - At least one image host configured and enabled (see [Setting Up IMX.to](imx-setup.md) or the [Quick Start](../getting-started/quick-start.md)).
-- An account on at least one file host. This tutorial uses **Keep2Share** as the example. The same steps apply to RapidGator, FileBoom, TezFiles, Filedot, FileJoker, Filespace, KatFile, and 1fichier --- though some hosts use username/password instead of an API key. FileJoker signs in with your account email as the username.
+- An account on at least one file host. This tutorial uses **Keep2Share** as the example. The same steps apply to RapidGator, FileBoom, TezFiles, Filedot, FileJoker, Filespace, KatFile, 1fichier, and Gofile --- though some hosts use username/password instead of an API key. FileJoker signs in with your account email as the username. Gofile uses an account token instead of an API key; see [Set up Gofile](#set-up-gofile).
 
 ## Step 1: Open the file host configuration
 
@@ -132,6 +132,37 @@ Each file host has its own trigger, set independently:
 | **Disabled** | Only when you right-click and manually trigger | Full manual control |
 
 You can mix triggers across hosts. For example, set Keep2Share to **On Completed** and RapidGator to **On Started** to stagger uploads.
+
+## Set up Gofile
+
+Gofile uses an account token instead of an API key. The token goes in the usual API key field of Gofile's settings. Open **Settings > File Hosts > Gofile** to reach them.
+
+If you already have a Gofile account:
+
+1. Go to gofile.io/myprofile and copy your token.
+2. In the **Credentials** section, paste the token into the API key field.
+3. Click **Test**.
+
+If you do not have a Gofile account:
+
+1. In the **Credentials** section, click **Create account…**, next to the API key field.
+2. Enter your email address, then click **Create account**. Gofile emails you a sign-in link.
+3. Open the email, right-click the sign-in link, and select **Copy link**.
+4. Paste the link into the dialog, then click **Done**. BBDrop checks the token with Gofile and saves it, the same as pressing **Apply**.
+
+!!! warning
+    If a token is already saved, BBDrop asks before it replaces the token. Galleries uploaded with the old account can no longer be deleted or scanned from BBDrop.
+
+!!! note
+    If the email address already has a Gofile account, use the sign-in link that Gofile emails you, or paste the token from gofile.io/myprofile.
+
+Keep these account details in mind:
+
+- Each upload gets its own folder and its own gofile.io/d/ link. Each part of a split archive does too.
+- Free accounts hold 10,000 items (files and folders). When the account is full, Gofile refuses uploads, and BBDrop shows a message that says so.
+- BBDrop shows no storage bar for Gofile, because Gofile reports no total. **Test** shows the account tier, the space used, and the item count, for example "Token accepted — Free account, 1.2 GiB in 40 of 10,000 items".
+- When Gofile asks BBDrop to slow down or blocks its requests, BBDrop sends nothing to Gofile for 5 minutes. Galleries queued for Gofile in that time fail with that message. Retry them afterwards. A refused token is not retried. Fix the token in Gofile's settings instead.
+- Deleting a file goes to Gofile's recycle bin if the recycle bin is switched on for your account. Otherwise, the delete is permanent.
 
 ## Next steps
 

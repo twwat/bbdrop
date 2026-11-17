@@ -168,9 +168,9 @@ CREATE TABLE galleries (
 
 ## Multi-Host Upload System
 
-**Description:** Upload galleries to 9 file hosting services simultaneously.
+**Description:** Upload galleries to 10 file hosting services simultaneously.
 
-### Supported File Hosts (9 Total)
+### Supported File Hosts (10 Total)
 
 #### 1. **Fileboom** (fboom.me)
 - **Authentication:** API Key (permanent token)
@@ -317,10 +317,25 @@ CREATE TABLE galleries (
 
 ---
 
+#### 10. **Gofile** (gofile.io)
+- **Authentication:** Account token from gofile.io/myprofile, entered in the API key field. Create an account from the **Create account…** button in Gofile's settings, or paste an existing token
+- **Max File Size:** Gofile publishes no per-file limit
+- **Items:** Free accounts hold 10,000 items (files and folders); past that, uploads are refused with a message saying so
+- **Storage:** No storage bar, because Gofile reports no total. **Test** shows the account tier, the space used, and the item count
+- **Upload:** Each upload, and each part of a split archive, gets its own folder and its own gofile.io/d/ link
+- **Features:**
+  - Rate limits: when Gofile asks BBDrop to slow down or blocks requests, BBDrop sends nothing to Gofile for 5 minutes; queued galleries fail with that message and can be retried afterwards. A refused token is not retried
+  - Delete goes to Gofile's recycle bin if it is switched on for the account; otherwise delete is permanent
+  - File manager (Premium only): browse, rename, move, copy, delete, and new folder. Free accounts see "Needs Gofile Premium". No trash or restore, and no remote upload. Not tested on a live Premium account yet
+  - Link scan (Premium only): one walk of the whole account, reused for 10 minutes. Free accounts skip the scan with the info line "Gofile: Needs Gofile Premium — link scan skipped". Not tested on a live Premium account yet
+  - An incomplete list from Gofile marks no gallery offline
+
+---
+
 ### Authentication Methods
 
 #### Method 1: API Key (Permanent Token)
-**Hosts:** Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier
+**Hosts:** Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier, Gofile
 
 **Advantages:**
 - No login required per session
@@ -738,7 +753,7 @@ python hooks/muh.py rapidgator "%z"
 
 ## File Host Integration
 
-**Description:** Comprehensive integration with 9 file hosting services.
+**Description:** Comprehensive integration with 10 file hosting services.
 
 ### Credential Management
 
@@ -785,7 +800,7 @@ encrypted = cipher.encrypt(b"username:password")
 - Custom API endpoints
 
 **Authentication Setup:**
-- API key input (Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier)
+- API key input (Fileboom, Keep2Share, Tezfiles, Katfile, 1fichier, Gofile)
 - Username/password format: `username:password`
 - Token TTL configuration
 
@@ -881,7 +896,7 @@ class TokenCache:
 
 **Architecture:**
 
-`FileHostClient` is a single concrete class that handles all 9 file hosts via configuration.
+`FileHostClient` is a single concrete class that handles all 10 file hosts via configuration.
 Each host's behavior (authentication method, upload protocol, endpoint URLs) is driven by
 per-host config dictionaries rather than separate subclasses.
 
@@ -1646,7 +1661,7 @@ LOG_LEVELS = {
 
 **Description:** In-app browser for managing files stored on remote file hosts. Accessible via **Tools > File Manager** or the **File Manager** button in the quick settings panel. Non-modal — stays open while uploads run.
 
-**Supported Hosts:** K2S / TezFiles / FileBoom, RapidGator, Katfile, Filespace, Filedot, FileJoker, 1fichier
+**Supported Hosts:** K2S / TezFiles / FileBoom, RapidGator, Katfile, Filespace, Filedot, FileJoker, 1fichier, Gofile (Premium accounts only)
 
 **Operations by Host:**
 
@@ -1659,6 +1674,8 @@ LOG_LEVELS = {
 | Copy | — | Yes | Clone | Clone | — | — | Files only |
 | Delete | Yes | Yes | Yes | Yes | Yes | Yes | Yes (to Trash) |
 | Trash / restore | — | Yes | — | — | — | — | Restore on 1fichier's site (30 days) |
+
+**Gofile (Premium accounts only):** browse, rename, move, copy, delete, and new folder. No trash or restore in BBDrop, and no remote upload. Free accounts see "Needs Gofile Premium". Not tested on a live Premium account yet.
 | Remote URL upload | Yes | Yes | — | — | — | — | — |
 | File properties | — | — | — | — | Yes | — | — |
 

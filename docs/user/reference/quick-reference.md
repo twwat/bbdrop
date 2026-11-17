@@ -105,6 +105,7 @@ python bbdrop.py /path/to/folder --content-type 1
 | Filedot | Session | Supported |
 | FileJoker | Session | Supported |
 | Filespace | Session | Supported |
+| Gofile | Account token | Supported |
 | Katfile | API Key | Supported |
 | Keep2Share | API Key | Supported |
 | Rapidgator | Token Login | Supported |

@@ -6,7 +6,7 @@ File hosts let you distribute compressed archives of your galleries for download
 
 ## Available Hosts
 
-Nine file hosts are available: **RapidGator**, **FileBoom**, **Keep2Share**, **TezFiles**, **Filedot**, **FileJoker**, **Filespace**, **KatFile**, and **1fichier**. All require credentials. 1fichier uses an API key instead of a username and password.
+Ten file hosts are available: **RapidGator**, **FileBoom**, **Keep2Share**, **TezFiles**, **Filedot**, **FileJoker**, **Filespace**, **KatFile**, **1fichier**, and **Gofile**. All require credentials. 1fichier uses an API key instead of a username and password.
 
 ## Setting Up a File Host
 
@@ -45,9 +45,19 @@ If 1fichier rejects the key, BBDrop shows "API key rejected — check it in 1fic
 
 1fichier limits each file to 300 GB, which is the host's default **Max file size**. BBDrop splits a gallery archive only when you turn on **Enable split archives** in **Settings > Archive**. To split only archives that exceed the host's limit, set **Split mode** to **Only when exceeding host's file size limit**. A single file larger than the host's **Max file size** is split automatically, whatever the split setting. An upload must finish within 4 hours, which is 1fichier's limit.
 
+### Setting up Gofile
+
+Gofile uses an account token, which goes in the API key field. For how to get a token, or how to create a Gofile account from BBDrop, see [Set up Gofile](../tutorials/file-host-setup.md#set-up-gofile).
+
+Each upload, and each part of a split archive, gets its own folder and its own gofile.io/d/ link. Free accounts hold 10,000 items (files and folders). When the account is full, Gofile refuses uploads, and BBDrop shows a message that says so. Gofile publishes no per-file size limit.
+
+When Gofile asks BBDrop to slow down or blocks its requests, BBDrop sends nothing to Gofile for 5 minutes. Galleries queued for Gofile in that time fail with that message, so retry them afterwards. A refused token is not retried. Fix the token in Gofile's settings instead.
+
 ### Storage Monitoring
 
 The configuration dialog shows a storage bar with used and available space. This updates automatically when the host is active.
+
+Gofile reports no total, so BBDrop shows no storage bar for Gofile. Its **Test** result shows the account tier, the space used, and the item count.
 
 ## Auto-Upload Triggers
 
