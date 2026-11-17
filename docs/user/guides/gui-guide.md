@@ -33,7 +33,11 @@ Shows all available image and file hosts with their status. Right-click a host t
 
 ### Log panel
 
-Real-time upload messages. Filter by category or severity in **Settings → Logs**. Double-click any line to open the full Log Viewer.
+Real-time upload messages, one line per event: who it's about (a host, `Scan` or `Queue`), a mark (`↑` started, `✓` done, `↻` retrying, `⚠` done with problems, `✗` failed), the gallery's `#` number and name, and a short note when needed. For example, `Katfile: ✗ #1555 Set name — 403 Forbidden`.
+
+A line ending in `▸` has details: double-click it to open them underneath (the marker becomes `▾`), and again to close them. Details hold everything else, such as size, speed, link, file name and the host's full answer. Double-click a line without details to open the full Log Viewer, where selecting a row opens its details. Copying a line (Ctrl+C) copies it with its details. Each host's own log in its settings works the same way.
+
+Filter by category or severity in **Settings → Logs**.
 
 ### Current Tab Progress, Info, and Speed panels
 
