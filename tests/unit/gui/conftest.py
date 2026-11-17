@@ -225,6 +225,13 @@ def auto_shutdown_bbdrop_windows():
     """Auto-shutdown any BBDropGUI instances after each test to prevent
     background threads from crashing xdist workers."""
     yield
+    # No main window module loaded means no BBDropGUI can exist. Importing it
+    # here would load main_window and everything it imports while a test's
+    # monkeypatches (e.g. a fake QSettings) are still active, and those
+    # modules would keep the fake for the rest of the run.
+    import sys
+    if 'src.gui.main_window' not in sys.modules:
+        return
     try:
         from src.gui.main_window import BBDropGUI
         from PyQt6.QtWidgets import QApplication
