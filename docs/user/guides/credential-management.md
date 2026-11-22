@@ -111,12 +111,13 @@ BBDrop handles four types of credentials, each with different authentication met
 - **Format:** `username:password`
 - **Session Expiry:** 1 hour (auto-refresh on next upload)
 - **CAPTCHA:** Filedot uses visual CAPTCHA (solved automatically by BBDrop)
+- **FileJoker picture captcha:** solved automatically when FileJoker asks for it at login; if FileJoker refuses the answer, the log shows "captcha required"
 
 **Setup:**
 1. Open **Settings → File Hosts → [Host]**
 2. Enter credentials as: `username:password`
 3. Click **Test Connection**
-4. If CAPTCHA required (Filedot), BBDrop solves it automatically
+4. If CAPTCHA required (Filedot, or FileJoker's picture captcha), BBDrop solves it automatically
 5. Session cookies are cached for future uploads
 
 ---
@@ -389,6 +390,8 @@ If you change your password on a file host:
 2. Try again (sometimes CAPTCHA images fail to load)
 3. Temporarily disable Filedot in Settings
 4. Try another file host
+
+**Log shows "captcha required" (FileJoker):** FileJoker's picture captcha is solved automatically, but FileJoker refused the answer or BBDrop could not read the picture. Try again, or try another file host.
 
 ---
 

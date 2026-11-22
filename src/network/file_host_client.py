@@ -27,6 +27,7 @@ from src.utils.format_utils import parse_size
 from src.utils.log_entry import WARN, entry
 from src.utils.paths import read_advanced_setting
 from src.network.hosts import get_adapter, supports_delete, supports_user_info
+from src.network.captcha.xcaptcha import count_sides, parse_challenge, solve
 
 if TYPE_CHECKING:
     from src.network.hosts.base import FileHostAdapter
@@ -723,14 +724,7 @@ class FileHostClient:
         login_url = get_response.effective_url
 
         # Extract cookies from GET request
-        headers = get_response.header_text
-        for line in headers.split('\r\n'):
-            if line.lower().startswith('set-cookie:'):
-                cookie = line.split(':', 1)[1].strip()
-                cookie_parts = cookie.split(';')[0]
-                if '=' in cookie_parts:
-                    name, value = cookie_parts.split('=', 1)
-                    self.cookie_jar[name] = value
+        self._store_set_cookies(get_response.header_text)
 
         # Extract ALL hidden fields from login form
         page_html = get_response.body.decode('utf-8', errors='ignore')
@@ -784,24 +778,84 @@ class FileHostClient:
 
         # Step 2: Build login data, starting with hidden fields
         login_data = hidden_fields.copy()  # Start with all hidden fields (token, rand, etc.)
-        
+
         # Override with configured login fields
-        for field, template in self.config.login_fields.items():
-            value = template.replace("{username}", username).replace("{password}", password)
-            login_data[field] = value
-        
+        configured_fields = {
+            field: template.replace("{username}", username).replace("{password}", password)
+            for field, template in self.config.login_fields.items()
+        }
+        login_data.update(configured_fields)
+
         # Add captcha if extracted
         if captcha_code:
             login_data[self.config.captcha_field] = captcha_code
 
         # Step 3: POST login credentials
+        post_response = self._post_login(login_url, login_data, login_url)
+
+        # Cookies first: a host that wants a captcha sets one (FileJoker: "msg")
+        # that the answer has to be sent back with.
+        self._store_set_cookies(post_response.header_text)
+
+        # A host that wants a captcha answers with its captcha page, which
+        # would otherwise pass as a session. FileJoker's picture captcha is
+        # answered once; anything else, or a refused answer, is a failed login.
+        if self._login_wants_captcha(post_response):
+            answer = self._answer_xcaptcha(post_response)
+            if answer is None:
+                raise ValueError(self._CAPTCHA_REQUIRED.format(url=post_response.effective_url))
+
+            # The same URL as the first POST, never a form action read from
+            # the captcha page.
+            captcha_page = post_response
+            captcha_data = _hidden_inputs(captcha_page.body.decode('utf-8', errors='ignore'))
+            captcha_data.update(configured_fields)
+            captcha_data["g-recaptcha-response"] = answer
+            cookies_before = dict(self.cookie_jar)
+
+            post_response = self._post_login(login_url, captcha_data, captcha_page.effective_url)
+            if self._login_wants_captcha(post_response):
+                raise ValueError(self._CAPTCHA_REQUIRED.format(url=post_response.effective_url))
+            self._store_set_cookies(post_response.header_text)
+            # The first POST's cookie (msg) is already in the jar and is no
+            # session: the answer has to bring a cookie that is new or changed.
+            if self.cookie_jar == cookies_before:
+                raise ValueError("Login failed: No session cookies received")
+
+        if not self.cookie_jar:
+            raise ValueError("Login failed: No session cookies received")
+
+        # Stamp the session age so _is_token_stale() can fire. Cookie-path
+        # hosts (FileSpace) never scrape a sess_id, so this is their only
+        # chance to record when the session began.
+        with self._token_lock:
+            self._session_token_timestamp = time.time()
+
+    _CAPTCHA_REQUIRED = (
+        "Login failed: the login page asks for a captcha, which BBDrop "
+        "can't answer yet ({url})")
+
+    def _store_set_cookies(self, header_text: str) -> None:
+        """Put every Set-Cookie of a response's headers into the cookie jar."""
+        for line in header_text.split('\r\n'):
+            if line.lower().startswith('set-cookie:'):
+                cookie = line.split(':', 1)[1].strip()
+                cookie_parts = cookie.split(';')[0]
+                if '=' in cookie_parts:
+                    name, value = cookie_parts.split('=', 1)
+                    self.cookie_jar[name] = value
+
+    def _post_login(self, login_url: str, login_data: Dict[str, str],
+                    referer: str) -> "_Response":
+        """POST the login form, following same-site redirects, with the
+        jar's cookies as they are now. Raises on a status other than 200/302."""
         post_fields = "&".join(f"{k}={quote(v)}" for k, v in login_data.items())
         post_header_list = [
             "Content-Type: application/x-www-form-urlencoded",
             f"User-Agent: {_CHROME_UA}",
-            f"Referer: {login_url}"
+            f"Referer: {referer}"
         ]
-        # Send cookies from GET request
+        # Send cookies gathered so far
         cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookie_jar.items())
 
         def post_setup(curl, hop_url, as_get):
@@ -824,32 +878,65 @@ class FileHostClient:
             if 'cloudflare' in body.lower() or 'cf-browser-verification' in body.lower() or 'challenge-platform' in body.lower():
                 raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
             raise ValueError(f"Login failed with status {response_code}")
+        return post_response
 
-        # A host that wants a captcha answers with a cookie (FileJoker: "msg")
-        # and its captcha page, which would otherwise pass as a session.
-        if self._login_wants_captcha(post_response):
-            raise ValueError(
-                "Login failed: the login page asks for a captcha, which BBDrop "
-                f"can't answer yet ({post_response.effective_url})")
+    def _answer_xcaptcha(self, page: "_Response") -> Optional[str]:
+        """Solve FileJoker's picture captcha on ``page``.
 
-        # Extract cookies from POST response
-        headers = post_response.header_text
-        for line in headers.split('\r\n'):
-            if line.lower().startswith('set-cookie:'):
-                cookie = line.split(':', 1)[1].strip()
-                cookie_parts = cookie.split(';')[0]
-                if '=' in cookie_parts:
-                    name, value = cookie_parts.split('=', 1)
-                    self.cookie_jar[name] = value
+        Returns the ``g-recaptcha-response`` value, or None when the page has
+        no such captcha, the script or pictures cannot be fetched or read, or
+        no answer can be decided. Nothing but the captcha page's own scheme and
+        host is ever fetched. The reason for a None goes to the debug log.
+        """
+        def give_up(reason: str) -> None:
+            if self._log_callback:
+                self._log_callback(f"Login captcha not answered: {reason}", "debug")
+            return None
 
-        if not self.cookie_jar:
-            raise ValueError("Login failed: No session cookies received")
+        if "/xcaptcha/" not in page.body.decode('utf-8', errors='ignore'):
+            return give_up("no xcaptcha")
 
-        # Stamp the session age so _is_token_stale() can fire. Cookie-path
-        # hosts (FileSpace) never scrape a sess_id, so this is their only
-        # chance to record when the session began.
-        with self._token_lock:
-            self._session_token_timestamp = time.time()
+        page_url = page.effective_url
+        origin = urlparse(page_url)
+
+        def fetch(url: str) -> bytes:
+            status, _headers, body = self.request(
+                "GET", url, reauth=False, count_bandwidth=False, timeout=10)
+            if status != 200:
+                raise ValueError(f"HTTP {status}")
+            return body
+
+        try:
+            script = fetch(urljoin(page_url, "/xcaptcha/api.js")).decode('utf-8', errors='ignore')
+        except Exception as e:
+            return give_up(f"fetch failed: {e}")
+        challenge = parse_challenge(script)
+        if challenge is None:
+            return give_up("script not understood")
+
+        urls = [urljoin(page_url, url)
+                for url in (challenge.example_url, *(url for url, _val in challenge.pictures))]
+        for url in urls:
+            parts = urlparse(url)
+            if (parts.scheme, parts.netloc.lower()) != (origin.scheme, origin.netloc.lower()):
+                return give_up("foreign URL")
+
+        try:
+            example = fetch(urls[0])
+            pictures = [(fetch(url), val)
+                        for url, (_path, val) in zip(urls[1:], challenge.pictures)]
+        except Exception as e:
+            return give_up(f"fetch failed: {e}")
+
+        vals = solve(example, pictures)
+        if not vals:
+            return give_up("could not decide")
+        if self._log_callback:
+            sides = count_sides(example)
+            self._log_callback(
+                f"Solved login captcha: {len(vals)} of {len(pictures)} "
+                f"({'circle' if sides == 0 else sides} sides)", "debug")
+        return f"{challenge.challenge_id}_" + "-".join(vals)
 
     def _login_wants_captcha(self, response: "_Response") -> bool:
         """True when the login answer is a captcha: a ``captcha`` URL, or the

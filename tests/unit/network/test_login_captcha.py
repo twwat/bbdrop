@@ -7,14 +7,21 @@ itself logged out, and logging in again seconds later got a 503.
 """
 
 import json
-from unittest.mock import patch
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.parse import quote, urljoin
 
+import pycurl
 import pytest
+from PIL import Image
 
 from src.core.file_host_config import HostConfig
 from src.network import file_host_client as fhc
+from src.network.captcha.xcaptcha import parse_challenge
 from src.utils.log_entry import short_reason
-from tests.unit.network.test_file_host_domain_move import build_client, make_handle
+from tests.unit.network.test_file_host_domain_move import (
+    build_client, make_handle, url_of)
 
 pytestmark = pytest.mark.unit
 
@@ -32,6 +39,93 @@ CAPTCHA_WIDGET = (
     b'<script src="https://filejoker.net/xcaptcha/api.js" async defer></script>'
     b'<div class="g-recaptcha" data-callback="imNotARobot" data-sitekey="d1d53ad768bbEskdfm32Mal"></div>'
 )
+
+SITE = "https://filejoker.net"
+CAPTCHA_URL = SITE + "/login&captcha"
+REFUSED_URL = SITE + "/login&captcha&r=2"
+CAPTCHA_MESSAGE = (
+    "Login failed: the login page asks for a captcha, which BBDrop can't answer yet"
+    " ({url})")
+
+# The fixture challenge the solved-flow tests replay: 12 pictures (6 of them
+# the answer) plus the example, so 13 PNG GETs.
+FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "fixtures" / "xcaptcha"
+CHALLENGE_ID = "01f1dcda9296"
+API_JS = (FIXTURE_ROOT / CHALLENGE_ID / "api.js").read_text(encoding="utf-8")
+CHALLENGE = parse_challenge(API_JS)
+ANSWER = json.loads((FIXTURE_ROOT / "labels.json").read_text(encoding="utf-8"))[CHALLENGE_ID]["answer"]
+PNG_URLS = [urljoin(CAPTCHA_URL, u) for u in (CHALLENGE.example_url, *(u for u, _ in CHALLENGE.pictures))]
+API_URL = SITE + "/xcaptcha/api.js"
+assert len(PNG_URLS) == 13 and ANSWER
+
+_BLANK = BytesIO()
+Image.new("RGB", (40, 40), (255, 255, 255)).save(_BLANK, "PNG")
+BLANK_PNG = _BLANK.getvalue()
+
+SET_MSG = b"HTTP/1.1 302 Found\r\nSet-Cookie: msg=x; path=/\r\n\r\n"
+SET_SESSION = b"HTTP/1.1 302 Found\r\nSet-Cookie: xfss=abc; path=/\r\n\r\n"
+
+
+def make_url_handle(bodies_by_url):
+    """A pycurl.Curl stand-in that answers by the URL set on it, not by the
+    order it was made in. A value is a body (status 200) or (status, body);
+    a URL that is not listed answers 404."""
+    curl = MagicMock()
+
+    def _answer():
+        url = url_of(curl)
+        value = bodies_by_url.get(url, (404, b""))
+        return value if isinstance(value, tuple) else (200, value)
+
+    def _getinfo(option):
+        if option == pycurl.RESPONSE_CODE:
+            return _answer()[0]
+        return None
+
+    def _perform():
+        for call_item in curl.setopt.call_args_list:
+            if call_item[0][0] == pycurl.WRITEDATA:
+                call_item[0][1].write(_answer()[1])
+
+    curl.getinfo.side_effect = _getinfo
+    curl.perform.side_effect = _perform
+    return curl
+
+
+def captcha_bodies(*, blank=False, api_js=None):
+    bodies = {API_URL: (API_JS if api_js is None else api_js).encode()}
+    for url in PNG_URLS:
+        bodies[url] = BLANK_PNG if blank else (FIXTURE_ROOT / CHALLENGE_ID / Path(url).name).read_bytes()
+    return bodies
+
+
+def opening_handles():
+    """Login GET, POST (302 to the captcha page, setting msg), captcha page GET:
+    3 handles."""
+    return [
+        make_handle(200, body=LOGIN_PAGE % b""),
+        make_handle(302, headers=SET_MSG, redirect_url=CAPTCHA_URL),
+        make_handle(200, body=LOGIN_PAGE % CAPTCHA_WIDGET),
+    ]
+
+
+def solving_handles(**kwargs):
+    """api.js GET plus the 13 PNG GETs: 14 handles."""
+    bodies = captcha_bodies(**kwargs)
+    return [make_url_handle(bodies) for _ in range(1 + len(PNG_URLS))]
+
+
+def post_fields(handle):
+    return option_of(handle, pycurl.POSTFIELDS)
+
+
+def option_of(handle, option):
+    return next(c[0][1] for c in handle.setopt.call_args_list if c[0][0] == option)
+
+
+def post_count(handles):
+    return sum(1 for h in handles
+               if any(c[0][0] == pycurl.POST for c in h.setopt.call_args_list))
 
 
 @pytest.fixture(autouse=True)
@@ -54,12 +148,14 @@ def test_captcha_answer_is_a_failed_login(mock_curl, filejoker_config):
         302, headers=b"HTTP/1.1 302 Found\r\nSet-Cookie: msg=x; path=/\r\n\r\n",
         redirect_url="https://filejoker.net/login&captcha")
     captcha_page = make_handle(200, body=LOGIN_PAGE % CAPTCHA_WIDGET)
-    mock_curl.side_effect = [page, bounce, captcha_page]
+    api_js = make_url_handle({API_URL: (404, b"")})
+    mock_curl.side_effect = [page, bounce, captcha_page, api_js]
 
     client = build_client(filejoker_config)
     with pytest.raises(ValueError) as caught:
         client._login_session_based("me@example.com:pass")
 
+    assert mock_curl.call_count == 4  # login GET, POST, captcha page, api.js (404)
     assert str(caught.value) == (
         "Login failed: the login page asks for a captcha, which BBDrop can't answer yet"
         " (https://filejoker.net/login&captcha)")
@@ -102,11 +198,14 @@ def test_captcha_widget_on_login_page_is_a_failed_login(mock_curl, filejoker_con
     """Landing back on the login page with a captcha, without '&captcha' in the URL."""
     page = make_handle(200, body=LOGIN_PAGE % b"")
     answer = make_handle(200, body=LOGIN_PAGE % CAPTCHA_WIDGET)
-    mock_curl.side_effect = [page, answer]
+    api_js = make_url_handle({API_URL: (404, b"")})
+    mock_curl.side_effect = [page, answer, api_js]
 
     client = build_client(filejoker_config)
     with pytest.raises(ValueError, match="asks for a captcha"):
         client._login_session_based("me@example.com:pass")
+
+    assert mock_curl.call_count == 3  # login GET, POST, api.js (404)
 
 
 @patch("src.network.file_host_client.pycurl.Curl")
@@ -122,3 +221,137 @@ def test_normal_login_still_works(mock_curl, filejoker_config):
     client._login_session_based("me@example.com:pass")
 
     assert client.cookie_jar == {"xfss": "abc"}
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_captcha_is_solved_and_login_reposted(mock_curl, filejoker_config):
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=SET_SESSION, redirect_url=SITE + "/files"),
+        make_handle(200, body=b'<a href="/logout">Logout</a>'),
+    ]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    client._login_session_based("me@example.com:pass")
+
+    # login GET + POST + captcha page + api.js + 13 PNGs + re-POST + /files
+    assert mock_curl.call_count == 19
+    assert client.cookie_jar["xfss"] == "abc"
+    assert url_of(handles[3]) == SITE + "/xcaptcha/api.js"
+    repost = handles[17]
+    assert url_of(repost) == SITE + "/login"
+    fields = post_fields(repost)
+    answer = quote(f"{CHALLENGE_ID}_" + "-".join(ANSWER))
+    assert f"g-recaptcha-response={answer}" in fields
+    assert "op=login" in fields
+    assert f"email={quote('me@example.com')}" in fields
+    assert "password=pass" in fields
+    assert "msg=" in option_of(repost, pycurl.COOKIE)
+    assert f"Referer: {CAPTCHA_URL}" in option_of(repost, pycurl.HTTPHEADER)
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_refused_answer_is_one_extra_post(mock_curl, filejoker_config):
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=SET_MSG, redirect_url=REFUSED_URL),
+        make_handle(200, body=LOGIN_PAGE % CAPTCHA_WIDGET),
+    ]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    # login GET + POST + captcha page + api.js + 13 PNGs + re-POST + its page
+    assert mock_curl.call_count == 19
+    assert str(caught.value) == CAPTCHA_MESSAGE.format(url=REFUSED_URL)
+    assert post_count(handles) == 2
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_repost_without_new_session_cookie_fails(mock_curl, filejoker_config):
+    """The first POST left a msg cookie in the jar; a re-POST that sets nothing
+    new is not a session."""
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(200, body=b"<html>home</html>"),
+    ]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError, match="Login failed: No session cookies received"):
+        client._login_session_based("me@example.com:pass")
+
+    # login GET + POST + captcha page + api.js + 13 PNGs + re-POST
+    assert mock_curl.call_count == 18
+    assert client.cookie_jar == {"msg": "x"}
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_unsolvable_captcha_sends_no_extra_post(mock_curl, filejoker_config):
+    handles = [*opening_handles(), *solving_handles(blank=True)]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    # login GET + POST + captcha page + api.js + 13 blank PNGs
+    assert mock_curl.call_count == 17
+    assert str(caught.value) == CAPTCHA_MESSAGE.format(url=CAPTCHA_URL)
+    assert post_count(handles) == 1
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_changed_script_sends_no_extra_post(mock_curl, filejoker_config):
+    handles = [*opening_handles(), make_url_handle({API_URL: b""})]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    assert mock_curl.call_count == 4  # login GET, POST, captcha page, api.js
+    assert str(caught.value) == CAPTCHA_MESSAGE.format(url=CAPTCHA_URL)
+    assert post_count(handles) == 1
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_foreign_picture_url_is_not_fetched(mock_curl, filejoker_config):
+    first_url = CHALLENGE.pictures[0][0]
+    js = API_JS.replace(first_url, "https://cdn.example/x.png", 1)
+    assert js != API_JS
+    handles = [*opening_handles(), make_url_handle(captcha_bodies(api_js=js))]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    assert mock_curl.call_count == 4  # login GET, POST, captcha page, api.js
+    assert not any("cdn.example" in url_of(h) for h in handles)
+    assert str(caught.value) == CAPTCHA_MESSAGE.format(url=CAPTCHA_URL)
+    assert post_count(handles) == 1
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_other_captcha_unchanged(mock_curl, filejoker_config):
+    other = LOGIN_PAGE % b'<div class="g-recaptcha" data-sitekey="k"></div>'
+    handles = [
+        make_handle(200, body=LOGIN_PAGE % b""),
+        make_handle(302, headers=SET_MSG, redirect_url=CAPTCHA_URL),
+        make_handle(200, body=other),
+    ]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    assert mock_curl.call_count == 3  # login GET, POST, captcha page
+    assert str(caught.value) == CAPTCHA_MESSAGE.format(url=CAPTCHA_URL)
