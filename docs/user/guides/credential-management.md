@@ -391,7 +391,9 @@ If you change your password on a file host:
 3. Temporarily disable Filedot in Settings
 4. Try another file host
 
-**Log shows "captcha required" (FileJoker):** FileJoker's picture captcha is solved automatically, but FileJoker refused the answer or BBDrop could not read the picture. Try again, or try another file host.
+### CAPTCHA Solving Failed (FileJoker)
+
+**Log shows "captcha required":** FileJoker's picture captcha is solved automatically, but FileJoker refused the answer or BBDrop could not read the picture. Try again, or try another file host.
 
 ---
 

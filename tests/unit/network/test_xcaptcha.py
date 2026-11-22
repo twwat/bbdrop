@@ -84,7 +84,8 @@ def test_parse_changed_script_is_none():
     assert parse_challenge(no_example) is None
 
 
-# Smallest shape across the 171 saved pictures: the mean distance from the
+# Smallest shape across the saved pictures (171 files, but only 105 distinct
+# PNGs, and only 1 challenge has a circle example): the mean distance from the
 # centroid to the edge, measured as 8.04 px (rounded down). The synthetic
 # shapes below are drawn at least this small so the solver is tested on the
 # hardest size it has met.
@@ -223,3 +224,27 @@ def test_solve_keeps_input_order_and_no_match_is_empty():
     assert solve(_shape_png(3, 22, 17), pictures) == ["t1", "t2"]
     assert solve(_shape_png(0, 12), pictures) == ["c"]
     assert solve(_shape_png(6, 22), pictures) == []
+
+
+# 7- and 8-gons are ranked but never answered: a regular octagon is too close
+# to a circle (and to a 4-gon) to count, and a wrong answer is worse than none.
+# Rotation 22 and 23 degrees are left out: an octagon drawn that way has a
+# radial spread under CIRCLE_MAX and reads as a circle (0), a known limit.
+@pytest.mark.parametrize("rotation", [0, 7, 13, 17, 30, 45])
+@pytest.mark.parametrize("radius", [12, 20])
+@pytest.mark.parametrize("sides", [7, 8])
+def test_seven_and_eight_sides_give_no_answer(sides, radius, rotation):
+    assert count_sides(_shape_png(sides, radius, rotation)) is None
+
+
+def test_solve_with_an_octagon_among_the_pictures_is_empty():
+    pictures = [(_shape_png(6, 20), "hex"), (_shape_png(8, 20), "oct")]
+
+    assert solve(_shape_png(6, 12), pictures) == []
+
+
+def test_unclear_polygon_is_none():
+    # A hexagon of radius 7 at 9 degrees: its spread is a polygon's (0.215) but
+    # the 6th harmonic beats the runner-up by only 1.16, under HARMONIC_MARGIN,
+    # so this exercises the harmonic-margin refusal.
+    assert count_sides(_shape_png(6, 7, 9)) is None

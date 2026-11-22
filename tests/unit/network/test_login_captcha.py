@@ -293,6 +293,67 @@ def test_repost_without_new_session_cookie_fails(mock_curl, filejoker_config):
 
 
 @patch("src.network.file_host_client.pycurl.Curl")
+def test_refusal_that_resets_msg_is_not_a_session(mock_curl, filejoker_config):
+    """A refusal that only re-sets the flash cookie (msg) the first POST already
+    set, and lands on a page that is neither the captcha nor the login page,
+    must not pass as a session."""
+    refusal = b"HTTP/1.1 302 Found\r\nSet-Cookie: msg=Wrong; path=/\r\n\r\n"
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=refusal, redirect_url=SITE + "/"),
+        make_handle(200, body=b"<html>home</html>"),
+    ]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    # login GET + POST + captcha page + api.js + 13 PNGs + re-POST + its redirect target
+    assert mock_curl.call_count == 19
+    assert str(caught.value) == "Login failed: No session cookies received"
+    assert post_count(handles) == 2
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_picture_url_that_cannot_be_built_is_a_captcha_refusal(mock_curl, filejoker_config):
+    """A script whose picture URL is not a URL gives the captcha message, not
+    an unrelated ValueError the worker might retry."""
+    first_url = CHALLENGE.pictures[0][0]
+    js = API_JS.replace(first_url, "http://[::1/x.png", 1)
+    assert js != API_JS
+    handles = [*opening_handles(), make_url_handle(captcha_bodies(api_js=js))]
+    mock_curl.side_effect = handles
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    assert mock_curl.call_count == 4  # login GET, POST, captcha page, api.js
+    assert str(caught.value) == CAPTCHA_MESSAGE.format(url=CAPTCHA_URL)
+    assert post_count(handles) == 1
+
+
+@pytest.mark.parametrize("sides, text", [(0, "(circle)"), (4, "(4 sides)")])
+def test_solved_debug_line_names_the_shape(filejoker_config, sides, text):
+    client = build_client(filejoker_config)
+    lines = []
+    client._log_callback = lambda message, level: lines.append(message)
+    page = MagicMock(effective_url=CAPTCHA_URL, body=b"/xcaptcha/")
+    with patch.object(fhc, "parse_challenge", return_value=CHALLENGE), \
+            patch.object(fhc, "solve", return_value=["v1"]), \
+            patch.object(fhc, "count_sides", return_value=sides), \
+            patch.object(client, "request", return_value=(200, {}, b"x")):
+        answer = client._answer_xcaptcha(page)
+
+    assert answer == f"{CHALLENGE.challenge_id}_v1"
+    solved = [line for line in lines if line.startswith("Solved login captcha")]
+    assert len(solved) == 1 and solved[0].endswith(text)
+    assert "circle sides" not in solved[0]
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
 def test_unsolvable_captcha_sends_no_extra_post(mock_curl, filejoker_config):
     handles = [*opening_handles(), *solving_handles(blank=True)]
     mock_curl.side_effect = handles

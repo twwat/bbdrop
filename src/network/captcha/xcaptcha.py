@@ -48,6 +48,9 @@ HARMONIC_MARGIN = 1.5
 
 _MIN_SIDES = 3
 _MAX_SIDES = 8
+# Counts above this are ranked (so 7 and 8 can win over a smaller count) but
+# never returned.
+_MAX_ANSWER_SIDES = 6
 _ANGLE_BINS = 180
 # Fewest occupied angle bins for a profile to mean anything (a tiny shape has
 # only about 40 edge pixels, so most of the 180 bins are empty and interpolated).
@@ -182,8 +185,11 @@ def _harmonics(profile) -> dict[int, float]:
 def count_sides(png: bytes) -> Optional[int]:
     """Count the sides of the shape in a captcha picture.
 
-    Returns 0 for a circle, 3 to 8 for a polygon, and None when the picture is
-    not a size we read, has no shape, or the shape is not clearly either.
+    Returns 0 for a circle, 3 to 6 for a polygon, and None when the picture is
+    not a size we read, has no shape, the shape is not clearly either, or its
+    outline reads as 7 or 8 sides. 7 and 8 are ranked only so that they can
+    outvote the smaller counts; a regular octagon is too close to a circle or
+    a square to answer, and a wrong answer is worse than none.
     """
     loaded = _load_boundary(png)
     if loaded is None:
@@ -199,6 +205,8 @@ def count_sides(png: bytes) -> Optional[int]:
     ranked = sorted(_harmonics(profile).items(), key=lambda item: item[1], reverse=True)
     (sides, best), (_other, runner_up) = ranked[0], ranked[1]
     if best < runner_up * HARMONIC_MARGIN:
+        return None
+    if sides > _MAX_ANSWER_SIDES:
         return None
     return sides
 

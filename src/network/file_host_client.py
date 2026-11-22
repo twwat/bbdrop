@@ -812,14 +812,17 @@ class FileHostClient:
             captcha_data.update(configured_fields)
             captcha_data["g-recaptcha-response"] = answer
             cookies_before = dict(self.cookie_jar)
+            first_post_names = set(self._set_cookies(post_response.header_text))
 
             post_response = self._post_login(login_url, captcha_data, captcha_page.effective_url)
             if self._login_wants_captcha(post_response):
                 raise ValueError(self._CAPTCHA_REQUIRED.format(url=post_response.effective_url))
             self._store_set_cookies(post_response.header_text)
-            # The first POST's cookie (msg) is already in the jar and is no
-            # session: the answer has to bring a cookie that is new or changed.
-            if self.cookie_jar == cookies_before:
+            # The cookies the first POST set (msg) are no session, even when a
+            # refusal sets them again to new text: the answer has to bring a
+            # new or changed cookie of another name.
+            if not any(name not in first_post_names and cookies_before.get(name) != value
+                       for name, value in self.cookie_jar.items()):
                 raise ValueError("Login failed: No session cookies received")
 
         if not self.cookie_jar:
@@ -835,15 +838,22 @@ class FileHostClient:
         "Login failed: the login page asks for a captcha, which BBDrop "
         "can't answer yet ({url})")
 
-    def _store_set_cookies(self, header_text: str) -> None:
-        """Put every Set-Cookie of a response's headers into the cookie jar."""
+    @staticmethod
+    def _set_cookies(header_text: str) -> Dict[str, str]:
+        """The name -> value of every Set-Cookie in a response's headers."""
+        cookies = {}
         for line in header_text.split('\r\n'):
             if line.lower().startswith('set-cookie:'):
                 cookie = line.split(':', 1)[1].strip()
                 cookie_parts = cookie.split(';')[0]
                 if '=' in cookie_parts:
                     name, value = cookie_parts.split('=', 1)
-                    self.cookie_jar[name] = value
+                    cookies[name] = value
+        return cookies
+
+    def _store_set_cookies(self, header_text: str) -> None:
+        """Put every Set-Cookie of a response's headers into the cookie jar."""
+        self.cookie_jar.update(self._set_cookies(header_text))
 
     def _post_login(self, login_url: str, login_data: Dict[str, str],
                     referer: str) -> "_Response":
@@ -914,28 +924,30 @@ class FileHostClient:
         if challenge is None:
             return give_up("script not understood")
 
-        urls = [urljoin(page_url, url)
-                for url in (challenge.example_url, *(url for url, _val in challenge.pictures))]
-        for url in urls:
-            parts = urlparse(url)
-            if (parts.scheme, parts.netloc.lower()) != (origin.scheme, origin.netloc.lower()):
-                return give_up("foreign URL")
-
+        # URL building, the fetches and the solve are all inside one try: a
+        # malformed URL in the script is a refusal, not an unrelated error.
         try:
+            urls = [urljoin(page_url, url)
+                    for url in (challenge.example_url, *(url for url, _val in challenge.pictures))]
+            for url in urls:
+                parts = urlparse(url)
+                if (parts.scheme, parts.netloc.lower()) != (origin.scheme, origin.netloc.lower()):
+                    return give_up("foreign URL")
+
             example = fetch(urls[0])
             pictures = [(fetch(url), val)
                         for url, (_path, val) in zip(urls[1:], challenge.pictures)]
+            vals = solve(example, pictures)
         except Exception as e:
-            return give_up(f"fetch failed: {e}")
+            return give_up(f"fetch or read failed: {e}")
 
-        vals = solve(example, pictures)
         if not vals:
             return give_up("could not decide")
         if self._log_callback:
             sides = count_sides(example)
+            shape = "circle" if sides == 0 else f"{sides} sides"
             self._log_callback(
-                f"Solved login captcha: {len(vals)} of {len(pictures)} "
-                f"({'circle' if sides == 0 else sides} sides)", "debug")
+                f"Solved login captcha: {len(vals)} of {len(pictures)} ({shape})", "debug")
         return f"{challenge.challenge_id}_" + "-".join(vals)
 
     def _login_wants_captcha(self, response: "_Response") -> bool:
