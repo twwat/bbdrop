@@ -825,6 +825,13 @@ class FileHostClient:
                 raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
             raise ValueError(f"Login failed with status {response_code}")
 
+        # A host that wants a captcha answers with a cookie (FileJoker: "msg")
+        # and its captcha page, which would otherwise pass as a session.
+        if self._login_wants_captcha(post_response):
+            raise ValueError(
+                "Login failed: the login page asks for a captcha, which BBDrop "
+                f"can't answer yet ({post_response.effective_url})")
+
         # Extract cookies from POST response
         headers = post_response.header_text
         for line in headers.split('\r\n'):
@@ -843,6 +850,15 @@ class FileHostClient:
         # chance to record when the session began.
         with self._token_lock:
             self._session_token_timestamp = time.time()
+
+    def _login_wants_captcha(self, response: "_Response") -> bool:
+        """True when the login answer is a captcha: a ``captcha`` URL, or the
+        login page again carrying a captcha widget."""
+        url = response.effective_url.lower()
+        if "captcha" in urlparse(url)._replace(scheme="", netloc="").geturl():
+            return True
+        page = response.body.decode('utf-8', errors='ignore')
+        return self._looks_like_login_page(url) and bool(self._CAPTCHA_WIDGET.search(page))
 
     def _calculate_file_hash(self, file_path: Path) -> str:
         """Calculate MD5 hash of file.
@@ -1247,6 +1263,9 @@ class FileHostClient:
 
     # Markers that mean "this URL is a login page, not the page we asked for".
     _LOGIN_URL_MARKERS = ("op=login", "/login")
+    # A captcha box on a login page: reCAPTCHA-style widgets, or FileJoker's own
+    _CAPTCHA_WIDGET = re.compile(
+        r'class=["\'][^"\']*\b(?:g-recaptcha|h-captcha|cf-turnstile)\b|/xcaptcha/', re.I)
 
     def _looks_like_login_page(self, effective_url: str) -> bool:
         """Detect that a fetch was redirected to a login page.

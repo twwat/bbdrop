@@ -107,6 +107,21 @@ def test_expired_session_with_refused_relogin_is_one_line():
                       " — session expired — logging in again failed: Login failed with status 503"])]
 
 
+def test_captcha_login_is_one_line_and_not_retried():
+    """FileJoker 2026-11-22: the login page asked for a captcha."""
+    worker = _worker("filejoker", "FileJoker")
+    worker.log_prefix = "FileJoker"
+    answer = ("Login failed: the login page asks for a captcha, which BBDrop can't answer yet"
+              " (https://filejoker.net/login&captcha)")
+    client = Mock()
+    client.test_credentials.return_value = {
+        "success": False, "message": f"Credential validation failed: {answer}", "error": answer}
+    lines = _spin_up(worker, client, {"spinup_retry_enabled": True})
+    assert client.test_credentials.call_count == 1
+    assert _loud(lines) == [("FileJoker: ✗ login check — captcha required",
+                             [f"Host said: {answer}"])]
+
+
 def test_unknown_error_classification_is_not_cut():
     worker = _worker("filejoker", "FileJoker")
     long_text = "x" * 150 + " the end"

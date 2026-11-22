@@ -51,6 +51,9 @@ def test_short_reason():
     assert le.short_reason("HTTP 503 from host") == "503 Service Unavailable"
     assert le.short_reason("\nconnection reset by peer\nmore") == "connection reset by peer"
     assert le.short_reason("") == "unknown error"
+    assert le.short_reason("Login failed: the login page asks for a captcha") == "captcha required"
+    assert le.short_reason("Login failed with status 503: the page asks for a captcha") == "503 Service Unavailable"
+    assert le.short_reason("Upload failed: captcha_pics.zip") == "Upload failed: captcha_pics.zip"
 
 
 def test_short_reason_ignores_success_codes_in_names():

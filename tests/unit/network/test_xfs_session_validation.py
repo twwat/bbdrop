@@ -476,7 +476,8 @@ class TestSessionRefresh:
     ):
         """Without a timestamp, _is_token_stale() can never fire for FileSpace."""
         curl = MagicMock()
-        curl.getinfo.return_value = 200
+        # Only the status is an int; the URLs pycurl reports are strings or None
+        curl.getinfo.side_effect = lambda opt: 200 if opt == pycurl.RESPONSE_CODE else None
 
         def _perform():
             for call_item in curl.setopt.call_args_list:

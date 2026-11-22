@@ -34,6 +34,9 @@ _HTTP_STATUS = re.compile(
     r"|\b(?:HTTP(?:/\d(?:\.\d)?)?|status|code)[\s:=]*(?P<b>[45]\d\d)\b",
     re.IGNORECASE | re.MULTILINE,
 )
+# Only a host asking for one, not any text that mentions a captcha (a file name)
+_CAPTCHA = re.compile(r"\b(?:asks? for|wants?|requires?|needs?) an? captcha\b|\bcaptcha required\b",
+                      re.IGNORECASE)
 
 
 def gallery_ref(number: Optional[int], name: Optional[str]) -> str:
@@ -119,7 +122,8 @@ def as_text(text: str) -> str:
 
 
 def short_reason(error: str) -> str:
-    """The shortest faithful cause: an HTTP status phrase, else the first line in full."""
+    """The shortest faithful cause: an HTTP status phrase, else "captcha required"
+    when the host asked for one, else the first line in full."""
     text = str(error or "")
     match = _HTTP_STATUS.search(text)
     if match:
@@ -128,6 +132,8 @@ def short_reason(error: str) -> str:
             return f"{code} {HTTPStatus(code).phrase}"
         except ValueError:
             pass
+    if _CAPTCHA.search(text):
+        return "captcha required"
     for line in text.splitlines():
         if line.strip():
             return line.strip()
