@@ -1286,3 +1286,39 @@ class TestStorageTrafficBar:
         w._on_double_click()
         assert w.primary == initial
 
+
+
+class TestStorageLabelFitsTheBar:
+    """The free-space label shortens to fit instead of being clipped at both ends."""
+
+    LEFT = int(49.9 * 1024 ** 3)
+    TOTAL = 50 * 1024 ** 3
+
+    def _bar_at(self, qtbot, width):
+        w = StorageTrafficBar()
+        qtbot.addWidget(w)
+        w.update_storage(total_bytes=self.TOTAL, left_bytes=self.LEFT, host_id="filejoker")
+        w._update_text_format(width)
+        return w
+
+    def _needed(self, w, text):
+        return w.main_bar.fontMetrics().horizontalAdvance(text) + 4 + StorageTrafficBar._LABEL_PADDING
+
+    def test_wide_bar_says_free(self, qtbot):
+        w = self._bar_at(qtbot, 400)
+        assert w.main_bar.format() == "49.9 GiB Free"
+
+    def test_bar_too_narrow_for_free_drops_it(self, qtbot):
+        w = self._bar_at(qtbot, 400)
+        w._update_text_format(self._needed(w, "49.9 GiB Free") - 1)
+        assert w.main_bar.format() == "49.9 GiB"
+
+    def test_narrower_bar_uses_the_short_unit(self, qtbot):
+        w = self._bar_at(qtbot, 400)
+        w._update_text_format(self._needed(w, "49.9 GiB") - 1)
+        assert w.main_bar.format() == "49.9 G"
+
+    def test_bar_too_narrow_for_any_label_shows_none(self, qtbot):
+        w = self._bar_at(qtbot, 400)
+        w._update_text_format(self._needed(w, "49.9 G") - 1)
+        assert w.main_bar.format() == ""

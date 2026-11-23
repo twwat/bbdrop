@@ -1154,6 +1154,9 @@ class StorageTrafficBar(QWidget):
     - Use QMetaObject.invokeMethod for cross-thread updates
     """
 
+    # Pixels kept clear around the in-bar label (border plus breathing room).
+    _LABEL_PADDING = 8
+
     def __init__(self, parent=None):
         """Initialize storage+traffic bar widget."""
         super().__init__(parent)
@@ -1279,11 +1282,24 @@ class StorageTrafficBar(QWidget):
         self._restore_primary_from_settings()
 
     def _update_text_format(self, width: int):
-        """Update text format based on available width."""
+        """Show the longest free-space label that fits: "49.9 GiB Free", "49.9 GiB", "49.9 G", or nothing.
+
+        A centred label wider than the bar is clipped at both ends, which
+        cuts off the number, so the label shortens instead.
+        """
         if self._total_bytes <= 0:
             return
         from src.utils.format_utils import format_host_storage_size
-        text = f"{format_host_storage_size(self._host_id, self._left_bytes)} Free" if width >= 40 else ""
+        size = format_host_storage_size(self._host_id, self._left_bytes)
+        self.main_bar.ensurePolished()
+        metrics = self.main_bar.fontMetrics()
+        # Outer layout margins (2 + 2) plus the bar's border and a little air.
+        room = width - 4 - self._LABEL_PADDING
+        text = ""
+        for candidate in (f"{size} Free", size, self._left_formatted):
+            if metrics.horizontalAdvance(candidate) <= room:
+                text = candidate
+                break
         self.main_bar.setFormat(text)
 
     def set_unlimited(self):
