@@ -305,6 +305,11 @@ class FileManagerController(QObject):
                     None,
                     f"Enable {get_display_name(host_id)} in File Hosts settings — the file manager uses the upload worker's session.",
                 )
+            # Without a session, building the client would log in here on the
+            # GUI thread, alongside the worker's own login (FileJoker's can
+            # wait 15 s on a captcha, and it refuses logins that come too fast).
+            if not worker.has_session():
+                return None, f"{get_display_name(host_id)} is still signing in. Try again in a moment."
             host_config = get_config_manager().get_host(host_id)
             self._session_clients[host_id] = worker._create_client(host_config)
             self._session_workers[host_id] = worker

@@ -207,6 +207,23 @@ class TestFileHostWorkerSessionManagement:
     @patch('src.processing.file_host_workers.get_coordinator')
     @patch('src.processing.file_host_workers.get_archive_manager')
     @patch('src.processing.file_host_workers.QSettings')
+    def test_has_session_after_the_first_login(self, mock_qsettings, mock_archive_mgr,
+                                               mock_coord, mock_config_mgr):
+        """The file manager borrows this session; until the first login has
+        stored it there is none to lend."""
+        worker = FileHostWorker("testhost", Mock())
+        assert worker.has_session() is False
+
+        client = Mock()
+        client.get_session_state.return_value = {
+            'cookies': {'xfss': 'abc'}, 'token': None, 'timestamp': time.time()}
+        worker._update_session_from_client(client)
+        assert worker.has_session() is True
+
+    @patch('src.processing.file_host_workers.get_config_manager')
+    @patch('src.processing.file_host_workers.get_coordinator')
+    @patch('src.processing.file_host_workers.get_archive_manager')
+    @patch('src.processing.file_host_workers.QSettings')
     def test_update_session_from_client(self, mock_qsettings, mock_archive_mgr,
                                          mock_coord, mock_config_mgr):
         """Test session state extraction from client"""

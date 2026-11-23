@@ -111,7 +111,7 @@ BBDrop handles four types of credentials, each with different authentication met
 - **Format:** `username:password`
 - **Session Expiry:** 1 hour (auto-refresh on next upload)
 - **CAPTCHA:** Filedot uses visual CAPTCHA (solved automatically by BBDrop)
-- **FileJoker picture captcha:** solved automatically when FileJoker asks for it at login (the answer is sent after a 20-second wait, so that login takes about 20 seconds); if FileJoker refuses the answer, the log shows "captcha required"
+- **FileJoker picture captcha:** solved automatically when FileJoker asks for it at login (the answer is sent after a 15-second wait, so that login takes about 15 seconds); if FileJoker refuses the answer, the log shows "captcha required"
 
 **Setup:**
 1. Open **Settings → File Hosts → [Host]**
@@ -395,9 +395,9 @@ If you change your password on a file host:
 
 **Log shows "captcha required":** FileJoker's picture captcha is solved automatically, but FileJoker refused the answer or BBDrop could not read the picture. Try again, or try another file host.
 
-**Login takes about 20 seconds:** whenever FileJoker shows the captcha (uploads, checks and Test Connection alike), BBDrop waits 20 seconds before sending the answer. In testing, FileJoker refused an answer sent 1–2 seconds after the captcha and accepted one sent after 20 seconds.
+**Login takes about 15 seconds:** whenever FileJoker shows the captcha (uploads, checks and Test Connection alike), BBDrop waits 15 seconds before sending the answer. In one round of testing, answers sent after 15 and 20 seconds were accepted, and answers sent after 1–2 and 10 seconds got FileJoker's "too many login requests" page.
 
-**"too many login requests, try again later":** FileJoker is refusing logins for a while. Wait before trying again; repeated tries only extend it.
+**"too many login requests, try again later":** FileJoker is refusing logins for a while. Wait a few minutes before trying again.
 
 ---
 

@@ -1506,8 +1506,8 @@ class FileHostConfigDialog(QDialog):
             )
             return client.test_credentials()
 
-        # Logging in can take 20 s or more (FileJoker answers its login
-        # captcha after a 20 s wait), so it runs off the GUI thread.
+        # Logging in can take 15 s or more (FileJoker answers its login
+        # captcha after a 15 s wait), so it runs off the GUI thread.
         task = BackgroundTask(test_credentials)
         task.signals.finished.connect(self._standalone_test_done)
         task.signals.error.connect(self._standalone_test_failed)
@@ -1524,13 +1524,18 @@ class FileHostConfigDialog(QDialog):
     def _standalone_test_done(self, cred_result: dict):
         """The standalone test's login came back (on the GUI thread)."""
         try:
-            self._show_standalone_result(cred_result)
+            success_message, unverified_message = self._read_standalone_result(cred_result)
         except Exception as e:
             # As before the login moved off the GUI thread: a failure here is
             # the test's error, and the results are still saved and shown.
             self._standalone_test_failed(str(e))
+            return
+        self._finish_standalone_test(success_message, unverified_message)
 
-    def _show_standalone_result(self, cred_result: dict):
+    def _read_standalone_result(self, cred_result: dict):
+        """Fill the results from the host's answer and cache its storage.
+
+        Returns (success_message, unverified_message)."""
         from src.utils.logger import log
         results = self._standalone_results
         # The host's own words for a passed credential test (e.g. 1fichier's tier)
@@ -1568,7 +1573,7 @@ class FileHostConfigDialog(QDialog):
         else:
             results['error_message'] = cred_result.get('message', 'Credential test failed')
 
-        self._finish_standalone_test(success_message, unverified_message)
+        return success_message, unverified_message
 
     def _finish_standalone_test(self, success_message: str, unverified_message: str):
         """Save the standalone test's results and show them."""

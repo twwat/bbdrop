@@ -1522,8 +1522,8 @@ class TestCredentialTestsUseServiceClient:
     def test_config_dialog_test_logs_in_off_the_gui_thread(self, qtbot, mock_host_config,
                                                            mock_worker_manager, mock_main_widgets,
                                                            dialog_patches):
-        """A login can take 20 s or more (FileJoker answers its captcha after
-        a 20 s wait): it must not freeze the window."""
+        """A login can take 15 s or more (FileJoker answers its captcha after
+        a 15 s wait): it must not freeze the window."""
         import threading
         dialog = FileHostConfigDialog(
             None, "testhost", mock_host_config,

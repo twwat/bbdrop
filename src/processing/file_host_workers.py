@@ -302,11 +302,16 @@ class FileHostWorker(QThread):
             session_token=session_token,
             session_timestamp=session_timestamp,
             proxy=proxy,  # Inject proxy
-            # A fresh login can wait 20 s on a captcha: stopping the worker ends it
+            # A fresh login can wait 15 s on a captcha: stopping the worker ends it
             should_stop=self._stop_event.is_set
         )
 
         return client
+
+    def has_session(self) -> bool:
+        """True once the first login has stored a session to reuse (or lend)."""
+        with self._session_lock:
+            return bool(self._session_cookies)
 
     def _update_session_from_client(self, client: FileHostClient) -> None:
         """Extract and persist session state from client.

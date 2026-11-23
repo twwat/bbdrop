@@ -844,9 +844,9 @@ class FileHostClient:
         "can't answer yet ({url})")
 
     # Seconds between the captcha page arriving and the answer being sent.
-    # FileJoker 2026-11-23: an answer 1-2 s after the page got 503 "You have
-    # exceeded the allowed number of login requests"; 20 s later it worked.
-    _CAPTCHA_ANSWER_WAIT = 20.0
+    # FileJoker 2026-11-23: answers 1-2 s and 10 s after the page got 503 "You
+    # have exceeded the allowed number of login requests"; 15 s and 20 s worked.
+    _CAPTCHA_ANSWER_WAIT = 15.0
 
     def _wait_before_captcha_answer(self, shown_at: float) -> None:
         """Sleep until _CAPTCHA_ANSWER_WAIT seconds have passed since
@@ -854,7 +854,8 @@ class FileHostClient:
         deadline = shown_at + self._CAPTCHA_ANSWER_WAIT
         if self._log_callback and deadline > time.monotonic():
             self._log_callback(
-                f"Waiting {self._CAPTCHA_ANSWER_WAIT:.0f} s before answering the login captcha", "debug")
+                f"Sending the captcha answer {self._CAPTCHA_ANSWER_WAIT:.0f} s after the captcha appeared"
+                " (FileJoker refuses quick answers)", "debug")
         while True:
             left = deadline - time.monotonic()
             if left <= 0:

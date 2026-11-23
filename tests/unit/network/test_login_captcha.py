@@ -284,11 +284,11 @@ def test_captcha_is_solved_and_login_reposted(mock_curl, filejoker_config):
     assert f"Referer: {CAPTCHA_URL}" in option_of(repost, pycurl.HTTPHEADER)
 
 
-def test_answer_wait_is_twenty_seconds():
-    """FileJoker 2026-11-23: an answer sent 1-2 s after the captcha page got
-    503 "You have exceeded the allowed number of login requests"; the same
-    login answered 20 s after the page worked."""
-    assert ANSWER_WAIT == 20.0
+def test_answer_wait_is_fifteen_seconds():
+    """FileJoker 2026-11-23: answers sent 1-2 s and 10 s after the captcha
+    page got 503 "You have exceeded the allowed number of login requests";
+    answers sent 15 s and 20 s after the page worked."""
+    assert ANSWER_WAIT == 15.0
 
 
 @patch("src.network.file_host_client.pycurl.Curl")
@@ -343,8 +343,8 @@ def test_wait_counts_from_when_the_captcha_page_came(mock_curl, filejoker_config
 
 @patch("src.network.file_host_client.pycurl.Curl")
 def test_stop_during_the_wait_sends_no_answer(mock_curl, filejoker_config, monkeypatch):
-    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", ANSWER_WAIT)
     """The stop check given to the constructor reaches the login it runs."""
+    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", ANSWER_WAIT)
     handles = [*opening_handles(), *solving_handles()]
     mock_curl.side_effect = handles
     clock = FakeTime()

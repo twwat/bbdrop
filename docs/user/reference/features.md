@@ -299,7 +299,7 @@ CREATE TABLE galleries (
   - Upload server and form fields read from the signed-in upload page
   - An expired session signs in again before uploading, so files never land as anonymous uploads
   - File manager and link scanning through FileJoker's web file panel
-  - FileJoker's picture captcha is solved automatically when FileJoker asks for it at login, answered after a 20-second wait; a refused answer shows "captcha required" in the log
+  - FileJoker's picture captcha is solved automatically when FileJoker asks for it at login, answered after a 15-second wait; a refused answer shows "captcha required" in the log
 
 ---
 
