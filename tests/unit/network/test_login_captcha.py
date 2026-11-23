@@ -135,6 +135,38 @@ def clear_live_hosts():
     fhc._live_hosts.clear()
 
 
+# The real wait before an answer, read before the fixture below zeroes it.
+ANSWER_WAIT = fhc.FileHostClient._CAPTCHA_ANSWER_WAIT
+
+
+@pytest.fixture(autouse=True)
+def no_answer_wait(monkeypatch):
+    """The flow tests don't sit out the wait; the wait has its own tests."""
+    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", 0.0)
+
+
+class FakeTime:
+    """Stands in for the time module inside file_host_client: a clock that
+    only moves when something sleeps."""
+
+    def __init__(self, on_sleep=None):
+        self.now = 1000.0
+        self.slept = []
+        self.on_sleep = on_sleep
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep()
+
+
 @pytest.fixture
 def filejoker_config(project_root):
     data = json.loads((project_root / "assets" / "hosts" / "filejoker.json").read_text(encoding="utf-8"))
@@ -250,6 +282,100 @@ def test_captcha_is_solved_and_login_reposted(mock_curl, filejoker_config):
     assert "password=pass" in fields
     assert "msg=" in option_of(repost, pycurl.COOKIE)
     assert f"Referer: {CAPTCHA_URL}" in option_of(repost, pycurl.HTTPHEADER)
+
+
+def test_answer_wait_is_twenty_seconds():
+    """FileJoker 2026-11-23: an answer sent 1-2 s after the captcha page got
+    503 "You have exceeded the allowed number of login requests"; the same
+    login answered 20 s after the page worked."""
+    assert ANSWER_WAIT == 20.0
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_answer_is_sent_only_after_the_wait(mock_curl, filejoker_config, monkeypatch):
+    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", ANSWER_WAIT)
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=SET_SESSION, redirect_url=SITE + "/files"),
+        make_handle(200, body=b'<a href="/logout">Logout</a>'),
+    ]
+    mock_curl.side_effect = handles
+    repost = handles[17]
+    reposted_during_wait = []
+    clock = FakeTime(on_sleep=lambda: reposted_during_wait.append(repost.perform.called))
+
+    with patch("src.network.file_host_client.time", clock):
+        client = build_client(filejoker_config)
+        client._login_session_based("me@example.com:pass")
+
+    assert sum(clock.slept) == pytest.approx(ANSWER_WAIT)
+    assert reposted_during_wait and not any(reposted_during_wait)
+    assert repost.perform.called
+    assert client.cookie_jar["xfss"] == "abc"
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_wait_counts_from_when_the_captcha_page_came(mock_curl, filejoker_config, monkeypatch):
+    """Time spent fetching and solving counts towards the wait."""
+    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", ANSWER_WAIT)
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=SET_SESSION, redirect_url=SITE + "/files"),
+        make_handle(200, body=b'<a href="/logout">Logout</a>'),
+    ]
+    mock_curl.side_effect = handles
+    clock = FakeTime()
+    real_solve = fhc.solve
+
+    def slow_solve(example, pictures):
+        clock.now += 7.5
+        return real_solve(example, pictures)
+
+    with patch("src.network.file_host_client.time", clock), \
+            patch("src.network.file_host_client.solve", slow_solve):
+        client = build_client(filejoker_config)
+        client._login_session_based("me@example.com:pass")
+
+    assert sum(clock.slept) == pytest.approx(ANSWER_WAIT - 7.5)
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_stop_during_the_wait_sends_no_answer(mock_curl, filejoker_config, monkeypatch):
+    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", ANSWER_WAIT)
+    """The stop check given to the constructor reaches the login it runs."""
+    handles = [*opening_handles(), *solving_handles()]
+    mock_curl.side_effect = handles
+    clock = FakeTime()
+
+    with patch("src.network.file_host_client.time", clock):
+        with pytest.raises(ValueError, match="Login cancelled"):
+            fhc.FileHostClient(
+                host_config=filejoker_config, bandwidth_counter=fhc.AtomicCounter(),
+                credentials="me@example.com:pass",
+                should_stop=lambda: clock.slept != [])
+
+    assert mock_curl.call_count == 17  # no answer POST
+    assert sum(clock.slept) < ANSWER_WAIT
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_too_many_login_requests_says_so(mock_curl, filejoker_config):
+    """FileJoker's 503 page names the reason; the error carries it."""
+    page = make_handle(200, body=LOGIN_PAGE % b"")
+    refused = make_handle(503, body=(
+        b"<html><body>Sign Up Login You have exceeded the allowed number of"
+        b" login requests. Please try again later.</body></html>"))
+    mock_curl.side_effect = [page, refused]
+
+    client = build_client(filejoker_config)
+    with pytest.raises(ValueError) as caught:
+        client._login_session_based("me@example.com:pass")
+
+    assert str(caught.value) == (
+        "Login failed with status 503: too many login requests, try again later")
+    assert short_reason(str(caught.value)) == "503 Service Unavailable"
 
 
 @patch("src.network.file_host_client.pycurl.Curl")

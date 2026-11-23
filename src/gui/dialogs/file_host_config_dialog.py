@@ -1461,11 +1461,16 @@ class FileHostConfigDialog(QDialog):
         Args:
             credentials: Credentials string to test
         """
+        from PyQt6.QtCore import QThreadPool
         from src.utils.logger import log
         from src.network.service_client import build_service_client
         from src.core.file_host_config import get_config_manager
+        from src.processing.tasks import BackgroundTask
 
-        results = {
+        # Owned here too, not only by run_full_test: enabled again when the
+        # test finishes.
+        self.test_connection_btn.setEnabled(False)
+        self._standalone_results = {
             'timestamp': int(time.time()),
             'credentials_valid': False,
             'user_info_valid': False,
@@ -1473,10 +1478,6 @@ class FileHostConfigDialog(QDialog):
             'delete_success': False,
             'error_message': ''
         }
-        # The host's own words for a passed credential test (e.g. 1fichier's tier)
-        success_message = ''
-        # The host's words when it couldn't check the credentials now: not a pass
-        unverified_message = ''
 
         try:
             config_manager = get_config_manager()
@@ -1491,51 +1492,87 @@ class FileHostConfigDialog(QDialog):
                     self._test_dialog.set_network_info(f"Error: {net['error']}", None)
                 else:
                     self._test_dialog.set_network_info(net['ip'] or "—", net['rtt_ms'])
+        except Exception as e:
+            self._standalone_test_failed(str(e))
+            return
 
-            # Create standalone client with credentials
+        def test_credentials():
+            # Test credentials only (no upload/delete without worker)
             client = build_service_client(
                 self.host_id,
                 credentials=credentials,
                 host_config=host_config,
                 log_callback=lambda msg, level="info": log(f"{host_config.name} Test: {msg}", level=level, category="file_hosts")
             )
+            return client.test_credentials()
 
-            # Test credentials only (no upload/delete without worker)
-            cred_result = client.test_credentials()
+        # Logging in can take 20 s or more (FileJoker answers its login
+        # captcha after a 20 s wait), so it runs off the GUI thread.
+        task = BackgroundTask(test_credentials)
+        task.signals.finished.connect(self._standalone_test_done)
+        task.signals.error.connect(self._standalone_test_failed)
+        self._standalone_task = task  # its signals object outlives the emit
+        QThreadPool.globalInstance().start(task)
 
-            if cred_result.get('success') and cred_result.get('unverified'):
-                # e.g. 1fichier's one account check per 5 minutes: shown, not saved as a pass
-                unverified_message = cred_result.get('message') or 'Credentials not re-checked'
-            elif cred_result.get('success'):
-                results['credentials_valid'] = True
-                results['user_info_valid'] = bool(cred_result.get('user_info'))
-                success_message = cred_result.get('message') or ''
+    def _standalone_test_failed(self, error_message: str):
+        """The standalone test's login or setup raised."""
+        from src.utils.logger import log
+        log(f"Standalone test failed for {self.host_id}: {error_message}", level="warning", category="file_hosts")
+        self._standalone_results['error_message'] = error_message
+        self._finish_standalone_test('', '')
 
-                # Cache storage if available
-                user_info = cred_result.get('user_info', {})
-                if user_info:
-                    storage_total = user_info.get('storage_total')
-                    storage_left = user_info.get('storage_left')
-                    if storage_total is not None and storage_left is not None:
-                        try:
-                            total = int(storage_total)
-                            left = int(storage_left)
-                            # Save to QSettings cache
-                            self.settings.setValue(f"FileHosts/{self.host_id}/storage_ts", int(time.time()))
-                            self.settings.setValue(f"FileHosts/{self.host_id}/storage_total", str(total))
-                            self.settings.setValue(f"FileHosts/{self.host_id}/storage_left", str(left))
-                            self.settings.sync()
-                            # Update storage bar if present
-                            if self.storage_bar:
-                                self._load_storage_from_cache()
-                        except (ValueError, TypeError) as e:
-                            log(f"Failed to parse storage during standalone test: {e}", level="debug", category="file_hosts")
-            else:
-                results['error_message'] = cred_result.get('message', 'Credential test failed')
-
+    def _standalone_test_done(self, cred_result: dict):
+        """The standalone test's login came back (on the GUI thread)."""
+        try:
+            self._show_standalone_result(cred_result)
         except Exception as e:
-            results['error_message'] = str(e)
-            log(f"Standalone test failed for {self.host_id}: {e}", level="warning", category="file_hosts")
+            # As before the login moved off the GUI thread: a failure here is
+            # the test's error, and the results are still saved and shown.
+            self._standalone_test_failed(str(e))
+
+    def _show_standalone_result(self, cred_result: dict):
+        from src.utils.logger import log
+        results = self._standalone_results
+        # The host's own words for a passed credential test (e.g. 1fichier's tier)
+        success_message = ''
+        # The host's words when it couldn't check the credentials now: not a pass
+        unverified_message = ''
+
+        if cred_result.get('success') and cred_result.get('unverified'):
+            # e.g. 1fichier's one account check per 5 minutes: shown, not saved as a pass
+            unverified_message = cred_result.get('message') or 'Credentials not re-checked'
+        elif cred_result.get('success'):
+            results['credentials_valid'] = True
+            results['user_info_valid'] = bool(cred_result.get('user_info'))
+            success_message = cred_result.get('message') or ''
+
+            # Cache storage if available
+            user_info = cred_result.get('user_info', {})
+            if user_info:
+                storage_total = user_info.get('storage_total')
+                storage_left = user_info.get('storage_left')
+                if storage_total is not None and storage_left is not None:
+                    try:
+                        total = int(storage_total)
+                        left = int(storage_left)
+                        # Save to QSettings cache
+                        self.settings.setValue(f"FileHosts/{self.host_id}/storage_ts", int(time.time()))
+                        self.settings.setValue(f"FileHosts/{self.host_id}/storage_total", str(total))
+                        self.settings.setValue(f"FileHosts/{self.host_id}/storage_left", str(left))
+                        self.settings.sync()
+                        # Update storage bar if present
+                        if self.storage_bar:
+                            self._load_storage_from_cache()
+                    except (ValueError, TypeError) as e:
+                        log(f"Failed to parse storage during standalone test: {e}", level="debug", category="file_hosts")
+        else:
+            results['error_message'] = cred_result.get('message', 'Credential test failed')
+
+        self._finish_standalone_test(success_message, unverified_message)
+
+    def _finish_standalone_test(self, success_message: str, unverified_message: str):
+        """Save the standalone test's results and show them."""
+        results = self._standalone_results
 
         # Save test results to cache
         prefix = f"FileHosts/TestResults/{self.host_id}"

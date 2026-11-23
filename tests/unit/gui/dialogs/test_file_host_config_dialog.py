@@ -19,6 +19,18 @@ from src.gui.dialogs.file_host_config_dialog import FileHostConfigDialog
 from src.core.file_host_config import HostConfig
 
 
+def run_standalone_test(qtbot, dialog, credentials):
+    """Start the standalone test and wait for its login, which runs in the
+    thread pool, to come back (the Test button is enabled again then)."""
+    from PyQt6.QtCore import QThreadPool
+    dialog._run_standalone_test(credentials)
+    try:
+        qtbot.waitUntil(dialog.test_connection_btn.isEnabled, timeout=5000)
+    finally:
+        # The login must not outlive the caller's patches, even on a timeout
+        QThreadPool.globalInstance().waitForDone(5000)
+
+
 # ============================================================================
 # FIXTURES
 # ============================================================================
@@ -1400,7 +1412,7 @@ class TestNetworkCheckSkippedWhenProxied:
              patch('src.core.file_host_config.get_config_manager', return_value=manager), \
              patch('socket.gethostbyname') as ghbn, \
              patch('socket.create_connection') as conn:
-            dialog._run_standalone_test("user:pass")
+            run_standalone_test(qtbot, dialog, "user:pass")
 
         ghbn.assert_not_called()
         conn.assert_not_called()
@@ -1498,7 +1510,7 @@ class TestCredentialTestsUseServiceClient:
              patch('src.core.file_host_config.get_config_manager', return_value=manager), \
              patch.object(dialog, '_run_network_check',
                           return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
-            dialog._run_standalone_test("user:pass")
+            run_standalone_test(qtbot, dialog, "user:pass")
 
         build.assert_called_once()
         assert build.call_args.args == ("testhost",)
@@ -1506,6 +1518,61 @@ class TestCredentialTestsUseServiceClient:
         assert build.call_args.kwargs["host_config"] is mock_host_config
         assert callable(build.call_args.kwargs["log_callback"])
         client.test_credentials.assert_called_once()
+
+    def test_config_dialog_test_logs_in_off_the_gui_thread(self, qtbot, mock_host_config,
+                                                           mock_worker_manager, mock_main_widgets,
+                                                           dialog_patches):
+        """A login can take 20 s or more (FileJoker answers its captcha after
+        a 20 s wait): it must not freeze the window."""
+        import threading
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        dialog._test_dialog = Mock()
+        client = Mock()
+        client.test_credentials.return_value = {'success': True}
+        manager = Mock()
+        manager.get_host.return_value = mock_host_config
+        on_gui_thread = []
+
+        def build(*args, **kwargs):
+            on_gui_thread.append(threading.current_thread() is threading.main_thread())
+            return client
+
+        with patch('src.network.service_client.build_service_client', side_effect=build), \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch.object(dialog, '_run_network_check',
+                          return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
+            run_standalone_test(qtbot, dialog, "user:pass")
+
+        assert on_gui_thread == [False]
+        assert dialog.settings.value("FileHosts/TestResults/testhost/credentials_valid") is True
+
+    def test_config_dialog_test_shows_a_failed_login(self, qtbot, mock_host_config,
+                                                     mock_worker_manager, mock_main_widgets,
+                                                     dialog_patches):
+        dialog = FileHostConfigDialog(
+            None, "testhost", mock_host_config,
+            mock_main_widgets, mock_worker_manager
+        )
+        qtbot.addWidget(dialog)
+        dialog._test_dialog = Mock()
+        manager = Mock()
+        manager.get_host.return_value = mock_host_config
+        message = "Login failed with status 503: too many login requests, try again later"
+
+        with patch('src.network.service_client.build_service_client',
+                   side_effect=ValueError(message)), \
+             patch('src.core.file_host_config.get_config_manager', return_value=manager), \
+             patch.object(dialog, '_run_network_check',
+                          return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
+            run_standalone_test(qtbot, dialog, "user:pass")
+
+        dialog._test_dialog.set_error.assert_called_with(message)
+        assert dialog.settings.value("FileHosts/TestResults/testhost/credentials_valid") is False
+        assert dialog.settings.value("FileHosts/TestResults/testhost/error_message") == message
 
     def test_credential_test_dialog_worker_uses_service_client(self):
         from types import SimpleNamespace
@@ -1621,7 +1688,7 @@ class TestCredentialTestShowsHostMessage:
              patch('src.core.file_host_config.get_config_manager', return_value=manager), \
              patch.object(dialog, '_run_network_check',
                           return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
-            dialog._run_standalone_test("KEY")
+            run_standalone_test(qtbot, dialog, "KEY")
 
         label = dialog._test_dialog.test_credentials_label
         assert label.setText.call_args.args[0] == f"Pass — {self.MESSAGE}"
@@ -1744,7 +1811,7 @@ class TestUnverifiedCredentialTestIsNotAPass:
              patch('src.core.file_host_config.get_config_manager', return_value=manager), \
              patch.object(dialog, '_run_network_check',
                           return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
-            dialog._run_standalone_test("KEY")
+            run_standalone_test(qtbot, dialog, "KEY")
 
         label = dialog._test_dialog.test_credentials_label
         texts = [c.args[0] for c in label.setText.call_args_list]
@@ -1811,7 +1878,7 @@ class TestWorkerTestUnverifiedIsNotAPass:
         dialog._load_dialog_test_results()
         assert self._texts(dialog) == ["Pass"]
 
-    def _standalone(self, dialog, mock_host_config, result):
+    def _standalone(self, qtbot, dialog, mock_host_config, result):
         client = Mock()
         client.test_credentials.return_value = result
         manager = Mock()
@@ -1820,13 +1887,13 @@ class TestWorkerTestUnverifiedIsNotAPass:
              patch('src.core.file_host_config.get_config_manager', return_value=manager), \
              patch.object(dialog, '_run_network_check',
                           return_value={'ip': '1.2.3.4', 'rtt_ms': 5, 'error': None}):
-            dialog._run_standalone_test("KEY")
+            run_standalone_test(qtbot, dialog, "KEY")
 
     def test_standalone_unverified_reloads_as_not_rechecked(self, qtbot, mock_host_config,
                                                             mock_worker_manager, mock_main_widgets,
                                                             dialog_patches):
         dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
-        self._standalone(dialog, mock_host_config,
+        self._standalone(qtbot, dialog, mock_host_config,
                          {'success': True, 'message': "Key not re-checked", 'unverified': True})
         assert dialog.settings.value("FileHosts/TestResults/testhost/unverified") is True
         dialog._test_dialog = Mock()
@@ -1837,5 +1904,5 @@ class TestWorkerTestUnverifiedIsNotAPass:
                                                 mock_main_widgets, dialog_patches):
         dialog = self._dialog(qtbot, mock_host_config, mock_main_widgets, mock_worker_manager)
         dialog.settings.setValue("FileHosts/TestResults/testhost/unverified", True)
-        self._standalone(dialog, mock_host_config, {'success': True})
+        self._standalone(qtbot, dialog, mock_host_config, {'success': True})
         assert not dialog.settings.contains("FileHosts/TestResults/testhost/unverified")

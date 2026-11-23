@@ -301,7 +301,9 @@ class FileHostWorker(QThread):
             session_cookies=session_cookies,
             session_token=session_token,
             session_timestamp=session_timestamp,
-            proxy=proxy  # Inject proxy
+            proxy=proxy,  # Inject proxy
+            # A fresh login can wait 20 s on a captcha: stopping the worker ends it
+            should_stop=self._stop_event.is_set
         )
 
         return client

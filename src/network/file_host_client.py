@@ -293,7 +293,8 @@ class FileHostClient:
         session_cookies: Optional[Dict[str, str]] = None,
         session_token: Optional[str] = None,
         session_timestamp: Optional[float] = None,
-        proxy: Optional[ProxyEntry] = None
+        proxy: Optional[ProxyEntry] = None,
+        should_stop: Optional[Callable[[], bool]] = None
     ):
         """Initialize file host client.
 
@@ -307,6 +308,8 @@ class FileHostClient:
             session_token: Optional existing session token (sess_id) to reuse
             session_timestamp: Optional timestamp when session was created
             proxy: Optional proxy configuration to use for requests
+            should_stop: Optional cancellation check, live from the login this
+                constructor runs (upload_file replaces it with its own)
         """
         self.config = host_config
         self.bandwidth_counter = bandwidth_counter
@@ -340,7 +343,7 @@ class FileHostClient:
         self.last_time = 0.0
         self.last_uploaded_for_speed = 0  # Separate tracking for speed calculation
         self.current_speed_bps = 0.0
-        self.should_stop_func: Optional[Callable[[], bool]] = None
+        self.should_stop_func: Optional[Callable[[], bool]] = should_stop
         self.on_progress_func: Optional[Callable[[int, int, float], None]] = None
 
         # Authentication token (for token-based auth)
@@ -801,9 +804,11 @@ class FileHostClient:
         # would otherwise pass as a session. FileJoker's picture captcha is
         # answered once; anything else, or a refused answer, is a failed login.
         if self._login_wants_captcha(post_response):
+            captcha_shown_at = time.monotonic()
             answer = self._answer_xcaptcha(post_response)
             if answer is None:
                 raise ValueError(self._CAPTCHA_REQUIRED.format(url=post_response.effective_url))
+            self._wait_before_captcha_answer(captcha_shown_at)
 
             # The same URL as the first POST, never a form action read from
             # the captcha page.
@@ -837,6 +842,26 @@ class FileHostClient:
     _CAPTCHA_REQUIRED = (
         "Login failed: the login page asks for a captcha, which BBDrop "
         "can't answer yet ({url})")
+
+    # Seconds between the captcha page arriving and the answer being sent.
+    # FileJoker 2026-11-23: an answer 1-2 s after the page got 503 "You have
+    # exceeded the allowed number of login requests"; 20 s later it worked.
+    _CAPTCHA_ANSWER_WAIT = 20.0
+
+    def _wait_before_captcha_answer(self, shown_at: float) -> None:
+        """Sleep until _CAPTCHA_ANSWER_WAIT seconds have passed since
+        ``shown_at`` (time.monotonic), checking for a stop every half second."""
+        deadline = shown_at + self._CAPTCHA_ANSWER_WAIT
+        if self._log_callback and deadline > time.monotonic():
+            self._log_callback(
+                f"Waiting {self._CAPTCHA_ANSWER_WAIT:.0f} s before answering the login captcha", "debug")
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            if self._stop_requested():
+                raise ValueError("Login cancelled")
+            time.sleep(min(left, 0.5))
 
     @staticmethod
     def _set_cookies(header_text: str) -> Dict[str, str]:
@@ -887,6 +912,10 @@ class FileHostClient:
             body = post_response.body.decode('utf-8', errors='replace')
             if 'cloudflare' in body.lower() or 'cf-browser-verification' in body.lower() or 'challenge-platform' in body.lower():
                 raise ValueError(f"Login blocked by Cloudflare challenge (HTTP {response_code}) — try opening the site in a browser first")
+            # XFileSharing's own refusal (FileJoker 2026-11-23, a 503)
+            if 'exceeded the allowed number of login requests' in body.lower():
+                raise ValueError(
+                    f"Login failed with status {response_code}: too many login requests, try again later")
             raise ValueError(f"Login failed with status {response_code}")
         return post_response
 

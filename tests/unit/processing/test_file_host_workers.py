@@ -197,6 +197,11 @@ class TestFileHostWorkerSessionManagement:
         assert call_kwargs['session_cookies'] == {'session': 'test_session'}
         assert call_kwargs['session_token'] == 'test_token'
         assert call_kwargs['session_timestamp'] is not None
+        # Stopping the worker ends a login still waiting (FileJoker's captcha wait)
+        should_stop = call_kwargs['should_stop']
+        assert should_stop() is False
+        worker._stop_event.set()
+        assert should_stop() is True
 
     @patch('src.processing.file_host_workers.get_config_manager')
     @patch('src.processing.file_host_workers.get_coordinator')
