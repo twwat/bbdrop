@@ -25,7 +25,7 @@ class StatisticsDialog(QDialog):
 
     Shows upload totals, scanner stats, session information, speed records,
     and per-host file upload statistics. Uses a tabbed interface with
-    General stats and File Hosts tabs.
+    General and Hosts tabs.
 
     Attributes:
         _session_start_time: Time when the current session started (for live calculation)
@@ -82,9 +82,9 @@ class StatisticsDialog(QDialog):
         general_tab = self._create_general_tab()
         self._tab_widget.addTab(general_tab, "General")
 
-        # Tab 2: File Host Statistics
+        # Tab 2: per-host statistics (image hosts and file hosts)
         file_hosts_tab = self._create_file_hosts_tab()
-        self._tab_widget.addTab(file_hosts_tab, "File Hosts")
+        self._tab_widget.addTab(file_hosts_tab, "Hosts")
 
         main_layout.addWidget(self._tab_widget)
 
@@ -127,7 +127,7 @@ class StatisticsDialog(QDialog):
         return tab
 
     def _create_file_hosts_tab(self) -> QWidget:
-        """Create the File Hosts statistics tab content.
+        """Create the Hosts statistics tab content.
 
         Returns:
             QWidget containing file host statistics table with timeframe filter
@@ -402,7 +402,15 @@ class StatisticsDialog(QDialog):
         self._load_file_host_stats()
 
     def _load_file_host_stats(self) -> None:
-        """Load file host statistics into the table for the selected timeframe."""
+        """Load per-host statistics into the table for the selected timeframe."""
+        # A message row from an earlier timeframe spans the whole first row;
+        # left in place it would hide the first host's numbers.
+        self._file_hosts_table.clearSpans()
+        self._file_hosts_table.clearContents()
+        for row in range(self._file_hosts_table.rowCount()):
+            for col in range(self._file_hosts_table.columnCount()):
+                self._file_hosts_table.removeCellWidget(row, col)
+
         # Get selected period from combo box
         period = "all_time"
         if hasattr(self, '_timeframe_combo'):
@@ -425,7 +433,7 @@ class StatisticsDialog(QDialog):
         if not host_stats:
             self._file_hosts_table.setRowCount(1)
             period_name = self._timeframe_combo.currentText() if hasattr(self, '_timeframe_combo') else "All Time"
-            item = QTableWidgetItem(f"No file host uploads for {period_name}")
+            item = QTableWidgetItem(f"No uploads for {period_name}")
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self._file_hosts_table.setItem(0, 0, item)
             self._file_hosts_table.setSpan(0, 0, 1, self._file_hosts_table.columnCount())
@@ -441,6 +449,8 @@ class StatisticsDialog(QDialog):
         self._file_hosts_table.setRowCount(len(sorted_hosts))
 
         right_align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        from src.gui.icon_manager import should_show_host_logos
+        show_logos = should_show_host_logos()
 
         def _set(row: int, col: int, text: str, align=right_align):
             item = QTableWidgetItem(text)
@@ -454,9 +464,8 @@ class StatisticsDialog(QDialog):
             bytes_uploaded = metrics.get('bytes_uploaded', 0)
             bytes_saved = metrics.get('bytes_saved', 0)
 
-            # Host
-            _set(row, 0, get_display_name(host_name),
-                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            # Host: its logo, like the Hosts panel, or its name when it has none
+            self._set_host_cell(row, host_name, show_logos)
 
             # Files (total attempts), Success, Fail
             _set(row, 1, f"{files_total:,}")
@@ -479,3 +488,21 @@ class StatisticsDialog(QDialog):
             success_rate = metrics.get('success_rate', 100.0)
             _set(row, 10, f"{success_rate:.1f}%")
 
+    def _set_host_cell(self, row: int, host_id: str, show_logos: bool) -> None:
+        """Show the host's logo in the Host column, or its name when it has none."""
+        name = get_display_name(host_id)
+        logo = None
+        if show_logos:
+            from src.gui.icon_manager import get_icon_manager
+            icon_mgr = get_icon_manager()
+            if icon_mgr:
+                logo = icon_mgr.make_host_logo_label(host_id, 22)  # the Hosts panel's size
+        item = QTableWidgetItem("" if logo else name)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        item.setToolTip(name)
+        self._file_hosts_table.setItem(row, 0, item)
+        if logo:
+            logo.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            logo.setContentsMargins(4, 0, 0, 0)
+            logo.setToolTip(name)
+            self._file_hosts_table.setCellWidget(row, 0, logo)

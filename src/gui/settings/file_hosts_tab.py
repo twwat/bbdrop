@@ -392,33 +392,12 @@ class FileHostsSettingsWidget(QWidget):
         self.image_hosts_layout_inner.addWidget(frame)
 
     def _load_image_host_logo(self, host_id: str, config, height: int = 22) -> Optional[QLabel]:
-        """Load image-host logo from assets/image_hosts/<config.logo>.
-
-        Ported verbatim from the pre-merge image_hosts_tab.py.
-        """
-        from src.utils.paths import get_project_root
-        import os
-
-        if not getattr(config, 'logo', None):
-            return None
-
-        logo_path = os.path.join(get_project_root(), "assets", "image_hosts", config.logo)
-        if not os.path.exists(logo_path):
-            return None
-
-        try:
-            pixmap = QPixmap(logo_path)
-            if pixmap.isNull():
-                return None
-
-            from src.gui.icon_manager import scale_logo_to_height
-            scaled = scale_logo_to_height(pixmap, height)
-            logo_label = QLabel()
-            logo_label.setPixmap(scaled)
+        """Load image-host logo from assets/image_hosts/<config.logo>."""
+        icon_mgr = get_icon_manager()
+        logo_label = icon_mgr.make_image_host_logo_label(host_id, height, config) if icon_mgr else None
+        if logo_label is not None:
             logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            return logo_label
-        except Exception:
-            return None
+        return logo_label
 
     def _load_host_logo(self, host_id: str, host_config: HostConfig, height: int = 40) -> Optional[QLabel]:
         """Load and create a clickable QLabel with the host's logo.

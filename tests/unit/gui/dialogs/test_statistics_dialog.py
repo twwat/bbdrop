@@ -183,7 +183,7 @@ class TestStatisticsDialogInitialization:
     def test_tab_names(self, dialog):
         """Test tab names are correct."""
         assert dialog._tab_widget.tabText(0) == "General"
-        assert dialog._tab_widget.tabText(1) == "File Hosts"
+        assert dialog._tab_widget.tabText(1) == "Hosts"
 
 
 class TestFileHostStatsLoading:
@@ -266,7 +266,7 @@ class TestFileHostStatsLoading:
             table = dlg._file_hosts_table
             assert table.rowCount() == 1
             item = table.item(0, 0)
-            assert "No file host uploads" in item.text()
+            assert "No uploads for All Time" == item.text()
 
     def test_load_file_host_stats_import_error(self, qtbot, mock_qsettings):
         """Test table shows error message when metrics store unavailable."""
@@ -534,7 +534,7 @@ class TestTimeframeFilter:
             table = dlg._file_hosts_table
             assert table.rowCount() == 1
             item = table.item(0, 0)
-            assert "No file host uploads" in item.text()
+            assert "No uploads for All Time" == item.text()
 
 
 class TestOnTimeframeChanged:
@@ -565,3 +565,65 @@ class TestOnTimeframeChanged:
 
         # Should have called with 'today'
         mock_store.get_hosts_for_period.assert_called_with('today')
+
+
+class TestHostsTabAfterAnEmptyTimeframe:
+    """A timeframe with no uploads must not hide the first host's numbers later."""
+
+    def test_first_host_keeps_its_numbers_after_an_empty_timeframe(self, qtbot, mock_qsettings):
+        data = {'imx': {'files_uploaded': 27612, 'files_failed': 0, 'bytes_uploaded': 1024,
+                        'peak_speed': 1024, 'avg_speed': 1024, 'success_rate': 100.0}}
+        with patch('src.utils.metrics_store.get_metrics_store') as mock_get:
+            mock_store = MagicMock()
+            mock_get.return_value = mock_store
+            mock_store.get_hosts_for_period.side_effect = lambda period: {} if period == 'today' else data
+
+            from src.gui.dialogs.statistics_dialog import StatisticsDialog
+            dlg = StatisticsDialog()
+            qtbot.addWidget(dlg)
+            table = dlg._file_hosts_table
+            combo = dlg._timeframe_combo
+
+            combo.setCurrentIndex(combo.findData('today'))
+            assert table.item(0, 0).text() == "No uploads for Today"
+            assert table.columnSpan(0, 0) == table.columnCount()
+
+            combo.setCurrentIndex(combo.findData('week'))
+            assert table.columnSpan(0, 0) == 1
+            assert table.item(0, 1).text() == "27,612"
+
+
+class TestHostsTabLogos:
+    """The Host column shows the host's logo, like the Hosts panel."""
+
+    def test_host_with_a_logo_shows_it(self, dialog, mock_metrics_store):
+        from PyQt6.QtWidgets import QLabel
+        icon_mgr = MagicMock()
+        icon_mgr.make_host_logo_label.side_effect = lambda host_id, height: QLabel(host_id)
+        with patch('src.gui.icon_manager.get_icon_manager', return_value=icon_mgr):
+            dialog._load_file_host_stats()
+        table = dialog._file_hosts_table
+        logo = table.cellWidget(0, 0)
+        assert isinstance(logo, QLabel) and logo.text() == 'rapidgator'
+        assert table.item(0, 0).text() == ""
+        assert table.item(0, 0).toolTip() == "Rapidgator"
+
+    def test_host_without_a_logo_shows_its_name(self, dialog, mock_metrics_store):
+        icon_mgr = MagicMock()
+        icon_mgr.make_host_logo_label.return_value = None
+        with patch('src.gui.icon_manager.get_icon_manager', return_value=icon_mgr):
+            dialog._load_file_host_stats()
+        table = dialog._file_hosts_table
+        assert table.cellWidget(0, 0) is None
+        assert table.item(0, 0).text() == "Rapidgator"
+
+    def test_empty_timeframe_leaves_no_logo_behind(self, dialog, mock_metrics_store):
+        from PyQt6.QtWidgets import QLabel
+        _, mock_store = mock_metrics_store
+        icon_mgr = MagicMock()
+        icon_mgr.make_host_logo_label.side_effect = lambda host_id, height: QLabel(host_id)
+        with patch('src.gui.icon_manager.get_icon_manager', return_value=icon_mgr):
+            dialog._load_file_host_stats()
+            mock_store.get_hosts_for_period.side_effect = lambda period: {}
+            dialog._load_file_host_stats()
+        assert dialog._file_hosts_table.cellWidget(0, 0) is None

@@ -20,6 +20,13 @@ def _screen_pixel_ratio() -> float:
     return screen.devicePixelRatio() if screen else 1.0
 
 
+def should_show_host_logos() -> bool:
+    """The 'Show host logos' setting: logos instead of names in host lists."""
+    from PyQt6.QtCore import QSettings
+    # Same org/app name as the settings dialog, so it reads the same place
+    return QSettings("BBDropUploader", "BBDropGUI").value('ui/show_worker_logos', True, type=bool)
+
+
 def scale_logo_to_height(pixmap: QPixmap, height: int, ratio: Optional[float] = None) -> QPixmap:
     """Scale a logo to `height` on-screen pixels at the screen's real resolution.
 
@@ -559,12 +566,38 @@ class IconManager:
             logo_path = light_path
         if not logo_path:
             return None
+        return self._pixmap_logo_label(logo_path, height)
+
+    def make_image_host_logo_label(self, host_id: str, height: int, host_config=None) -> Optional[QLabel]:
+        """A QLabel showing an image host's logo (config.logo in assets/image_hosts/).
+
+        host_config is looked up from host_id when not given. Returns None
+        when the host is not an image host or has no logo.
+        """
+        if host_config is None:
+            from src.core.image_host_config import get_all_hosts
+            host_config = get_all_hosts().get(host_id)
+        if not host_config or not host_config.logo:
+            return None
+        logo_path = os.path.join(self.assets_dir, 'image_hosts', host_config.logo)
+        if not os.path.exists(logo_path):
+            return None
+        return self._pixmap_logo_label(logo_path, height)
+
+    @staticmethod
+    def _pixmap_logo_label(logo_path: str, height: int) -> Optional[QLabel]:
+        """A QLabel showing the image at logo_path scaled to height, or None if it won't load."""
         pixmap = QPixmap(logo_path)
         if pixmap.isNull():
             return None
         label = QLabel()
         label.setPixmap(scale_logo_to_height(pixmap, height))
         return label
+
+    def make_host_logo_label(self, host_id: str, height: int) -> Optional[QLabel]:
+        """An image host's or file host's logo label, or None when it has none."""
+        return (self.make_image_host_logo_label(host_id, height)
+                or self.make_file_host_logo_label(host_id, height))
 
     @staticmethod
     def _theme_styles_host_logo(host_name: str) -> bool:

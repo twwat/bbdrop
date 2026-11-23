@@ -195,7 +195,7 @@ See [File Manager](file-manager.md) for the full guide.
 Open **Tools > Statistics** to see upload metrics:
 
 - **General tab** — session duration, total galleries/images/bytes uploaded, average and peak speed, per-host image counts
-- **File Hosts tab** — per-host upload counts, success/failure breakdown, download link counts
+- **Hosts tab** — per-host upload counts, success/failure breakdown, data and speeds, for image hosts and file hosts, each shown by its logo. Pick a timeframe (All Time, This Session, Today, Last 7 Days, Last 30 Days) to filter it
 
 ---
 

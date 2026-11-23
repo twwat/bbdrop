@@ -125,3 +125,23 @@ class TestScaleLogoToHeight:
         monkeypatch.setattr(im, "_screen_pixel_ratio", lambda: 1.5)
 
         assert scale_logo_to_height(source, 22).height() == 33
+
+
+@pytest.mark.unit
+class TestHostLogoLabel:
+    """make_host_logo_label: one call for image hosts and file hosts."""
+
+    def test_image_host_gets_its_config_logo(self, icon_manager):
+        label = icon_manager.make_host_logo_label("imx", 20)
+        assert label is not None
+        pixmap = label.pixmap()
+        assert not pixmap.isNull()
+        assert round(pixmap.height() / pixmap.devicePixelRatio()) == 20
+
+    def test_file_host_gets_its_file_host_logo(self, icon_manager):
+        label = icon_manager.make_host_logo_label("rapidgator", 20)
+        assert label is not None
+
+    def test_unknown_host_has_none(self, icon_manager):
+        assert icon_manager.make_host_logo_label("nosuchhost", 20) is None
+        assert icon_manager.make_image_host_logo_label("rapidgator", 20) is None

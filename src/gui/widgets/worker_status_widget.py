@@ -959,9 +959,8 @@ class WorkerStatusWidget(QWidget):
         Returns:
             True if logos should be shown, False for text display
         """
-        # Must use same org/app name as settings dialog to read correct registry location
-        settings = QSettings("BBDropUploader", "BBDropGUI")
-        return settings.value('ui/show_worker_logos', True, type=bool)
+        from src.gui.icon_manager import should_show_host_logos
+        return should_show_host_logos()
 
     def _load_host_logo(self, host_id: str, height: int = 20, worker_type: str = 'filehost') -> Optional[QLabel]:
         """Load host logo as a QLabel.
@@ -974,42 +973,17 @@ class WorkerStatusWidget(QWidget):
         Returns:
             QLabel with logo pixmap, or None if not found
         """
-        from PyQt6.QtGui import QPixmap
-
         icon_mgr = get_icon_manager()
         if not icon_mgr:
             return None
 
         if worker_type == 'imagehost':
-            # Image host logos come from config.logo in assets/image_hosts/
-            all_hosts = get_all_hosts()
-            host_config = all_hosts.get(host_id)
-            if not host_config or not host_config.logo:
-                return None
-            logo_path = os.path.join(icon_mgr.assets_dir, 'image_hosts', host_config.logo)
-            if not os.path.exists(logo_path):
-                return None
+            logo_label = icon_mgr.make_image_host_logo_label(host_id, height)
         else:
             logo_label = icon_mgr.make_file_host_logo_label(host_id, height)
-            if logo_label is not None:
-                logo_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            return logo_label
-
-        try:
-            pixmap = QPixmap(logo_path)
-            if pixmap.isNull():
-                return None
-
-            # Scale to height, maintaining aspect ratio
-            from src.gui.icon_manager import scale_logo_to_height
-            scaled_pixmap = scale_logo_to_height(pixmap, height)
-
-            logo_label = QLabel()
-            logo_label.setPixmap(scaled_pixmap)
+        if logo_label is not None:
             logo_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            return logo_label
-        except Exception:
-            return None
+        return logo_label
 
     def _create_storage_progress_widget(self, used_bytes: int, total_bytes: int, worker_id: str, host_id: str = "") -> QWidget:
         """Create storage progress bar widget using reusable StorageTrafficBar class.

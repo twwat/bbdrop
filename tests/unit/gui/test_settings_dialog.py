@@ -715,6 +715,7 @@ class TestSettingsDialogFileHosts:
         mock_icon_mgr = Mock()
         mock_icon_mgr.get_icon.return_value = QIcon()
         mock_icon_mgr.make_file_host_logo_label.return_value = None
+        mock_icon_mgr.make_image_host_logo_label.return_value = None
         with patch('src.gui.settings.file_hosts_tab.get_icon_manager', return_value=mock_icon_mgr):
             dialog = ComprehensiveSettingsDialog(file_host_manager=mock_file_host_mgr)
             qtbot.addWidget(dialog)

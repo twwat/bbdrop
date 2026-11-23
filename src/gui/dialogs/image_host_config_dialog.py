@@ -94,27 +94,11 @@ class ImageHostConfigDialog(QDialog):
         layout.addLayout(button_layout)
 
     def _load_logo(self):
-        from src.utils.paths import get_project_root
-        import os
-
-        if not self.host_config.logo:
+        from src.gui.icon_manager import get_icon_manager
+        icon_mgr = get_icon_manager()
+        if not icon_mgr:
             return None
-
-        logo_path = os.path.join(
-            get_project_root(), "assets", "image_hosts", self.host_config.logo
-        )
-        if os.path.exists(logo_path):
-            try:
-                pixmap = QPixmap(logo_path)
-                if not pixmap.isNull():
-                    logo_label = QLabel()
-                    from src.gui.icon_manager import scale_logo_to_height
-                    scaled = scale_logo_to_height(pixmap, 40)
-                    logo_label.setPixmap(scaled)
-                    return logo_label
-            except Exception:
-                pass
-        return None
+        return icon_mgr.make_image_host_logo_label(self.host_id, 40, self.host_config)
 
     def _update_enable_button_state(self, enabled: bool):
         if enabled:
