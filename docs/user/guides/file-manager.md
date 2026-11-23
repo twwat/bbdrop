@@ -1,6 +1,6 @@
 # File Manager
 
-The file manager lets you browse and manage files stored on your remote file hosts without leaving BBDrop. It's accessible from **Tools > File Manager**, or via the **File Manager** button in the quick settings panel.
+The file manager lets you browse and manage files stored on your remote file hosts without leaving BBDrop. It's accessible from **Tools > File Manager**, or via the **Files** button in the quick settings panel.
 
 The dialog is non-modal — you can keep it open while uploads are running.
 
@@ -9,7 +9,7 @@ The dialog is non-modal — you can keep it open while uploads are running.
 ## Opening the File Manager
 
 - **Tools > File Manager** in the menu bar
-- **File Manager** button in the quick settings panel
+- **Files** button in the quick settings panel
 
 Use the host dropdown at the top of the dialog to switch between hosts. The folder tree on the left and the file list on the right update automatically.
 

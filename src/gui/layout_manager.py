@@ -540,22 +540,6 @@ class LayoutManager(QObject):
         mw.statistics_btn.clicked.connect(mw.open_statistics_dialog)
         mw.statistics_btn.setProperty("class", "quick-settings-btn")
 
-        # File Manager button (opens remote file manager dialog)
-        mw.file_manager_btn = QPushButton("")
-        mw.file_manager_btn.setToolTip("Browse and manage files on remote file hosts")
-        try:
-            icon_mgr = get_icon_manager()
-            if icon_mgr:
-                fm_icon = icon_mgr.get_icon('file_manager')
-                if not fm_icon.isNull():
-                    mw.file_manager_btn.setIcon(fm_icon)
-                    mw.file_manager_btn.setIconSize(QSize(20, 20))
-        except Exception as e:
-            log(f"Exception loading file manager icon: {e}", level="error", category="ui")
-            raise
-        mw.file_manager_btn.clicked.connect(mw.open_file_manager_dialog)
-        mw.file_manager_btn.setProperty("class", "quick-settings-btn")
-
         # Link Scanner button (opens link scanner dashboard)
         mw.link_scanner_btn = QPushButton("")
         mw.link_scanner_btn.setToolTip("Scan gallery links to check online status")
@@ -588,7 +572,6 @@ class LayoutManager(QObject):
             mw.theme_toggle_btn,          # Theme
             mw.statistics_btn,            # Statistics
             mw.link_scanner_btn,          # Link Scanner
-            mw.file_manager_btn           # File Manager
         )
 
         # Apply icons-only mode if setting is enabled

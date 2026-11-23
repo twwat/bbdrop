@@ -168,7 +168,7 @@ Thresholds are configurable in **Settings > Advanced**. Polling frequency increa
 
 ## File Manager
 
-Open **Tools > File Manager** (or click the **File Manager** button in the quick settings panel) to browse and manage files stored on your remote file hosts.
+Open **Tools > File Manager** (or click the **Files** button in the quick settings panel) to browse and manage files stored on your remote file hosts.
 
 The file manager is a non-modal dialog — you can keep it open while uploading. Switch between hosts using the dropdown at the top.
 

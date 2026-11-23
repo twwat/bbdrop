@@ -49,7 +49,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
         self.theme_toggle_btn = None
         self.statistics_btn = None
         self.link_scanner_btn = None
-        self.file_manager_btn = None
 
         # Layout mode tracking
         self._current_mode = None
@@ -93,7 +92,7 @@ class AdaptiveQuickSettingsPanel(QWidget):
 
     def set_buttons(self, settings_btn, credentials_btn, templates_btn, file_hosts_btn,
                     hooks_btn, log_viewer_btn, help_btn, theme_toggle_btn,
-                    statistics_btn=None, link_scanner_btn=None, file_manager_btn=None):
+                    statistics_btn=None, link_scanner_btn=None):
         """
         Set the button references to manage
 
@@ -101,14 +100,13 @@ class AdaptiveQuickSettingsPanel(QWidget):
             settings_btn: Comprehensive Settings button
             credentials_btn: Hosts settings button
             templates_btn: Templates manager button
-            file_hosts_btn: File Manager dialog button
+            file_hosts_btn: File Manager dialog button ("Files")
             hooks_btn: Hooks configuration button
             log_viewer_btn: Log viewer button
             help_btn: Help/documentation button
             theme_toggle_btn: Theme toggle button
             statistics_btn: Statistics dialog button (optional)
             link_scanner_btn: Online checker dashboard button (optional)
-            file_manager_btn: Remote file manager dialog button (optional)
         """
         self.settings_btn = settings_btn
         self.credentials_btn = credentials_btn
@@ -120,7 +118,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
         self.theme_toggle_btn = theme_toggle_btn
         self.statistics_btn = statistics_btn
         self.link_scanner_btn = link_scanner_btn
-        self.file_manager_btn = file_manager_btn
 
         # Store original button text for restoration
         self._button_labels = {
@@ -134,7 +131,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
             'theme': '',  # Theme button never shows text in 2-row/3-row/4-row modes
             'statistics': ' Stats',
             'link_scanner': ' Link Scan',
-            'file_manager': ' File Mgr'
         }
 
         # Initialize state based on current height
@@ -224,7 +220,7 @@ class AdaptiveQuickSettingsPanel(QWidget):
         elif self._num_rows == 3:
             # Row 1: Settings checks width, Theme is icon-only
             # Row 2: Hosts, Files, Templates, Hooks check width
-            # Row 3: Logs, Help, Statistics, Link Scan, File Manager check width
+            # Row 3: Logs, Help, Statistics, Link Scan check width
             buttons_to_check = [
                 (self.settings_btn, 'settings'),
                 (self.credentials_btn, 'hosts'),
@@ -235,13 +231,12 @@ class AdaptiveQuickSettingsPanel(QWidget):
                 (self.help_btn, 'help'),
                 (self.statistics_btn, 'statistics'),
                 (self.link_scanner_btn, 'link_scanner'),
-                (self.file_manager_btn, 'file_manager'),
             ]
         elif self._num_rows == 4:
             # Row 1: Settings checks width, Theme is icon-only
             # Row 2: Hosts, Files check width
             # Row 3: Templates, Hooks check width
-            # Row 4: Logs, Help, Statistics, Link Scan, File Manager check width
+            # Row 4: Logs, Help, Statistics, Link Scan check width
             buttons_to_check = [
                 (self.settings_btn, 'settings'),
                 (self.credentials_btn, 'hosts'),
@@ -252,7 +247,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
                 (self.help_btn, 'help'),
                 (self.statistics_btn, 'statistics'),
                 (self.link_scanner_btn, 'link_scanner'),
-                (self.file_manager_btn, 'file_manager'),
             ]
 
         for btn, label_key in buttons_to_check:
@@ -306,7 +300,7 @@ class AdaptiveQuickSettingsPanel(QWidget):
 
         main.addLayout(row1)
 
-        # Second row: Hosts, Files, Templates, Hooks, Logs, Help, Statistics, Link Scan, File Manager (all icon-only per spec)
+        # Second row: Hosts, Files, Templates, Hooks, Logs, Help, Statistics, Link Scan (all icon-only per spec)
         row2 = QHBoxLayout()
         row2.setSpacing(6)
 
@@ -319,7 +313,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
             self.help_btn,
             self.statistics_btn,
             self.link_scanner_btn,
-            self.file_manager_btn
         ]
 
         for btn in row2_buttons:
@@ -340,7 +333,7 @@ class AdaptiveQuickSettingsPanel(QWidget):
         """Build 3 row layout
         Row 1: Settings (expanding) + Theme (icon-only, square, right)
         Row 2: Hosts, Files, Templates, Hooks (each checks own width for text)
-        Row 3: Logs, Help, Statistics, Link Scan, File Manager (each checks own width for text)
+        Row 3: Logs, Help, Statistics, Link Scan (each checks own width for text)
         """
         self._clear_layout()
 
@@ -406,7 +399,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
             self.help_btn,
             self.statistics_btn,
             self.link_scanner_btn,
-            self.file_manager_btn
         ]
 
         for btn in row3_buttons:
@@ -428,7 +420,7 @@ class AdaptiveQuickSettingsPanel(QWidget):
         Row 1: Settings (expanding) + Theme (icon-only, square, right)
         Row 2: Hosts, Files (equal width, check own width for text)
         Row 3: Templates, Hooks (equal width, check own width for text)
-        Row 4: Logs, Help, Statistics, Link Scan, File Manager (equal width, check own width for text)
+        Row 4: Logs, Help, Statistics, Link Scan (equal width, check own width for text)
         """
         self._clear_layout()
 
@@ -512,7 +504,6 @@ class AdaptiveQuickSettingsPanel(QWidget):
             self.help_btn,
             self.statistics_btn,
             self.link_scanner_btn,
-            self.file_manager_btn
         ]
 
         for btn in row4_buttons:
