@@ -395,7 +395,7 @@ If you change your password on a file host:
 
 **Log shows "captcha required":** FileJoker's picture captcha is solved automatically, but FileJoker refused the answer or BBDrop could not read the picture. Try again, or try another file host.
 
-**Login takes about 15 seconds:** whenever FileJoker shows the captcha (uploads, checks and Test Connection alike), BBDrop waits 15 seconds before sending the answer. In one round of testing, answers sent after 15 and 20 seconds were accepted, and answers sent after 1–2 and 10 seconds got FileJoker's "too many login requests" page.
+**Login takes about 15 seconds:** whenever FileJoker shows the captcha (uploads, checks and Test Connection alike), BBDrop waits 15 seconds before sending the answer, and the Hosts panel shows **Solving captcha** for FileJoker until the answer goes out, then **Authenticating**. In one round of testing, answers sent after 15 and 20 seconds were accepted, and answers sent after 1–2 and 10 seconds got FileJoker's "too many login requests" page.
 
 **"too many login requests, try again later":** FileJoker is refusing logins for a while. Wait a few minutes before trying again.
 

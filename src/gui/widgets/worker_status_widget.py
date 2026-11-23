@@ -750,6 +750,7 @@ class WorkerStatusWidget(QWidget):
         self._icon_cache['ready'] = icon_mgr.get_icon('status_idle')
         self._icon_cache['starting'] = icon_mgr.get_icon('status_idle')
         self._icon_cache['authenticating'] = icon_mgr.get_icon('status_idle')
+        self._icon_cache['solving_captcha'] = icon_mgr.get_icon('status_idle')
 
         # Retry/error status icons - map to existing icons
         self._icon_cache['retry_pending'] = icon_mgr.get_icon('status_idle')

@@ -126,6 +126,14 @@ class TestFormatStatusSpeedCell:
         assert color is not None
         assert italic is False
 
+    def test_solving_captcha_status(self):
+        text, color, tooltip, italic, bold = format_status_speed_cell(
+            _w(status="solving_captcha")
+        )
+        assert text == "Solving captcha"
+        assert tooltip == "Solving the host's login captcha before signing in"
+        assert italic is False and bold is False
+
     def test_creating_from_hash_status(self):
         text, color, tooltip, italic, bold = format_status_speed_cell(
             _w(status="creating_from_hash")

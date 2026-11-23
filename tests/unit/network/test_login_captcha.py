@@ -542,3 +542,68 @@ def test_other_captcha_unchanged(mock_curl, filejoker_config):
 
     assert mock_curl.call_count == 3  # login GET, POST, captcha page
     assert str(caught.value) == CAPTCHA_MESSAGE.format(url=CAPTCHA_URL)
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_login_reports_solving_the_captcha_then_authenticating(mock_curl, filejoker_config, monkeypatch):
+    """The Hosts panel shows "Solving captcha" through the solve and the wait,
+    then "Authenticating" once the answer goes out."""
+    monkeypatch.setattr(fhc.FileHostClient, "_CAPTCHA_ANSWER_WAIT", ANSWER_WAIT)
+    handles = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=SET_SESSION, redirect_url=SITE + "/files"),
+        make_handle(200, body=b'<a href="/logout">Logout</a>'),
+    ]
+    mock_curl.side_effect = handles
+    before_answer = len(opening_handles()) + len(solving_handles())
+    repost = handles[before_answer]
+    clock = FakeTime()
+    seen = []
+
+    def report(status):
+        seen.append((status, mock_curl.call_count, sum(clock.slept), repost.perform.called))
+
+    with patch("src.network.file_host_client.time", clock):
+        client = build_client(filejoker_config)
+        client._login_status = report
+        client._login_session_based("me@example.com:pass")
+
+    assert [s[0] for s in seen] == ["solving_captcha", "authenticating"]
+    # solving: right after the captcha page, before any picture is fetched or any wait
+    assert seen[0][1:] == (len(opening_handles()), 0, False)
+    # authenticating: after the whole wait, before the answer is sent
+    assert seen[1][2] == pytest.approx(ANSWER_WAIT) and seen[1][3] is False
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_login_without_a_captcha_reports_nothing(mock_curl, filejoker_config):
+    mock_curl.side_effect = [
+        make_handle(200, body=LOGIN_PAGE % b""),
+        make_handle(302, headers=SET_SESSION, redirect_url=SITE + "/files"),
+        make_handle(200, body=b'<a href="/logout">Logout</a>'),
+    ]
+    seen = []
+    client = build_client(filejoker_config)
+    client._login_status = seen.append
+    client._login_session_based("me@example.com:pass")
+    assert seen == []
+
+
+@patch("src.network.file_host_client.pycurl.Curl")
+def test_a_failing_status_display_does_not_fail_the_login(mock_curl, filejoker_config):
+    """A worker torn down mid-login makes its status emit raise; the login goes on."""
+    mock_curl.side_effect = [
+        *opening_handles(),
+        *solving_handles(),
+        make_handle(302, headers=SET_SESSION, redirect_url=SITE + "/files"),
+        make_handle(200, body=b'<a href="/logout">Logout</a>'),
+    ]
+
+    def gone(status):
+        raise RuntimeError("wrapped C/C++ object has been deleted")
+
+    client = build_client(filejoker_config)
+    client._login_status = gone
+    client._login_session_based("me@example.com:pass")
+    assert client.cookie_jar["xfss"] == "abc"

@@ -294,7 +294,8 @@ class FileHostClient:
         session_token: Optional[str] = None,
         session_timestamp: Optional[float] = None,
         proxy: Optional[ProxyEntry] = None,
-        should_stop: Optional[Callable[[], bool]] = None
+        should_stop: Optional[Callable[[], bool]] = None,
+        login_status: Optional[Callable[[str], None]] = None
     ):
         """Initialize file host client.
 
@@ -310,6 +311,9 @@ class FileHostClient:
             proxy: Optional proxy configuration to use for requests
             should_stop: Optional cancellation check, live from the login this
                 constructor runs (upload_file replaces it with its own)
+            login_status: Optional callback told the login's stage:
+                "solving_captcha" while a login captcha is solved and its
+                answer waits, then "authenticating" when the answer is sent
         """
         self.config = host_config
         self.bandwidth_counter = bandwidth_counter
@@ -344,6 +348,7 @@ class FileHostClient:
         self.last_uploaded_for_speed = 0  # Separate tracking for speed calculation
         self.current_speed_bps = 0.0
         self.should_stop_func: Optional[Callable[[], bool]] = should_stop
+        self._login_status = login_status
         self.on_progress_func: Optional[Callable[[int, int, float], None]] = None
 
         # Authentication token (for token-based auth)
@@ -805,10 +810,12 @@ class FileHostClient:
         # answered once; anything else, or a refused answer, is a failed login.
         if self._login_wants_captcha(post_response):
             captcha_shown_at = time.monotonic()
+            self._report_login_status("solving_captcha")
             answer = self._answer_xcaptcha(post_response)
             if answer is None:
                 raise ValueError(self._CAPTCHA_REQUIRED.format(url=post_response.effective_url))
             self._wait_before_captcha_answer(captcha_shown_at)
+            self._report_login_status("authenticating")
 
             # The same URL as the first POST, never a form action read from
             # the captcha page.
@@ -847,6 +854,16 @@ class FileHostClient:
     # FileJoker 2026-11-23: answers 1-2 s and 10 s after the page got 503 "You
     # have exceeded the allowed number of login requests"; 15 s and 20 s worked.
     _CAPTCHA_ANSWER_WAIT = 15.0
+
+    def _report_login_status(self, status: str) -> None:
+        """Tell the login_status callback the login's stage; showing it never fails the login."""
+        if not self._login_status:
+            return
+        try:
+            self._login_status(status)
+        except Exception as e:
+            if self._log_callback:
+                self._log_callback(f"Could not show login status {status!r}: {e}", "debug")
 
     def _wait_before_captcha_answer(self, shown_at: float) -> None:
         """Sleep until _CAPTCHA_ANSWER_WAIT seconds have passed since

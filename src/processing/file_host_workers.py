@@ -140,6 +140,7 @@ class FileHostWorker(QThread):
         self.spinup_storage: Optional[tuple] = None  # (total, left) bytes, when the host said
 
         self._stop_event = threading.Event()  # Thread-safe stop signal
+        self._spinning_up = False  # True while the start-up login runs (shows its stages)
         self._pause_event = threading.Event()  # Thread-safe pause signal (set = paused)
 
         # Bandwidth tracking
@@ -303,10 +304,19 @@ class FileHostWorker(QThread):
             session_timestamp=session_timestamp,
             proxy=proxy,  # Inject proxy
             # A fresh login can wait 15 s on a captcha: stopping the worker ends it
-            should_stop=self._stop_event.is_set
+            should_stop=self._stop_event.is_set,
+            # The Hosts panel shows "Solving captcha" while a login captcha waits
+            login_status=self._on_login_status
         )
 
         return client
+
+    def _on_login_status(self, status: str) -> None:
+        """Show a login's stage, during start-up only: start-up always sets the
+        row's final status afterwards, while a later re-login (Test, File
+        Manager, upload) has nothing to put the row's status back."""
+        if self._spinning_up:
+            self.status_updated.emit(self.host_id, status)
 
     def has_session(self) -> bool:
         """True once the first login has stored a session to reuse (or lend)."""
@@ -571,6 +581,9 @@ class FileHostWorker(QThread):
             retry_num = 0
             spinup_start_time = time.time()
 
+            # Each pass catches its own errors, so the loop always reaches the
+            # line after it, which ends the start-up login's stage reports.
+            self._spinning_up = True
             while not self._stop_event.is_set():
                 spinup_error = ""
                 last_exception = None
@@ -645,6 +658,7 @@ class FileHostWorker(QThread):
                     # After delay, retry authentication
                     self.status_updated.emit(self.host_id, "authenticating")
                     continue
+            self._spinning_up = False
 
             # ALWAYS emit spinup_complete signal - manager depends on this for cleanup
             # Emit success (empty error) or failure (with error message)

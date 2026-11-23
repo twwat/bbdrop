@@ -113,6 +113,9 @@ def format_status_speed_cell(
         color = QColor("#66BB6A") if _is_dark_palette() else QColor("darkgreen")
         text = "File created without upload"
         tooltip = "File created via hash dedup — no bytes transferred"
+    elif base_status == "solving_captcha":
+        text = "Solving captcha"
+        tooltip = "Solving the host's login captcha before signing in"
     elif base_status == "disabled":
         italic = True
 

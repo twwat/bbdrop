@@ -202,6 +202,15 @@ class TestFileHostWorkerSessionManagement:
         assert should_stop() is False
         worker._stop_event.set()
         assert should_stop() is True
+        # The start-up login's stage reaches the Hosts panel as the worker's
+        # status; a later re-login's does not, since nothing would put it back
+        statuses = []
+        worker.status_updated.connect(lambda host_id, status: statuses.append((host_id, status)))
+        call_kwargs['login_status']("solving_captcha")
+        assert statuses == []
+        worker._spinning_up = True
+        call_kwargs['login_status']("solving_captcha")
+        assert statuses == [("testhost", "solving_captcha")]
 
     @patch('src.processing.file_host_workers.get_config_manager')
     @patch('src.processing.file_host_workers.get_coordinator')
