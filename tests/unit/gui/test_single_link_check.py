@@ -155,12 +155,52 @@ def test_completion_refreshes_cache_and_emits(qtbot, make_checker):
     assert order == ["refresh", ("changed", PATH), ("finished", PATH, summary)]
 
 
-def test_progress_callback_is_forwarded(qtbot, make_checker):
+def test_read_failure_is_not_reported_as_nothing(qtbot, make_checker):
+    mw = _mw()
+    mw.queue_manager.store.get_scan_inputs_for_gallery.side_effect = Exception("db locked")
+    checker = make_checker(mw)
+    refused = []
+    checker.refused.connect(lambda *a: refused.append(a))
+    with qtbot.waitSignal(checker.finished, timeout=5000) as sig:
+        assert checker.check(7, PATH, "file", "rapidgator") == "started"
+    assert sig.args[0] == PATH and sig.args[1]["total_galleries"] == 0
+    assert refused == []
+    assert not checker.is_busy()
+    assert checker._coord.calls == []
+
+
+@pytest.mark.parametrize("failing", ["forget_inventories", "start_scan"])
+def test_start_failure_clears_busy_and_finishes_with_zero(qtbot, make_checker, failing):
     checker = make_checker(_mw())
-    _start(qtbot, checker, 7, PATH, "file", "rapidgator")
-    with qtbot.waitSignal(checker.progress, timeout=5000) as sig:
-        checker._coord._progress_callback("file", "rapidgator", 1, 2, 1, 2)
-    assert sig.args == ["file", "rapidgator", 1, 2, 1, 2]
+    setattr(checker._coord, failing, Mock(side_effect=RuntimeError("boom")))
+    seen = []
+    checker.busy_changed.connect(seen.append)
+    with qtbot.waitSignal(checker.finished, timeout=5000) as sig:
+        assert checker.check(7, PATH, "file", "rapidgator") == "started"
+    assert sig.args[0] == PATH and sig.args[1]["total_galleries"] == 0
+    assert not checker.is_busy()
+    assert seen == [True, False]
+
+
+def test_quit_while_reading_inputs_starts_no_scan(qtbot, make_checker):
+    import time
+    mw = _mw()
+    release = threading.Event()
+
+    def slow_read(fk, host_id):
+        release.wait(5)
+        return {"image_galleries": [], "file_uploads": [{"x": 1}]}
+
+    mw.queue_manager.store.get_scan_inputs_for_gallery.side_effect = slow_read
+    checker = make_checker(mw)
+    assert checker.check(7, PATH, "file", "rapidgator") == "started"
+    threading.Timer(0.2, release.set).start()
+    from PyQt6.QtWidgets import QApplication
+    QApplication.instance().aboutToQuit.emit()  # the real connection, not the slot
+    assert checker._pool.waitForDone(10)  # drained by the quit handler
+    qtbot.waitUntil(lambda: not checker.is_busy(), timeout=5000)
+    assert checker._coord.calls == []
+    assert checker._pool.activeThreadCount() == 0
 
 
 def test_imx_check_without_login_returns_no_imx_login(qtbot, make_checker):

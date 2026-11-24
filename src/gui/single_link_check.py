@@ -38,7 +38,7 @@ class _InputsRunnable(QRunnable):
             inputs = self._read()
         except Exception as e:
             log(f"Could not read link-check inputs: {e}", level="error", category="scanner")
-            inputs = {'image_galleries': [], 'file_uploads': []}
+            inputs = None  # failure marker: not the same as "nothing to check"
         try:
             self._deliver(inputs)
         except RuntimeError:
@@ -54,8 +54,6 @@ class SingleLinkChecker(QObject):
     refused = pyqtSignal(str, str, str)
     # path, the coordinator's summary
     finished = pyqtSignal(str, dict)
-    # host_type, host_id, checked, total, online_count, total_items
-    progress = pyqtSignal(str, str, int, int, int, int)
 
     # Private: carry results from worker threads onto the GUI thread.
     _inputs_ready = pyqtSignal(object)
@@ -69,10 +67,10 @@ class SingleLinkChecker(QObject):
             connection_limiter=ConnectionLimiter(),
             rename_worker=None,
         )
-        self._coord._progress_callback = self.progress.emit
         self._coord._completion_callback = self._scan_done.emit
         self._pool = QThreadPool()
         self._busy = False
+        self._quitting = False
         # (path, host_type, host_id) of the check in progress
         self._current: Optional[Tuple[str, str, str]] = None
 
@@ -121,9 +119,15 @@ class SingleLinkChecker(QObject):
         ))
         return 'started'
 
-    def _on_inputs_ready(self, inputs: Dict[str, list]) -> None:
-        """GUI thread: the inputs are read; start the scan or give up."""
+    def _on_inputs_ready(self, inputs: Optional[Dict[str, list]]) -> None:
+        """GUI thread: the inputs are read (None: the read failed); start the scan or give up."""
         path, host_type, host_id = self._current
+        if self._quitting or inputs is None:
+            if inputs is None:
+                log(f"Link check for {path} could not read its inputs",
+                    level="error", category="scanner")
+            self._fail(path)
+            return
         images = inputs.get('image_galleries', [])
         files = inputs.get('file_uploads', [])
         if not images and not files:
@@ -138,9 +142,13 @@ class SingleLinkChecker(QObject):
             self._coord.start_scan(images, files)
         except Exception as e:
             log(f"Could not start link check for {path}: {e}", level="error", category="scanner")
-            self._current = None
-            self._set_busy(False)
-            self.finished.emit(path, {'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
+            self._fail(path)
+
+    def _fail(self, path: str) -> None:
+        """Go idle and report a check that never ran (nothing was measured)."""
+        self._current = None
+        self._set_busy(False)
+        self.finished.emit(path, {'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
 
     # -- completion --------------------------------------------------------
 
@@ -162,8 +170,14 @@ class SingleLinkChecker(QObject):
     # -- shutdown ----------------------------------------------------------
 
     def _on_about_to_quit(self) -> None:
-        """Stop a running scan, as the Link Scanner dashboard does on close."""
+        """Stop a running scan, as the Link Scanner dashboard does on close.
+
+        Also stops a check still reading its inputs: no scan starts after
+        quit, and the pool is drained so no task outlives the app.
+        """
+        self._quitting = True
         try:
+            self._pool.waitForDone(int(_QUIT_WAIT_SECONDS * 1000))
             if self._coord.is_scanning:
                 self._coord.cancel()
                 if not self._coord.wait(timeout=_QUIT_WAIT_SECONDS):
