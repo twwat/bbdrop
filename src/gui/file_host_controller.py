@@ -256,8 +256,13 @@ class FileHostController(QObject):
         layout.addLayout(btn_layout)
         dlg.exec()
 
-    def _queue_file_host_upload(self, gallery_path: str, host_name: str, display_name: str):
-        """Queue a file host upload for a gallery."""
+    def _queue_file_host_upload(self, gallery_path: str, host_name: str, display_name: str,
+                                quiet: bool = False):
+        """Queue a file host upload for a gallery.
+
+        ``quiet`` skips the "Upload Queued" message box, for callers that queue
+        several uploads in one go and show their own feedback.
+        """
         from PyQt6.QtWidgets import QMessageBox
 
         if not os.path.exists(gallery_path):
@@ -287,8 +292,9 @@ class FileHostController(QObject):
             f"(upload_id={upload_id})", level="info", category="file_hosts")
         self._main_window.worker_signal_handler._update_filehost_queue_for_host(host_name)
         self._main_window._update_specific_gallery_display(gallery_path)
-        QMessageBox.information(self._main_window, "Upload Queued",
-            f"Gallery queued for upload to {display_name}.\nThe upload will begin shortly.")
+        if not quiet:
+            QMessageBox.information(self._main_window, "Upload Queued",
+                f"Gallery queued for upload to {display_name}.\nThe upload will begin shortly.")
 
     def _describe_queued_upload(self, gallery_path: str, host_name: str,
                                 upload_id: Optional[int]) -> str:

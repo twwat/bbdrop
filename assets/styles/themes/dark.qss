@@ -278,3 +278,33 @@ QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="editor"]:focus,
 QWidget#galleryPropertiesPanel QComboBox[propertiesRole="editor"]:focus { border: 1px solid $colors.dark.accent.primary; }
 QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields { background: transparent; border: none; color: $colors.dark.accent.primary; }
 QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields:hover { color: $colors.dark.accent.highlight; }
+
+/* Gallery Properties window: attention bar */
+QWidget#galleryAttentionBar { background-color: $colors.dark.background.secondary; border: 1px solid $colors.dark.status.warning_border; border-left: 4px solid $colors.dark.status.warning; border-radius: 4px; }
+QWidget#galleryAttentionBar QPushButton[flat="true"] { background: transparent; border: none; color: $colors.dark.accent.primary; text-decoration: underline; }
+QWidget#galleryAttentionBar QPushButton[flat="true"]:hover { color: $colors.dark.accent.highlight; }
+
+/* Gallery Properties window: Overview right column (journey) */
+QWidget#galleryJourney QScrollArea#journeyScroll,
+QWidget#galleryJourney QWidget#journeyContent { background: transparent; }
+QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { font-weight: bold; }
+QWidget#galleryJourney QLabel[journeyRole="summary"],
+QWidget#galleryJourney QLabel[journeyRole="times"],
+QWidget#galleryJourney QLabel[journeyRole="progress"] { color: $colors.dark.text.secondary; }
+QWidget#galleryJourney QLabel[journeyRole="error"] { color: $colors.dark.status.error; }
+QWidget#galleryJourney QLabel[journeyRole="preview"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 4px; color: $colors.dark.text.secondary; }
+QWidget#galleryJourney QFrame[journeyRole="dot"] { border-radius: 6px; border: 2px solid $colors.dark.border.default; background-color: transparent; }
+QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="done"] { background-color: $colors.dark.status.success; border: 2px solid $colors.dark.status.success; }
+QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="attention"] { background-color: $colors.dark.status.warning; border: 2px solid $colors.dark.status.warning; }
+QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="active"] { background-color: $colors.dark.progress.uploading; border: 2px solid $colors.dark.progress.uploading_border; }
+QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="todo"] { background-color: transparent; border: 2px solid $colors.dark.border.default; }
+QWidget#galleryJourney QFrame[journeyRole="line"] { background-color: $colors.dark.border.default; border: none; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"] { background-color: $colors.dark.background.secondary; border: 1px solid $colors.dark.border.default; border-left: 4px solid $colors.dark.border.default; border-radius: 4px; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="online"] { border-left: 4px solid $colors.dark.status.success; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="offline"],
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="failed"] { border-left: 4px solid $colors.dark.status.error; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="uploading"] { border-left: 4px solid $colors.dark.progress.uploading; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="done_unchecked"] { border-left: 4px solid $colors.dark.status.warning; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.dark.background.hover; border: 1px solid $colors.dark.accent.primary; border-left: 4px solid $colors.dark.accent.primary; }
+QWidget#galleryJourney QPushButton[flat="true"] { background: transparent; border: none; color: $colors.dark.accent.primary; }
+QWidget#galleryJourney QPushButton[flat="true"]:hover { color: $colors.dark.accent.highlight; }

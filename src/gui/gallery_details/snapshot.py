@@ -61,6 +61,7 @@ class AttentionItem:
     host_id: Optional[str]
     text: str
     fix_label: Optional[str]
+    post_id: Optional[int] = None  # the forum_posts row, for 'post_stale'
 
 
 @dataclass
@@ -219,7 +220,8 @@ def attention_items(item, snapshot: GallerySnapshot) -> List[AttentionItem]:
             name = forum_names.get(post.get('forum_fk'))
             where = f" on {name}" if name else ""
             items.append(AttentionItem(
-                'post_stale', None, f"Forum post{where} is out of date", 'Update post'))
+                'post_stale', None, f"Forum post{where} is out of date", 'Update post',
+                post_id=post.get('id')))
 
     states = image_online_states(
         snapshot.images, snapshot.image_scan, getattr(item, 'finished_time', None))

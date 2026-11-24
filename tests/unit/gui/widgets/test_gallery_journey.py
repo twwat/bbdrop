@@ -1,0 +1,731 @@
+#!/usr/bin/env python3
+"""
+pytest-qt tests for GalleryJourney (the Properties window's Overview right column)
+and run_fix (the one place an attention fix becomes an action).
+
+Nothing here uploads, checks a link or logs in: the main window's collaborators
+are spec'd mocks and the link checker is a fake with the real method signatures.
+"""
+
+import os
+import threading
+import time
+from unittest.mock import Mock, create_autospec, patch
+
+import pytest
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtWidgets import QPushButton
+
+from src.gui.file_host_controller import FileHostController
+from src.gui.gallery_details.snapshot import (
+    AttentionItem, GallerySnapshot, HostRow,
+)
+from src.gui.single_link_check import SingleLinkChecker
+from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
+from src.gui.widgets import gallery_journey
+from src.gui.widgets.gallery_journey import GalleryJourney, run_fix
+from src.processing.file_host_worker_manager import FileHostWorkerManager
+from src.processing.file_host_workers import FileHostWorker
+from src.storage.queue_manager import GalleryQueueItem
+from src.utils.format_utils import format_binary_size
+
+THEMES = os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'assets', 'styles', 'themes')
+
+
+class FakeChecker(QObject):
+    """SingleLinkChecker's public surface, with its real signatures and signals."""
+    busy_changed = pyqtSignal(bool)
+    refused = pyqtSignal(str, str, str)
+    finished = pyqtSignal(str, dict)
+
+    def __init__(self):
+        super().__init__()
+        self.busy = False
+        self.imx_login = True
+        self.result = 'started'
+        self.calls = []
+
+    def is_busy(self):
+        return self.busy
+
+    def can_check_image(self, host_id):
+        return host_id != 'imx' or self.imx_login
+
+    def check(self, gallery_fk, gallery_path, host_type, host_id):
+        self.calls.append((gallery_fk, gallery_path, host_type, host_id))
+        return self.result
+
+
+class FakeMainWindow:
+    """Only the attributes the journey uses; collaborators are spec'd."""
+
+    def __init__(self):
+        self.file_host_controller = create_autospec(FileHostController, instance=True)
+        self.file_host_manager = Mock(spec=FileHostWorkerManager)
+        self.workers = {}
+        self.file_host_manager.get_worker.side_effect = lambda host_id: self.workers.get(host_id)
+        self.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
+        self.start_single_item = Mock()
+        self.copy_bbcode_to_clipboard = Mock()
+        self.regenerate_bbcode_for_gallery = Mock()
+        self.view_bbcode_files = Mock()
+        self.update_forum_post_from_ui = Mock()
+        self.open_forum_composer = Mock()
+        self.status_bar = Mock()
+
+    def statusBar(self):
+        return self.status_bar
+
+    def add_worker(self, host_id, current_db_id=None):
+        worker = Mock(spec=FileHostWorker)
+        worker.current_db_id = current_db_id
+        self.workers[host_id] = worker
+        return worker
+
+
+def make_item(**kw):
+    values = dict(path=os.path.join(os.sep, 'galleries', 'summer'), name='Summer', status='completed',
+                  db_id=7, total_images=87, uploaded_images=87, template_name='Default',
+                  image_host_id='imx', gallery_id='7xk2Pq', gallery_url='https://imx.to/g/7xk2Pq',
+                  finished_time=1000.0)
+    values.update(kw)
+    return GalleryQueueItem(**values)
+
+
+def make_row(host_id='k2s', state='online', **kw):
+    values = dict(host_id=host_id, display_name={'k2s': 'Keep2Share', 'filejoker': 'FileJoker',
+                                                 'rapidgator': 'Rapidgator'}.get(host_id, host_id),
+                  state=state, sent_ts=1100, checked_ts=1200,
+                  download_url=f'https://{host_id}.example/file/abc', error='', progress=None,
+                  file_size=398 * 1024 * 1024, part_count=1)
+    values.update(kw)
+    return HostRow(**values)
+
+
+def make_snapshot(item, rows=(), **kw):
+    values = dict(path=item.path, gallery_fk=item.db_id, host_rows=list(rows), image_scan=None,
+                  images=[], local_files=[], forum_posts=[], destinations=[])
+    values.update(kw)
+    return GallerySnapshot(**values)
+
+
+@pytest.fixture
+def mw():
+    return FakeMainWindow()
+
+
+@pytest.fixture
+def checker():
+    return FakeChecker()
+
+
+@pytest.fixture
+def item():
+    return make_item()
+
+
+@pytest.fixture
+def make_journey(qtbot, mw, checker, item):
+    journeys = []
+
+    def _make(item_=None, rows=(), snapshot=None, **snap_kw):
+        it = item_ or item
+        j = GalleryJourney(mw, it.path)
+        qtbot.addWidget(j)
+        j.refresh(it, snapshot or make_snapshot(it, rows, **snap_kw))
+        journeys.append(j)
+        return j
+
+    # The patches stay active for the whole test: the BBCode preview reads on a worker thread
+    with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+            patch.object(gallery_journey, 'resolve_gallery_bbcode',
+                         return_value=("[b]Summer[/b]\nline two", 'database')):
+        yield _make
+        for j in journeys:
+            j.shutdown()
+
+
+def labelled(widget):
+    return [b.text() for b in widget.findChildren(QPushButton) if not b.isHidden()]
+
+
+class TestStructure:
+    def test_step_order_and_names(self, make_journey):
+        assert make_journey().step_names() == ["Images", "Image host", "File hosts", "BBCode", "Forum"]
+
+    def test_theme_rules_exist_in_both_files(self):
+        for name in ('light.qss', 'dark.qss'):
+            with open(os.path.join(THEMES, name), encoding='utf-8') as f:
+                text = f.read()
+            assert '#galleryAttentionBar' in text
+            assert '#galleryJourney' in text
+            assert 'journeyStep' in text
+            assert 'hostState' in text
+
+
+class TestHostRows:
+    @pytest.mark.parametrize("state, expected", [
+        ('not_sent', ["Upload"]),
+        ('failed', ["Retry"]),
+        ('offline', ["Reupload"]),
+        ('online', []),
+        ('uploading', []),
+        ('done_unchecked', []),
+        ('pending', []),
+    ])
+    def test_one_labelled_button_per_host_state(self, make_journey, mw, state, expected):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row(state=state, progress=(1, 2) if state == 'uploading' else None)])
+        assert j.host_row('k2s').labelled_buttons() == expected
+
+    @pytest.mark.parametrize("state, label", [
+        ('not_sent', "Upload"), ('failed', "Retry"), ('offline', "Reupload")])
+    def test_button_calls_existing_queue_path(self, make_journey, mw, item, state, label):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row(state=state)])
+        j.host_row('k2s').button(label).click()
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'k2s', 'Keep2Share')
+
+    def test_reupload_calls_existing_path(self, make_journey, mw, item):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row(state='online')])
+        j.host_row('k2s').action('Reupload').trigger()
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'k2s', 'Keep2Share')
+
+    def test_upload_disabled_when_host_not_running(self, make_journey, mw):
+        j = make_journey(rows=[make_row(state='not_sent')])  # no worker
+        button = j.host_row('k2s').button("Upload")
+        assert not button.isEnabled()
+        assert button.toolTip() == "Keep2Share isn't running"
+        button.click()
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+
+    def test_reupload_and_retry_also_disabled_when_host_not_running(self, make_journey):
+        j = make_journey(rows=[make_row('k2s', 'offline'), make_row('filejoker', 'failed')])
+        assert not j.host_row('k2s').button("Reupload").isEnabled()
+        assert not j.host_row('filejoker').button("Retry").isEnabled()
+
+    def test_full_download_url_shown(self, make_journey):
+        urls = "https://k2s.example/file/a\nhttps://k2s.example/file/b\nhttps://k2s.example/file/c"
+        j = make_journey(rows=[make_row(download_url=urls, part_count=3)])
+        assert j.host_row('k2s').link_label.text() == urls
+
+    def test_offline_link_struck_through(self, make_journey):
+        j = make_journey(rows=[make_row(state='offline')])
+        assert j.host_row('k2s').link_label.font().strikeOut()
+
+    def test_online_link_not_struck_through(self, make_journey):
+        j = make_journey(rows=[make_row(state='online')])
+        assert not j.host_row('k2s').link_label.font().strikeOut()
+
+    def test_failed_row_shows_the_whole_reason(self, make_journey):
+        reason = "Upload failed: server answered 503 for part 2 of 3, giving up after 3 tries"
+        j = make_journey(rows=[make_row(state='failed', error=reason)])
+        assert j.host_row('k2s').error_label.text() == reason
+
+    def test_copy_link_copies_every_part(self, make_journey, qtbot):
+        urls = "https://k2s.example/file/a\nhttps://k2s.example/file/b"
+        j = make_journey(rows=[make_row(download_url=urls, part_count=2)])
+        with patch.object(gallery_journey, 'QApplication') as app:
+            j.host_row('k2s').copy_button.click()
+        app.clipboard.return_value.setText.assert_called_once_with(urls)
+
+    def test_open_link_opens_the_first_part(self, make_journey):
+        urls = "https://k2s.example/file/a\nhttps://k2s.example/file/b"
+        j = make_journey(rows=[make_row(download_url=urls, part_count=2)])
+        with patch.object(gallery_journey, 'QDesktopServices') as desktop:
+            j.host_row('k2s').action('Open link').trigger()
+        assert desktop.openUrl.call_args[0][0].toString() == "https://k2s.example/file/a"
+
+    def test_menu_holds_the_rest(self, make_journey):
+        j = make_journey(rows=[make_row(state='online')])
+        row = j.host_row('k2s')
+        for name in ("Check now", "Reupload", "Copy link", "Open link"):
+            assert row.action(name).isVisible() is True
+        assert row.action("Show error").isVisible() is False
+        assert row.action("Reupload").isVisible() is True
+
+    def test_offline_menu_does_not_repeat_the_button(self, make_journey):
+        j = make_journey(rows=[make_row(state='offline')])
+        assert j.host_row('k2s').action("Reupload").isVisible() is False
+
+    def test_show_error_opens_the_whole_text(self, make_journey):
+        reason = "A long reason " * 20
+        j = make_journey(rows=[make_row(state='failed', error=reason)])
+        with patch.object(gallery_journey, 'QMessageBox') as box:
+            j.host_row('k2s').action('Show error').trigger()
+        box.return_value.setText.assert_called_with(reason)
+
+    def test_status_word_uses_status_colours(self, make_journey):
+        from src.gui.theme_manager import get_online_status_colors
+        colors = get_online_status_colors()
+        j = make_journey(rows=[make_row('k2s', 'online'), make_row('filejoker', 'offline')])
+        assert colors['online'].name() in j.host_row('k2s').status_label.text()
+        assert colors['offline'].name() in j.host_row('filejoker').status_label.text()
+
+    def test_times_shown_in_full(self, make_journey):
+        from src.gui.table_row_manager import format_timestamp_for_display
+        j = make_journey(rows=[make_row(sent_ts=1_700_000_000, checked_ts=1_700_003_600)])
+        text = j.host_row('k2s').times_label.text()
+        assert format_timestamp_for_display(1_700_000_000)[0] in text
+        assert format_timestamp_for_display(1_700_003_600)[0] in text
+
+    def test_header_counts_good_rows_and_shows_size(self, make_journey):
+        rows = [make_row('k2s', 'online'), make_row('filejoker', 'offline'),
+                make_row('rapidgator', 'done_unchecked')]
+        j = make_journey(rows=rows)
+        text = j.step_text("File hosts")
+        assert "1 of 3 good" in text
+        assert "1 not checked" in text
+        assert format_binary_size(398 * 1024 * 1024) in text
+
+    def test_rows_follow_the_snapshot(self, make_journey, item):
+        j = make_journey(rows=[make_row('k2s'), make_row('filejoker')])
+        assert set(j.host_ids()) == {'k2s', 'filejoker'}
+        j.refresh(item, make_snapshot(item, [make_row('k2s')]))
+        assert j.host_ids() == ['k2s']
+
+
+class TestCancel:
+    def test_cancel_calls_worker_for_this_gallery_only(self, make_journey, mw, item):
+        worker = mw.add_worker('k2s', current_db_id=item.db_id)
+        j = make_journey(rows=[make_row(state='uploading', progress=(10, 100))])
+        button = j.host_row('k2s').cancel_button
+        assert button.isEnabled()
+        button.click()
+        worker.cancel_current_upload.assert_called_once_with()
+
+    def test_cancel_disabled_when_worker_is_on_another_gallery(self, make_journey, mw, item):
+        worker = mw.add_worker('k2s', current_db_id=item.db_id + 1)
+        j = make_journey(rows=[make_row(state='uploading', progress=(10, 100))])
+        button = j.host_row('k2s').cancel_button
+        assert not button.isEnabled()
+        button.click()
+        worker.cancel_current_upload.assert_not_called()
+
+    def test_cancel_checks_the_worker_again_at_click_time(self, make_journey, mw, item):
+        worker = mw.add_worker('k2s', current_db_id=item.db_id)
+        j = make_journey(rows=[make_row(state='uploading', progress=(10, 100))])
+        worker.current_db_id = item.db_id + 1  # the worker moved on
+        j.host_row('k2s')._emit_action('cancel')
+        worker.cancel_current_upload.assert_not_called()
+
+    def test_cancel_disabled_without_a_worker(self, make_journey):
+        j = make_journey(rows=[make_row(state='uploading', progress=(10, 100))])
+        assert not j.host_row('k2s').cancel_button.isEnabled()
+
+    def test_cancel_only_while_uploading(self, make_journey, mw):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row(state='online')])
+        assert j.host_row('k2s').cancel_button.isHidden()
+
+
+class TestLinkChecks:
+    def test_check_now_starts_a_file_check(self, make_journey, mw, checker, item):
+        j = make_journey(rows=[make_row(state='online')])
+        j.host_row('k2s').action('Check now').trigger()
+        assert checker.calls == [(item.db_id, item.path, 'file', 'k2s')]
+
+    def test_check_disabled_while_checker_busy(self, make_journey, checker):
+        j = make_journey(rows=[make_row(state='online')])
+        row = j.host_row('k2s')
+        assert row.action('Check now').isEnabled()
+        checker.busy = True
+        checker.busy_changed.emit(True)
+        assert not row.action('Check now').isEnabled()
+        assert not j.image_check_button.isEnabled()
+        checker.busy = False
+        checker.busy_changed.emit(False)
+        assert row.action('Check now').isEnabled()
+
+    def test_check_not_offered_before_the_upload_finishes(self, make_journey):
+        j = make_journey(rows=[make_row(state='uploading', progress=(1, 2))])
+        assert not j.host_row('k2s').action('Check now').isVisible()
+
+    def test_image_check_starts_an_image_check(self, make_journey, checker, item):
+        j = make_journey()
+        j.image_check_button.click()
+        assert checker.calls == [(item.db_id, item.path, 'image', 'imx')]
+
+    def test_image_check_disabled_without_imx_login(self, make_journey, checker):
+        checker.imx_login = False
+        j = make_journey()
+        assert not j.image_check_button.isEnabled()
+        assert "login" in j.image_check_button.toolTip()
+        j.image_check_button.click()
+        assert checker.calls == []
+
+    def test_refused_check_gives_feedback_for_own_check_only(self, make_journey, mw, checker, item):
+        j = make_journey(rows=[make_row(state='online')])
+        # A check somebody else started: no message
+        checker.refused.emit(item.path, 'k2s', 'nothing')
+        mw.status_bar.showMessage.assert_not_called()
+        # Ours
+        j.host_row('k2s').action('Check now').trigger()
+        checker.refused.emit(item.path, 'k2s', 'nothing')
+        mw.status_bar.showMessage.assert_called_once_with("Nothing to check for Keep2Share yet.", 5000)
+
+    def test_unfinished_check_says_it_could_not_be_checked(self, make_journey, mw, checker, item):
+        j = make_journey(rows=[make_row(state='online')])
+        j.host_row('k2s').action('Check now').trigger()
+        checker.finished.emit(item.path, {'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
+        mw.status_bar.showMessage.assert_called_once_with("Keep2Share couldn't be checked.", 5000)
+
+    def test_finished_check_with_results_stays_quiet(self, make_journey, mw, checker, item):
+        j = make_journey(rows=[make_row(state='online')])
+        j.host_row('k2s').action('Check now').trigger()
+        checker.finished.emit(item.path, {'total_hosts': 1, 'total_galleries': 1, 'elapsed': 3})
+        mw.status_bar.showMessage.assert_not_called()
+
+    def test_busy_refusal_says_so(self, make_journey, mw, checker):
+        checker.result = 'busy'
+        j = make_journey(rows=[make_row(state='online')])
+        j.host_row('k2s').action('Check now').trigger()
+        mw.status_bar.showMessage.assert_called_once_with("A link check is already running.", 5000)
+
+    def test_another_gallerys_result_is_ignored(self, make_journey, mw, checker):
+        j = make_journey(rows=[make_row(state='online')])
+        j.host_row('k2s').action('Check now').trigger()
+        checker.finished.emit(os.path.join(os.sep, 'galleries', 'other'),
+                              {'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
+        mw.status_bar.showMessage.assert_not_called()
+
+
+class TestProgressAndFocus:
+    def test_host_progress_updates_only_that_row(self, make_journey, mw):
+        for host in ('k2s', 'filejoker'):
+            mw.add_worker(host)
+        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(0, 1000)),
+                               make_row('filejoker', 'uploading', progress=(0, 1000))])
+        before = j.host_row('filejoker').progress_text()
+        j.set_host_progress('k2s', 500, 1000, 2048.0)
+        assert j.host_row('k2s').progress_bar.value() == 50
+        assert "50%" in j.host_row('k2s').progress_text()
+        assert "2.0 KiB/s" in j.host_row('k2s').progress_text()
+        assert j.host_row('filejoker').progress_bar.value() == 0
+        assert j.host_row('filejoker').progress_text() == before
+
+    def test_host_progress_for_an_unknown_host_is_ignored(self, make_journey):
+        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(0, 10))])
+        j.set_host_progress('nope', 1, 2, 3.0)  # must not raise
+
+    def test_focus_host_scrolls_and_highlights(self, make_journey, qtbot, mw):
+        rows = [make_row(f'host{i}', 'online', download_url="https://x.example/" + "a" * 60) for i in range(12)]
+        j = make_journey(rows=rows)
+        j.resize(420, 260)
+        j.show()
+        qtbot.waitExposed(j)
+        j.focus_host('host11')
+        qtbot.waitUntil(lambda: j.scroll_bar_value() > 0, timeout=2000)
+        row = j.host_row('host11')
+        assert row.property('focused') == 'true'
+        assert j.host_row('host0').property('focused') != 'true'
+        qtbot.waitUntil(lambda: row.property('focused') != 'true', timeout=3000)
+
+    def test_focus_before_the_rows_exist_applies_on_refresh(self, qtbot, mw, checker, item):
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("", None)):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            j.focus_host('k2s')
+            j.refresh(item, make_snapshot(item, [make_row('k2s')]))
+        assert j.host_row('k2s').property('focused') == 'true'
+        j.shutdown()
+
+
+class TestImagesStep:
+    def test_not_started_gallery_offers_start(self, make_journey, mw):
+        it = make_item(status='ready', uploaded_images=0)
+        j = make_journey(it)
+        assert "Start" in labelled(j.step_widget("Images"))
+        j.step_button("Images", "Start").click()
+        mw.start_single_item.assert_called_once_with(it.path)
+        assert j.step_state("Images") == 'todo'
+
+    def test_scan_failed_offers_rescan(self, make_journey, mw):
+        it = make_item(status='scan_failed', uploaded_images=0, error_message="Could not read folder")
+        j = make_journey(it)
+        assert "Rescan" in labelled(j.step_widget("Images"))
+        j.step_button("Images", "Rescan").click()
+        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'rescan_additive_via_menu', [it.path])
+        assert "Could not read folder" in j.step_text("Images")
+        assert j.step_state("Images") == 'attention'
+
+    def test_upload_failed_offers_retry(self, make_journey, mw):
+        it = make_item(status='upload_failed', uploaded_images=10, error_message="Connection reset")
+        j = make_journey(it)
+        j.step_button("Images", "Retry").click()
+        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'retry_selected_via_menu', [it.path])
+
+    def test_shows_uploaded_count_and_done_state(self, make_journey):
+        j = make_journey()
+        assert "87 of 87 uploaded" in j.step_text("Images")
+        assert j.step_state("Images") == 'done'
+
+    def test_set_progress_updates_count_during_upload(self, make_journey):
+        it = make_item(status='uploading', uploaded_images=3, finished_time=None)
+        j = make_journey(it)
+        assert j.step_state("Images") == 'active'
+        j.set_progress(40, 87)
+        assert "40 of 87 uploaded" in j.step_text("Images")
+
+    def test_see_files_emits(self, make_journey, qtbot):
+        j = make_journey()
+        with qtbot.waitSignal(j.show_files_requested):
+            j.step_button("Images", "See files").click()
+
+    def test_open_folder_uses_the_menu_target(self, make_journey, mw, item):
+        j = make_journey()
+        j.folder_button.click()
+        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'open_folders_via_menu', [item.path])
+
+
+class TestImageHostStep:
+    def test_before_upload_says_not_uploaded_yet(self, make_journey):
+        it = make_item(status='ready', uploaded_images=0, gallery_url='', gallery_id='')
+        j = make_journey(it)
+        assert "Not uploaded yet" in j.step_text("Image host")
+        assert j.step_state("Image host") == 'todo'
+
+    def test_shows_online_count_gallery_id_and_check_time(self, make_journey):
+        from src.gui.table_row_manager import format_timestamp_for_display
+        images = [(f"{i}.jpg", {'image_url': f"https://i/{i}", 'thumb_url': f"https://t/{i}"})
+                  for i in range(4)]
+        scan = {'checked_ts': 1_700_000_000, 'status': 'online', 'online_count': 4, 'total_count': 4}
+        it = make_item(finished_time=1_600_000_000.0)
+        j = make_journey(it, images=images, image_scan=scan)
+        text = j.step_text("Image host")
+        assert "4/4 online" in text
+        assert "7xk2Pq" in text
+        assert format_timestamp_for_display(1_700_000_000)[0] in text
+        assert j.step_state("Image host") == 'done'
+
+    def test_offline_images_need_attention(self, make_journey):
+        images = [("a.jpg", {'image_url': "https://i/a", 'thumb_url': "https://t/a"}),
+                  ("b.jpg", {'image_url': "https://i/b", 'thumb_url': "https://t/b"})]
+        scan = {'checked_ts': 1_700_000_000, 'status': 'partial', 'online_count': 1, 'total_count': 2,
+                'offline_urls': ["https://i/b"]}
+        j = make_journey(make_item(finished_time=1_600_000_000.0), images=images, image_scan=scan)
+        assert "1/2 online" in j.step_text("Image host")
+        assert j.step_state("Image host") == 'attention'
+
+    def test_unchecked_images_are_not_called_online(self, make_journey):
+        images = [("a.jpg", {'image_url': "https://i/a", 'thumb_url': "https://t/a"})]
+        j = make_journey(images=images, image_scan=None)
+        text = j.step_text("Image host")
+        assert "online" not in text.lower().replace("not checked", "")
+        assert "not checked" in text.lower()
+
+    def test_open_gallery_uses_the_menu_target(self, make_journey, mw, item):
+        j = make_journey()
+        j.open_gallery_button.click()
+        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'open_gallery_links_via_menu', [item.path])
+
+    def test_copy_gallery_link(self, make_journey, item):
+        j = make_journey()
+        with patch.object(gallery_journey, 'QApplication') as app:
+            j.copy_gallery_button.click()
+        app.clipboard.return_value.setText.assert_called_once_with(item.gallery_url)
+
+    def test_renamed_state_for_imx(self, make_journey):
+        j = make_journey()
+        j.set_renamed(True)
+        assert "Renamed" in j.step_text("Image host")
+
+    def test_logo_comes_from_the_icon_manager(self, qtbot, mw, checker, item):
+        from PyQt6.QtWidgets import QLabel
+        icons = Mock()
+        icons.make_image_host_logo_label.return_value = QLabel("LOGO")
+        icons.make_file_host_logo_label.return_value = QLabel("FLOGO")
+        with patch.object(gallery_journey, 'get_icon_manager', return_value=icons), \
+                patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("", None)):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            j.refresh(item, make_snapshot(item, [make_row('k2s')]))
+        icons.make_image_host_logo_label.assert_called()
+        icons.make_file_host_logo_label.assert_called()
+        j.shutdown()
+
+
+class TestBBCodeStep:
+    def test_step_before_completion_says_after_upload(self, make_journey):
+        it = make_item(status='uploading', finished_time=None)
+        j = make_journey(it)
+        assert "once the upload finishes" in j.step_text("BBCode")
+        assert j.step_state("BBCode") == 'todo'
+        assert labelled(j.step_widget("BBCode")) == []
+
+    def test_completed_shows_template_and_preview_text(self, make_journey, qtbot):
+        j = make_journey()
+        assert "Default" in j.step_text("BBCode")
+        qtbot.waitUntil(lambda: "line two" in j.preview_label.text(), timeout=3000)
+        assert j.step_state("BBCode") == 'done'
+
+    def test_preview_is_read_off_the_gui_thread(self, qtbot, mw, checker, item):
+        threads = []
+
+        def fake_resolve(**kw):
+            threads.append(threading.current_thread())
+            return "[b]x[/b]", 'database'
+
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', side_effect=fake_resolve):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            j.refresh(item, make_snapshot(item))
+            qtbot.waitUntil(lambda: bool(threads), timeout=3000)
+            qtbot.waitUntil(lambda: "[b]x[/b]" in j.preview_label.text(), timeout=3000)
+        assert threads[0] is not threading.main_thread()
+        assert threads[0] is not threading.current_thread()
+        j.shutdown()
+
+    def test_preview_is_not_reread_when_nothing_changed(self, qtbot, mw, checker, item):
+        resolve = Mock(return_value=("[b]x[/b]", 'database'))
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', resolve):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            snap = make_snapshot(item, [make_row('k2s')])
+            j.refresh(item, snap)
+            qtbot.waitUntil(lambda: "[b]x[/b]" in j.preview_label.text(), timeout=3000)
+            j.refresh(item, snap)
+            j.refresh(item, snap)
+            time.sleep(0.05)
+        assert resolve.call_count == 1
+        j.shutdown()
+
+    def test_buttons_call_the_main_window(self, make_journey, mw, item):
+        j = make_journey()
+        j.step_button("BBCode", "Copy").click()
+        mw.copy_bbcode_to_clipboard.assert_called_once_with(item.path)
+        j.regenerate_button.click()
+        mw.regenerate_bbcode_for_gallery.assert_called_once_with(item.path)
+        j.full_view_button.click()
+        mw.view_bbcode_files.assert_called_once_with(item.path)
+
+
+class TestForumStep:
+    def _post(self, **kw):
+        values = dict(id=11, forum_fk=3, kind='thread', target_id='9', status='posted',
+                      posted_url='https://forum.example/t/9', posted_ts=1_700_000_000, last_error=None)
+        values.update(kw)
+        return values
+
+    def test_posts_are_listed_with_destination_time_and_status(self, make_journey):
+        from src.gui.table_row_manager import format_timestamp_for_display
+        dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
+                 'target_name': 'Releases'}]
+        j = make_journey(forum_posts=[self._post()], destinations=dest)
+        text = j.step_text("Forum")
+        assert "ExampleBoard" in text and "Releases" in text
+        assert format_timestamp_for_display(1_700_000_000)[0] in text
+        assert j.step_state("Forum") == 'done'
+
+    def test_stale_post_offers_update(self, make_journey, mw):
+        j = make_journey(forum_posts=[self._post(status='stale')])
+        assert "Update post" in labelled(j.step_widget("Forum"))
+        j.step_button("Forum", "Update post").click()
+        mw.update_forum_post_from_ui.assert_called_once_with(11)
+        assert j.step_state("Forum") == 'attention'
+
+    def test_open_post_opens_the_url(self, make_journey):
+        j = make_journey(forum_posts=[self._post()])
+        with patch.object(gallery_journey, 'QDesktopServices') as desktop:
+            j.forum_open_buttons()[0].click()
+        assert desktop.openUrl.call_args[0][0].toString() == 'https://forum.example/t/9'
+
+    def test_post_somewhere_else_opens_the_composer(self, make_journey, mw, item):
+        j = make_journey(forum_posts=[self._post()])
+        j.step_button("Forum", "+ Post somewhere else").click()
+        mw.open_forum_composer.assert_called_once_with([item.db_id])
+
+    def test_no_posts_shows_destinations_and_a_post_button(self, make_journey, mw, item):
+        dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
+                 'target_name': 'Releases'}]
+        j = make_journey(destinations=dest)
+        assert "ExampleBoard" in j.step_text("Forum")
+        j.step_button("Forum", "Post").click()
+        mw.open_forum_composer.assert_called_once_with([item.db_id])
+        assert j.step_state("Forum") == 'todo'
+
+    def test_post_not_offered_before_completion(self, make_journey):
+        it = make_item(status='uploading', finished_time=None)
+        j = make_journey(it)
+        assert "Post" not in labelled(j.step_widget("Forum"))
+
+
+class TestRunFix:
+    def _fix(self, kind, host_id=None, label=None, post_id=None):
+        return AttentionItem(kind, host_id, "text", label, post_id=post_id)
+
+    def test_run_fix_quiet_passes_quiet(self, mw, item):
+        mw.add_worker('k2s')
+        row = make_row('k2s', 'offline')
+        ok = run_fix(mw, item, row, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'k2s', 'Keep2Share', quiet=True)
+        assert ok is True
+
+    def test_run_fix_not_quiet(self, mw, item):
+        mw.add_worker('filejoker')
+        row = make_row('filejoker', 'failed')
+        run_fix(mw, item, row, self._fix('host_failed', 'filejoker', 'Retry FileJoker'), False)
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'filejoker', 'FileJoker', quiet=False)
+
+    def test_run_fix_skips_a_host_that_is_not_running(self, mw, item):
+        row = make_row('k2s', 'offline')
+        ok = run_fix(mw, item, row, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        assert ok is False
+
+    def test_run_fix_without_a_row_uses_the_registry_name(self, mw, item):
+        mw.add_worker('k2s')
+        with patch.object(gallery_journey, 'get_display_name', return_value='Keep2Share'):
+            run_fix(mw, item, None, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'k2s', 'Keep2Share', quiet=True)
+
+    def test_run_fix_retry_gallery(self, mw, item):
+        run_fix(mw, item, None, self._fix('gallery_failed', None, 'Retry upload'), True)
+        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'retry_selected_via_menu', [item.path])
+
+    def test_run_fix_rescan_gallery(self, mw, item):
+        run_fix(mw, item, None, self._fix('gallery_failed', None, 'Rescan'), True)
+        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'rescan_additive_via_menu', [item.path])
+
+    def test_run_fix_updates_the_stale_post(self, mw, item):
+        run_fix(mw, item, None, self._fix('post_stale', None, 'Update post', post_id=11), True)
+        mw.update_forum_post_from_ui.assert_called_once_with(11)
+
+    def test_run_fix_ignores_offline_images(self, mw, item):
+        ok = run_fix(mw, item, None, self._fix('images_offline'), True)
+        assert ok is False
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        mw.context_menu_helper._delegate_to_main_window.assert_not_called()
+
+
+class TestPreviewFailure:
+    def test_unreadable_bbcode_says_so_and_retries_next_refresh(self, qtbot, mw, checker, item):
+        resolve = Mock(side_effect=OSError("disk gone"))
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', resolve):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            snap = make_snapshot(item)
+            j.refresh(item, snap)
+            qtbot.waitUntil(lambda: "could not be read" in j.preview_label.text(), timeout=3000)
+            resolve.side_effect = None
+            resolve.return_value = ("[b]back[/b]", 'database')
+            j.refresh(item, snap)
+            qtbot.waitUntil(lambda: "[b]back[/b]" in j.preview_label.text(), timeout=3000)
+            j.shutdown()

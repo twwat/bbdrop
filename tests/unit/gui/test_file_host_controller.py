@@ -381,6 +381,24 @@ class TestQueueFileHostUpload:
         MockMsgBox.warning.assert_called_once()
         mock_main_window.queue_manager.store.add_file_host_upload.assert_not_called()
 
+    @pytest.mark.parametrize("kwargs, box_shown", [({}, True), ({'quiet': False}, True), ({'quiet': True}, False)])
+    @patch('os.path.exists', return_value=True)
+    def test_quiet_skips_the_queued_message_box(self, mock_exists, controller, mock_main_window,
+                                                kwargs, box_shown):
+        host = Mock()
+        host.name = "Filedot"
+        mock_config = Mock()
+        mock_config.get_host.return_value = host
+
+        with patch('src.gui.file_host_controller.log'), \
+             patch('src.core.file_host_config.get_config_manager', return_value=mock_config), \
+             patch('PyQt6.QtWidgets.QMessageBox') as MockMsgBox:
+            controller._queue_file_host_upload("/test/gallery", "filedot", "Filedot", **kwargs)
+
+        assert MockMsgBox.information.called is box_shown
+        # Quiet or not, the upload is queued
+        mock_main_window.queue_manager.store.add_file_host_upload.assert_called_once()
+
     def _queue(self, controller, host_display="Filedot"):
         host = Mock()
         host.name = host_display
