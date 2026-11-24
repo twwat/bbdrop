@@ -12,6 +12,7 @@ import pytest
 from PyQt6.QtWidgets import QLineEdit
 
 from src.gui.gallery_table_controller import GalleryTableController
+from src.gui.progress_tracker import ProgressTracker
 from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
 from src.gui.widgets.gallery_properties_panel import (
     GalleryPropertiesPanel, _ValueText, THUMB_COUNT, COVER_SIZE,
@@ -39,6 +40,8 @@ class FakeMainWindow:
         self.gallery_table_controller.set_custom_field.return_value = True
         self.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
         self.set_image_host_for_galleries = Mock()
+        self.progress_tracker = Mock(spec=ProgressTracker)
+        self.progress_tracker.display_status.side_effect = lambda item: item.status
 
 
 @pytest.fixture
@@ -122,6 +125,50 @@ class TestRows:
         item.path = "C:/" + "very_long_folder_name_" * 12
         panel = make_panel(item_=item)
         assert panel.value_widgets['path'].value() == item.path
+
+
+class TestStatusAndRenamed:
+    def test_status_text_uses_the_tables_display_status(self, make_panel, item):
+        item.status = 'completed'
+        item.finished_time = 1700000000
+        panel = make_panel(refresh=False)
+        panel.mw.progress_tracker.display_status.side_effect = lambda it: 'hosts_incomplete'
+        panel.refresh(item)
+        assert panel.value_widgets['STATUS_TEXT'].value() == "File hosts incomplete"
+        panel.mw.progress_tracker.display_status.assert_called_with(item)
+
+    def test_finished_blank_while_display_status_is_uploading(self, make_panel, item):
+        item.status = 'completed'
+        item.finished_time = 1700000000
+        panel = make_panel(refresh=False)
+        panel.mw.progress_tracker.display_status.side_effect = lambda it: 'uploading'
+        panel.refresh(item)
+        assert panel.value_widgets['FINISHED'].value() == ""
+
+    def test_status_falls_back_to_item_status_without_tracker(self, make_panel, item):
+        item.status = 'failed'
+        panel = make_panel(refresh=False)
+        del panel.mw.progress_tracker
+        panel.refresh(item)
+        assert panel.value_widgets['STATUS_TEXT'].value() == "Failed"
+
+    @pytest.mark.parametrize("renamed, shown", [(True, "Yes"), (False, "No"), (None, "—")])
+    def test_set_renamed(self, make_panel, renamed, shown):
+        panel = make_panel()
+        panel.set_renamed(renamed)
+        assert panel.value_widgets['RENAMED'].value() == shown
+        label, _w = panel._row_widgets['RENAMED']
+        assert label.text() == 'renamed'
+
+    def test_renamed_is_unknown_until_set(self, make_panel):
+        panel = make_panel()
+        assert panel.value_widgets['RENAMED'].value() == "—"
+
+    def test_renamed_survives_refresh(self, make_panel, item):
+        panel = make_panel()
+        panel.set_renamed(True)
+        panel.refresh(item)
+        assert panel.value_widgets['RENAMED'].value() == "Yes"
 
 
 class TestMoreFields:
@@ -256,7 +303,22 @@ class TestCover:
                             lambda it: str(sheet))
         panel = make_panel()
         assert panel._cover_source == str(sheet)
+        assert panel.cover_caption.text() == "Screenshot sheet"
+
+    def test_video_without_sheet_keeps_first_image_caption(self, make_panel, item, monkeypatch):
+        item.media_type = 'video'
+        monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path', lambda it: "")
+        panel = make_panel()
+        assert panel.cover_label.text() == "No preview"
         assert panel.cover_caption.text() == "First image"
+
+    def test_video_with_cover_set_says_cover(self, make_panel, item, gallery_dir, monkeypatch):
+        cover = _write_jpeg(gallery_dir / "cover.jpg")
+        item.media_type = 'video'
+        item.cover_source_path = str(cover)
+        monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path', lambda it: "x")
+        panel = make_panel()
+        assert panel.cover_caption.text() == "Cover"
 
     def test_unreadable_image_shows_placeholder(self, make_panel, gallery_dir, qtbot):
         bad = gallery_dir / "bad.jpg"

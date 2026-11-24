@@ -35,14 +35,15 @@ THUMB_SIZE = 56
 THUMB_COUNT = 5
 COVER_CAPTION = "Cover"
 FIRST_IMAGE_CAPTION = "First image"
+SHEET_CAPTION = "Screenshot sheet"
+UNKNOWN = "—"
 NO_PREVIEW = "No preview"
 
 # Column values shown as rows, in column order. Left out: the order number, the
 # status icon (its text is the "status text" row), the progress bar, the cover
-# and action columns, the file host columns, the forum post column and the
-# renamed icon (it needs a database read).
+# and action columns, the file host columns and the forum post column.
 _ROW_COLUMNS = (
-    'NAME', 'UPLOADED', 'STATUS_TEXT', 'ADDED', 'FINISHED', 'SIZE', 'TRANSFER',
+    'NAME', 'UPLOADED', 'STATUS_TEXT', 'ADDED', 'FINISHED', 'SIZE', 'TRANSFER', 'RENAMED',
     'TEMPLATE', 'IMAGE_HOST', 'GALLERY_ID',
     'CUSTOM1', 'CUSTOM2', 'CUSTOM3', 'CUSTOM4',
     'EXT1', 'EXT2', 'EXT3', 'EXT4',
@@ -102,6 +103,7 @@ class GalleryPropertiesPanel(QWidget):
         self._main_window = main_window
         self.gallery_path = gallery_path
         self._item = None
+        self._renamed: Optional[bool] = None
 
         self._sources: List[str] = []
         self._shown_sources: Optional[tuple] = None
@@ -268,6 +270,11 @@ class GalleryPropertiesPanel(QWidget):
         self._apply_sources()
         self._update_cover()
 
+    def set_renamed(self, renamed: Optional[bool]) -> None:
+        """Whether the gallery has been renamed on its image host; None when not known or not applicable."""
+        self._renamed = renamed
+        self.value_widgets['RENAMED'].set_value(self._format_value('RENAMED', self._item))
+
     @staticmethod
     def _select_combo(combo: QComboBox, data: str, display) -> None:
         """Select the entry with this data, adding it when the list lacks it (for example a disabled host)."""
@@ -282,8 +289,17 @@ class GalleryPropertiesPanel(QWidget):
         if not edit.hasFocus() and edit.text() != value:
             edit.setText(value)
 
-    @staticmethod
-    def _format_value(name: str, item) -> str:
+    def _display_status(self, item) -> str:
+        """The status the table shows (it waits for file hosts); the item's own status without a tracker."""
+        tracker = getattr(self._main_window, 'progress_tracker', None)
+        if tracker is not None:
+            try:
+                return tracker.display_status(item)
+            except Exception as e:
+                log(f"Could not get the display status: {e}", level="debug", category="ui")
+        return getattr(item, 'status', "") or ""
+
+    def _format_value(self, name: str, item) -> str:
         """Format a column value the way the gallery table shows it."""
         if name == 'NAME':
             return item.name or os.path.basename(item.path) or "Unknown"
@@ -291,12 +307,12 @@ class GalleryPropertiesPanel(QWidget):
             total = getattr(item, 'total_images', 0) or 0
             return f"{getattr(item, 'uploaded_images', 0) or 0}/{total}" if total > 0 else ""
         if name == 'STATUS_TEXT':
-            status = getattr(item, 'status', "") or ""
+            status = self._display_status(item)
             return _STATUS_LABELS.get(status) or status.capitalize()
         if name == 'ADDED':
             return format_timestamp_for_display(getattr(item, 'added_time', None))[0]
         if name == 'FINISHED':
-            if getattr(item, 'status', "") == 'uploading':
+            if self._display_status(item) == 'uploading':
                 return ""
             return format_timestamp_for_display(getattr(item, 'finished_time', None))[0]
         if name == 'SIZE':
@@ -308,6 +324,8 @@ class GalleryPropertiesPanel(QWidget):
             if getattr(item, 'status', "") == "uploading" and current > 0:
                 return format_binary_rate(current, precision=2)
             return format_binary_rate(final, precision=2) if final > 0 else ""
+        if name == 'RENAMED':
+            return UNKNOWN if self._renamed is None else ("Yes" if self._renamed else "No")
         if name == 'GALLERY_ID':
             return getattr(item, 'gallery_id', "") or ""
         if name == 'ONLINE_IMX':
@@ -449,7 +467,8 @@ class GalleryPropertiesPanel(QWidget):
         if item is None or getattr(item, 'is_from_archive', False):
             return FIRST_IMAGE_CAPTION, None
         if getattr(item, 'media_type', 'image') == 'video':
-            return FIRST_IMAGE_CAPTION, (resolve_sheet_path(item) or None)
+            sheet = resolve_sheet_path(item) or None
+            return (SHEET_CAPTION if sheet else FIRST_IMAGE_CAPTION), sheet
         return FIRST_IMAGE_CAPTION, (self._sources[0] if self._sources else None)
 
     def _update_cover(self) -> None:
