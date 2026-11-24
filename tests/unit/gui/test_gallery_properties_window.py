@@ -545,6 +545,21 @@ class TestRouting:
         qtbot.wait(50)
         assert window.snapshot is newer
 
+    def test_failed_read_says_so_and_the_next_reload_clears_it(self, qtbot, env):
+        item = env.add_gallery()
+        snapshot = env.loader.snapshots.pop(item.db_id)  # the read raises
+        window = open_gallery_properties(env.mw, item.path)
+        qtbot.waitUntil(lambda: len(env.loader.calls) == 1 and window.pending_loads() == 0, timeout=3000)
+
+        assert window.load_error_label.isVisibleTo(window)
+        assert window.load_error_label.text() == "Couldn't read this gallery's details."
+        assert window.snapshot is None
+
+        env.loader.snapshots[item.db_id] = snapshot
+        window.reload_snapshot()
+        env.wait_loaded(window)
+        assert not window.load_error_label.isVisibleTo(window)
+
     def test_app_quit_force_closes_windows(self, qtbot, env):
         a = env.add_gallery('A', db_id=7, status='ready', files=1)
         wa = open_gallery_properties(env.mw, a.path)

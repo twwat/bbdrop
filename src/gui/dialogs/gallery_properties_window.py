@@ -49,6 +49,7 @@ LOCKED_REASON = "Files can't change while the gallery is uploading"
 CLOSE_QUESTION = "Apply changes to the files before closing?"
 START_QUESTION = "Apply the file changes first?"
 FIX_QUESTION_TITLE = "Run these fixes?"
+LOAD_ERROR_TEXT = "Couldn't read this gallery's details."
 
 
 def _settings() -> QSettings:
@@ -133,6 +134,12 @@ class GalleryPropertiesWindow(QDialog):
         overview = QWidget()
         overview_layout = QVBoxLayout(overview)
         overview_layout.setContentsMargins(0, 6, 0, 0)
+        # Shown while the last read of the gallery failed; the next read that works hides it
+        self.load_error_label = QLabel(LOAD_ERROR_TEXT)
+        self.load_error_label.setProperty("class", "status-warning")
+        self.load_error_label.setWordWrap(True)
+        self.load_error_label.setVisible(False)
+        overview_layout.addWidget(self.load_error_label)
         self.attention_bar = GalleryAttentionBar()
         self.attention_bar.fix_requested.connect(self._on_fix_requested)
         self.attention_bar.show_offline_images_requested.connect(self._show_offline_images)
@@ -304,7 +311,9 @@ class GalleryPropertiesWindow(QDialog):
             return  # an older request than the latest: its data may be stale
         if snapshot is None:
             log(f"Could not read gallery #{self.db_id} for its window: {error}", level="warning", category="ui")
+            self.load_error_label.setVisible(True)
             return
+        self.load_error_label.setVisible(False)
         item = self._item()
         if item is None:
             return
