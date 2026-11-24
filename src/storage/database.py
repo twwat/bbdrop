@@ -3036,6 +3036,52 @@ class QueueStore:
 
         return result
 
+    def get_gallery_path(self, gallery_fk: int) -> Optional[str]:
+        """Return galleries.path for an id (it changes when a gallery is relocated)."""
+        with _ConnectionContext(self.db_path) as conn:
+            _ensure_schema(conn)
+            row = conn.execute("SELECT path FROM galleries WHERE id = ?", (gallery_fk,)).fetchone()
+        return row[0] if row else None
+
+    def get_scan_results_for_gallery(self, gallery_fk: int) -> List[Dict[str, Any]]:
+        """Get every host_scan_results row for one gallery.
+
+        Returns:
+            List of {host_type, host_id, status, online_count, total_count,
+            checked_ts, offline_urls}. offline_urls is a list of URLs, or None
+            when detail_json is NULL/unparseable or has no 'offline_urls' key.
+        """
+        results: List[Dict[str, Any]] = []
+        with _ConnectionContext(self.db_path) as conn:
+            _ensure_schema(conn)
+            cursor = conn.execute(
+                """SELECT host_type, host_id, status, online_count, total_count,
+                          checked_ts, detail_json
+                   FROM host_scan_results WHERE gallery_fk = ?
+                   ORDER BY host_type, host_id""",
+                (gallery_fk,),
+            )
+            for row in cursor.fetchall():
+                offline_urls = None
+                if row[6]:
+                    try:
+                        detail = json.loads(row[6])
+                        if isinstance(detail, dict):
+                            urls = detail.get('offline_urls')
+                            offline_urls = list(urls) if isinstance(urls, list) else None
+                    except (ValueError, TypeError):
+                        offline_urls = None
+                results.append({
+                    'host_type': row[0],
+                    'host_id': row[1],
+                    'status': row[2],
+                    'online_count': row[3],
+                    'total_count': row[4],
+                    'checked_ts': row[5],
+                    'offline_urls': offline_urls,
+                })
+        return results
+
     def get_scan_status_by_gallery_host(self) -> Dict[Tuple[str, str], Dict[str, Any]]:
         """Get per-gallery per-host scan status for the main queue table overlay.
 
@@ -3198,6 +3244,80 @@ class QueueStore:
 
         return results
 
+    @staticmethod
+    def _scan_image_gallery_entries(
+        conn: sqlite3.Connection, query: str, params: list
+    ) -> List[Dict[str, Any]]:
+        """Run a `SELECT g.id, g.image_host_id, g.name ...` query and shape each
+        row (plus its image URLs) the way ScanCoordinator.start_scan() expects."""
+        entries: List[Dict[str, Any]] = []
+        for row in conn.execute(query, params).fetchall():
+            gal_id, host_id, name = row[0], row[1], row[2]
+
+            # Gather URLs for this gallery
+            url_rows = conn.execute(
+                "SELECT url, thumb_url FROM images WHERE gallery_fk = ? AND (url IS NOT NULL OR thumb_url IS NOT NULL)",
+                (gal_id,)
+            ).fetchall()
+            image_urls = [r[0] for r in url_rows if r[0]]
+            thumb_urls = [r[1] for r in url_rows if r[1]]
+
+            entries.append({
+                'db_id': gal_id,
+                'image_host_id': host_id,
+                'name': name,
+                'thumb_urls': thumb_urls,
+                'image_urls': image_urls,
+            })
+        return entries
+
+    @staticmethod
+    def _scan_file_upload_entries(
+        conn: sqlite3.Connection, query: str, params: list
+    ) -> List[Dict[str, Any]]:
+        """Run a `SELECT fhu.gallery_fk, fhu.host_name, fhu.file_id, fhu.download_url ...`
+        query and shape each row the way ScanCoordinator.start_scan() expects."""
+        return [
+            {
+                'gallery_fk': row[0],
+                'host_name': row[1],
+                'file_id': row[2] or '',
+                'download_url': row[3] or '',
+            }
+            for row in conn.execute(query, params).fetchall()
+        ]
+
+    def get_scan_inputs_for_gallery(self, gallery_fk: int, host_id: str) -> Dict[str, List[Dict[str, Any]]]:
+        """Scan inputs for one gallery on one host, shaped like get_galleries_for_scan().
+
+        Args:
+            gallery_fk: galleries.id
+            host_id: An image host id ('imx', 'turbo', 'pixhost') for the image
+                     list, or a file-host name for the file list.
+
+        Returns:
+            {'image_galleries': [...], 'file_uploads': [...]}. Same filters as
+            get_galleries_for_scan() with no age filter: completed galleries /
+            completed uploads only.
+        """
+        with _ConnectionContext(self.db_path) as conn:
+            _ensure_schema(conn)
+            images = self._scan_image_gallery_entries(
+                conn,
+                """SELECT g.id, g.image_host_id, g.name FROM galleries g
+                   WHERE g.status = 'completed' AND g.image_host_id IS NOT NULL
+                     AND g.id = ? AND g.image_host_id = ?""",
+                [gallery_fk, host_id],
+            )
+            files = self._scan_file_upload_entries(
+                conn,
+                """SELECT fhu.gallery_fk, fhu.host_name, fhu.file_id, fhu.download_url
+                   FROM file_host_uploads fhu
+                   WHERE fhu.status = 'completed' AND fhu.gallery_fk = ? AND fhu.host_name = ?""",
+                [gallery_fk, host_id],
+            )
+        return {'image_galleries': images, 'file_uploads': files}
+
     def get_galleries_for_scan(
         self, age_days: int, host_filter: str, scan_type: str,
         age_mode: str = 'last_scan'
@@ -3258,24 +3378,7 @@ class QueueStore:
             elif scan_type == 'problems':
                 image_query += " AND hsr.status IN ('offline', 'partial')"
 
-            for row in conn.execute(image_query, params).fetchall():
-                gal_id, host_id, name = row[0], row[1], row[2]
-
-                # Gather URLs for this gallery
-                url_rows = conn.execute(
-                    "SELECT url, thumb_url FROM images WHERE gallery_fk = ? AND (url IS NOT NULL OR thumb_url IS NOT NULL)",
-                    (gal_id,)
-                ).fetchall()
-                image_urls = [r[0] for r in url_rows if r[0]]
-                thumb_urls = [r[1] for r in url_rows if r[1]]
-
-                result['image_galleries'].append({
-                    'db_id': gal_id,
-                    'image_host_id': host_id,
-                    'name': name,
-                    'thumb_urls': thumb_urls,
-                    'image_urls': image_urls,
-                })
+            result['image_galleries'] = self._scan_image_gallery_entries(conn, image_query, params)
 
             # --- File host uploads ---
             file_query = """
@@ -3307,13 +3410,7 @@ class QueueStore:
             elif scan_type == 'problems':
                 file_query += " AND hsr.status IN ('offline', 'partial')"
 
-            for row in conn.execute(file_query, fparams).fetchall():
-                result['file_uploads'].append({
-                    'gallery_fk': row[0],
-                    'host_name': row[1],
-                    'file_id': row[2] or '',
-                    'download_url': row[3] or '',
-                })
+            result['file_uploads'] = self._scan_file_upload_entries(conn, file_query, fparams)
 
         return result
 

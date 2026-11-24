@@ -1,0 +1,289 @@
+"""Data layer for the per-gallery Properties window.
+
+Builds an immutable ``GallerySnapshot`` from the database on a worker thread,
+plus pure helpers that turn raw upload and scan records into the rows and
+attention items the window renders. Nothing here touches Qt.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from src.core.constants import IMAGE_EXTENSIONS
+from src.storage.database import _connect
+from src.storage.forum_posting import (
+    get_effective_destinations,
+    list_forum_posts_for_gallery,
+)
+
+# Host row states
+STATE_NOT_SENT = 'not_sent'
+STATE_PENDING = 'pending'
+STATE_UPLOADING = 'uploading'
+STATE_ONLINE = 'online'
+STATE_OFFLINE = 'offline'
+STATE_FAILED = 'failed'
+STATE_DONE_UNCHECKED = 'done_unchecked'
+
+# Per-image online states
+IMAGE_ONLINE = 'online'
+IMAGE_OFFLINE = 'offline'
+IMAGE_NOT_CHECKED = 'not_checked'
+
+_GALLERY_FAILED_LABELS = {
+    'upload_failed': 'Retry upload',
+    'failed': 'Retry upload',
+    'scan_failed': 'Rescan',
+}
+
+
+@dataclass
+class HostRow:
+    host_id: str
+    display_name: str
+    state: str
+    sent_ts: Optional[int]
+    checked_ts: Optional[int]
+    download_url: str  # every part's link, in part order, joined by "\n"
+    error: str
+    progress: Optional[Tuple[int, int]]  # (uploaded_bytes, total_bytes) while uploading
+    file_size: Optional[int]
+    part_count: int = 1
+
+
+@dataclass
+class AttentionItem:
+    kind: str  # host_offline | host_failed | gallery_failed | post_stale | images_offline
+    host_id: Optional[str]
+    text: str
+    fix_label: Optional[str]
+
+
+@dataclass
+class GallerySnapshot:
+    path: str  # the gallery's current path in the DB (changes on relocation)
+    gallery_fk: Optional[int]
+    host_rows: List[HostRow]
+    image_scan: Optional[Dict[str, Any]]
+    images: List[Tuple[str, Dict[str, Any]]]
+    local_files: List[str] = field(default_factory=list)
+    forum_posts: List[Dict[str, Any]] = field(default_factory=list)
+    destinations: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def image_online_states(
+    images: List[Tuple[str, Dict[str, Any]]],
+    image_scan: Optional[Dict[str, Any]],
+    finished_ts: Optional[int],
+) -> Dict[str, str]:
+    """Map each image filename to 'online', 'offline' or 'not_checked'."""
+    not_checked = {name: IMAGE_NOT_CHECKED for name, _ in images}
+    if not image_scan:
+        return not_checked
+    checked_ts = image_scan.get('checked_ts')
+    if finished_ts is not None and (checked_ts is None or checked_ts < finished_ts):
+        return not_checked
+
+    offline_urls = image_scan.get('offline_urls')
+    if offline_urls is not None:
+        offline = set(offline_urls)
+        return {
+            name: IMAGE_OFFLINE
+            if (info.get('image_url') in offline or info.get('thumb_url') in offline)
+            else IMAGE_ONLINE
+            for name, info in images
+        }
+
+    status = image_scan.get('status')
+    online_count = image_scan.get('online_count') or 0
+    total_count = image_scan.get('total_count') or 0
+    if status == 'online' and online_count == total_count and total_count > 0:
+        return {name: IMAGE_ONLINE for name, _ in images}
+    if status == 'offline' and online_count == 0:
+        return {name: IMAGE_OFFLINE for name, _ in images}
+    return not_checked
+
+
+def _aggregate_state(parts: List[Dict[str, Any]], scan: Optional[Dict[str, Any]]) -> str:
+    statuses = [p.get('status') for p in parts]
+    if 'failed' in statuses:
+        return STATE_FAILED
+    if 'uploading' in statuses:
+        return STATE_UPLOADING
+    if 'pending' in statuses or 'blocked' in statuses:
+        return STATE_PENDING
+    if statuses and all(s == 'completed' for s in statuses):
+        if not scan:
+            return STATE_DONE_UNCHECKED
+        latest_finish = max((p.get('finished_ts') or 0) for p in parts)
+        scan_checked = scan.get('checked_ts')
+        if scan_checked is None or scan_checked < latest_finish:
+            return STATE_DONE_UNCHECKED
+        scan_status = scan.get('status')
+        if scan_status == 'online':
+            return STATE_ONLINE
+        if scan_status in ('offline', 'partial'):
+            return STATE_OFFLINE
+        return STATE_DONE_UNCHECKED
+    return STATE_NOT_SENT
+
+
+def build_host_rows(
+    uploads: List[Dict[str, Any]],
+    enabled_host_ids: List[str],
+    scan_by_host: Dict[str, Dict[str, Any]],
+    display_names: Dict[str, str],
+) -> List[HostRow]:
+    """One row per file host: every host with an upload record (parts
+    aggregated), then enabled hosts with no record as 'not_sent'."""
+    by_host: Dict[str, List[Dict[str, Any]]] = {}
+    for up in uploads:
+        by_host.setdefault(up['host_name'], []).append(up)
+
+    rows: List[HostRow] = []
+    for host_id, parts in by_host.items():
+        parts = sorted(parts, key=lambda p: p.get('part_number') or 0)
+        scan = scan_by_host.get(host_id)
+        state = _aggregate_state(parts, scan)
+
+        completed_ts = [p.get('finished_ts') for p in parts
+                        if p.get('status') == 'completed' and p.get('finished_ts') is not None]
+        sizes = [p['file_size'] for p in parts if p.get('file_size') is not None]
+        error = next((p.get('error_message') or '' for p in parts if p.get('status') == 'failed'), '')
+
+        progress = None
+        if state == STATE_UPLOADING:
+            progress = (
+                sum(p.get('uploaded_bytes') or 0 for p in parts),
+                sum(p.get('total_bytes') or 0 for p in parts),
+            )
+
+        rows.append(HostRow(
+            host_id=host_id,
+            display_name=display_names.get(host_id, host_id),
+            state=state,
+            sent_ts=max(completed_ts) if completed_ts else None,
+            checked_ts=scan.get('checked_ts') if scan else None,
+            download_url='\n'.join(p['download_url'] for p in parts if p.get('download_url')),
+            error=error,
+            progress=progress,
+            file_size=sum(sizes) if sizes else None,
+            part_count=len(parts),
+        ))
+
+    for host_id in enabled_host_ids:
+        if host_id in by_host:
+            continue
+        rows.append(HostRow(
+            host_id=host_id,
+            display_name=display_names.get(host_id, host_id),
+            state=STATE_NOT_SENT,
+            sent_ts=None, checked_ts=None, download_url='', error='',
+            progress=None, file_size=None, part_count=1,
+        ))
+    return rows
+
+
+def attention_items(item, snapshot: GallerySnapshot) -> List[AttentionItem]:
+    """Problems worth the user's attention, in display order: offline hosts,
+    failed hosts, a failed gallery, stale forum posts, offline images."""
+    items: List[AttentionItem] = []
+
+    for row in snapshot.host_rows:
+        if row.state == STATE_OFFLINE:
+            items.append(AttentionItem(
+                'host_offline', row.host_id,
+                f"{row.display_name} reports this upload as offline",
+                f"Reupload to {row.display_name}"))
+    for row in snapshot.host_rows:
+        if row.state == STATE_FAILED:
+            detail = f": {row.error}" if row.error else ""
+            items.append(AttentionItem(
+                'host_failed', row.host_id,
+                f"Upload to {row.display_name} failed{detail}",
+                f"Retry {row.display_name}"))
+
+    status = getattr(item, 'status', None)
+    if status in _GALLERY_FAILED_LABELS:
+        items.append(AttentionItem(
+            'gallery_failed', None, f"Gallery status is {status}",
+            _GALLERY_FAILED_LABELS[status]))
+
+    forum_names = {d.get('forum_fk'): d.get('forum_name') for d in snapshot.destinations}
+    for post in snapshot.forum_posts:
+        if post.get('status') == 'stale':
+            name = forum_names.get(post.get('forum_fk'))
+            where = f" on {name}" if name else ""
+            items.append(AttentionItem(
+                'post_stale', None, f"Forum post{where} is out of date", 'Update post'))
+
+    states = image_online_states(
+        snapshot.images, snapshot.image_scan, getattr(item, 'finished_time', None))
+    offline_count = sum(1 for s in states.values() if s == IMAGE_OFFLINE)
+    if offline_count:
+        items.append(AttentionItem(
+            'images_offline', None,
+            f"{offline_count} of {len(states)} images are offline", None))
+
+    return items
+
+
+def _list_local_images(path: str) -> List[str]:
+    """Full paths of the image files in a folder, sorted by filename."""
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return []
+    return [os.path.join(path, n) for n in sorted(names)
+            if n.lower().endswith(IMAGE_EXTENSIONS)
+            and os.path.isfile(os.path.join(path, n))]
+
+
+def load_gallery_snapshot(
+    store,
+    gallery_fk: int,
+    enabled_host_ids: List[str],
+    display_names: Dict[str, str],
+    media_type: str = 'image',
+    db_path: Optional[str] = None,
+) -> GallerySnapshot:
+    """Read everything the Properties window shows for one gallery.
+
+    Runs on a worker thread. Forum data is read through a connection of its
+    own (``store.db_path`` unless ``db_path`` is given), closed before return.
+    """
+    path = store.get_gallery_path(gallery_fk) or ''
+    uploads = store.get_file_host_uploads(path) if path else []
+    images = store.get_uploaded_images(path) if path else []
+
+    scan_rows = store.get_scan_results_for_gallery(gallery_fk)
+    scan_by_host = {r['host_id']: r for r in scan_rows if r['host_type'] == 'file'}
+    image_scan = next((r for r in scan_rows if r['host_type'] == 'image'), None)
+
+    host_rows = build_host_rows(uploads, enabled_host_ids, scan_by_host, display_names)
+
+    local_files: List[str] = []
+    if media_type == 'image' and path and os.path.isdir(path):
+        local_files = _list_local_images(path)
+
+    conn = _connect(db_path or store.db_path)
+    try:
+        conn.row_factory = sqlite3.Row
+        forum_posts = list_forum_posts_for_gallery(conn, gallery_fk)
+        destinations = get_effective_destinations(conn, gallery_fk)
+    finally:
+        conn.close()
+
+    return GallerySnapshot(
+        path=path,
+        gallery_fk=gallery_fk,
+        host_rows=host_rows,
+        image_scan=image_scan,
+        images=images,
+        local_files=local_files,
+        forum_posts=forum_posts,
+        destinations=destinations,
+    )

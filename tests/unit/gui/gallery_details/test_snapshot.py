@@ -1,0 +1,167 @@
+"""Tests for the gallery Properties window snapshot data layer."""
+
+import os
+
+import pytest
+
+from src.gui.gallery_details.snapshot import (
+    AttentionItem, GallerySnapshot, HostRow,
+    attention_items, build_host_rows, image_online_states, load_gallery_snapshot,
+)
+
+IMGS = [('a.jpg', {'image_url': 'u1', 'thumb_url': 't1'}), ('b.jpg', {'image_url': 'u2', 'thumb_url': 't2'})]
+
+
+@pytest.mark.unit
+def test_image_never_checked_is_not_checked():
+    assert image_online_states(IMGS[:1], None, 100) == {'a.jpg': 'not_checked'}
+
+
+@pytest.mark.unit
+def test_all_online_without_detail_is_online():
+    scan = {'status': 'online', 'online_count': 2, 'total_count': 2, 'offline_urls': None, 'checked_ts': 500}
+    assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'online', 'b.jpg': 'online'}
+
+
+@pytest.mark.unit
+def test_all_offline_without_detail_is_offline():
+    scan = {'status': 'offline', 'online_count': 0, 'total_count': 2, 'offline_urls': None, 'checked_ts': 500}
+    assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'offline', 'b.jpg': 'offline'}
+
+
+@pytest.mark.unit
+def test_partial_without_detail_is_not_checked_not_online():
+    scan = {'status': 'partial', 'online_count': 1, 'total_count': 2, 'offline_urls': None, 'checked_ts': 500}
+    assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'not_checked', 'b.jpg': 'not_checked'}
+
+
+@pytest.mark.unit
+def test_offline_url_marks_image_offline():
+    scan = {'status': 'partial', 'online_count': 1, 'total_count': 2, 'offline_urls': ['u2'], 'checked_ts': 500}
+    assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'online', 'b.jpg': 'offline'}
+
+
+@pytest.mark.unit
+def test_offline_thumb_url_marks_image_offline():  # Turbo/Pixhost are checked by thumbnail
+    scan = {'status': 'partial', 'online_count': 1, 'total_count': 2, 'offline_urls': ['t1'], 'checked_ts': 500}
+    assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'offline', 'b.jpg': 'online'}
+
+
+@pytest.mark.unit
+def test_image_scan_older_than_finish_is_not_checked():
+    scan = {'status': 'online', 'online_count': 2, 'total_count': 2, 'offline_urls': None, 'checked_ts': 50}
+    assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'not_checked', 'b.jpg': 'not_checked'}
+
+
+def _up(host, status, finished=10, url='https://h/x', part=0, size=5, err=None):
+    return {'host_name': host, 'status': status, 'finished_ts': finished, 'download_url': url,
+            'error_message': err, 'file_size': size, 'part_number': part}
+
+
+@pytest.mark.unit
+def test_host_rows_cover_records_and_enabled_hosts():
+    rows = build_host_rows([_up('rapidgator', 'completed')], ['rapidgator', 'filedot'],
+                           {'rapidgator': {'status': 'offline', 'checked_ts': 20}},
+                           {'rapidgator': 'Rapidgator', 'filedot': 'Filedot'})
+    assert [(r.host_id, r.state) for r in rows] == [('rapidgator', 'offline'), ('filedot', 'not_sent')]
+
+
+@pytest.mark.unit
+def test_completed_never_checked_is_done_unchecked():
+    [r] = build_host_rows([_up('gofile', 'completed')], [], {}, {'gofile': 'Gofile'})
+    assert r.state == 'done_unchecked'
+
+
+@pytest.mark.unit
+def test_offline_check_older_than_reupload_is_stale():
+    [r] = build_host_rows([_up('keep2share', 'completed', finished=30)], [],
+                          {'keep2share': {'status': 'offline', 'checked_ts': 20}}, {'keep2share': 'Keep2Share'})
+    assert r.state == 'done_unchecked'
+
+
+@pytest.mark.unit
+def test_split_archive_is_one_row():
+    rows = build_host_rows([_up('rapidgator', 'completed', url='https://r/1', part=1, size=3),
+                            _up('rapidgator', 'failed', url='', part=2, size=None, err='timeout')],
+                           [], {}, {'rapidgator': 'Rapidgator'})
+    [r] = rows
+    assert (r.state, r.part_count, r.download_url, r.file_size, r.error) == ('failed', 2, 'https://r/1', 3, 'timeout')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('upload_status,scan_status,expected', [
+    ('cancelled', None, 'not_sent'), ('blocked', None, 'pending'), ('pending', None, 'pending'),
+    ('uploading', None, 'uploading'), ('completed', 'partial', 'offline'), ('completed', 'unknown', 'done_unchecked'),
+    ('completed', 'online', 'online')])
+def test_state_table(upload_status, scan_status, expected):
+    scans = {'x': {'status': scan_status, 'checked_ts': 99}} if scan_status else {}
+    [r] = build_host_rows([_up('x', upload_status)], [], scans, {'x': 'X'})
+    assert r.state == expected
+
+
+@pytest.mark.unit
+def test_attention_fix_labels(make_item):
+    snap = GallerySnapshot('p', 1, [HostRow('keep2share', 'Keep2Share', 'offline', 1, 2, 'u', '', None, 417_438_106),
+                                    HostRow('filejoker', 'FileJoker', 'failed', None, None, '', 'Login captcha not answered', None, None)],
+                           {'status': 'partial', 'online_count': 0, 'total_count': 1, 'offline_urls': ['u9'], 'checked_ts': 10**10},
+                           [('z.jpg', {'image_url': 'u9', 'thumb_url': 't9'})], [], [], [])
+    items = attention_items(make_item(status='completed', finished_time=100), snap)
+    assert [(i.kind, i.fix_label) for i in items] == [
+        ('host_offline', 'Reupload to Keep2Share'), ('host_failed', 'Retry FileJoker'), ('images_offline', None)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('status,label', [('upload_failed', 'Retry upload'), ('failed', 'Retry upload'), ('scan_failed', 'Rescan')])
+def test_gallery_failed_fix_label(make_item, status, label):
+    snap = GallerySnapshot('p', 1, [], None, [], [], [], [])
+    [i] = attention_items(make_item(status=status, finished_time=None), snap)
+    assert (i.kind, i.fix_label) == ('gallery_failed', label)
+
+
+@pytest.mark.unit
+def test_stale_post_gives_update_post_item(make_item):
+    snap = GallerySnapshot('p', 1, [], None, [], [], [{'status': 'stale', 'forum_fk': 1}], [])
+    [i] = attention_items(make_item(), snap)
+    assert isinstance(i, AttentionItem)
+    assert (i.kind, i.fix_label) == ('post_stale', 'Update post')
+
+
+@pytest.mark.unit
+def test_split_archive_parts_aggregate_sent_ts_and_size():
+    [r] = build_host_rows([_up('rapidgator', 'completed', url='https://r/2', part=2, finished=12),
+                           _up('rapidgator', 'completed', url='https://r/1', part=1, finished=11)],
+                          [], {}, {'rapidgator': 'Rapidgator'})
+    assert r.download_url == 'https://r/1\nhttps://r/2'
+    assert r.sent_ts == 12 and r.file_size == 10
+
+
+@pytest.mark.unit
+def test_load_snapshot_reads_forum_rows(tmp_db_with_gallery_post_and_tab_destination):
+    store, fk, db_path = tmp_db_with_gallery_post_and_tab_destination  # real tmp DB; one forum post, one tab destination
+    snap = load_gallery_snapshot(store, fk, [], {}, db_path=db_path)
+    assert len(snap.forum_posts) == 1 and len(snap.destinations) == 1
+
+
+@pytest.mark.unit
+def test_load_snapshot_missing_folder(store_with_gallery):
+    store, path, fk = store_with_gallery  # the fixture's path does not exist on disk
+    assert load_gallery_snapshot(store, fk, [], {}).local_files == []
+
+
+@pytest.mark.unit
+def test_load_snapshot_lists_images_sorted_by_filename(store_with_gallery):
+    store, path, fk = store_with_gallery
+    os.makedirs(path)
+    for name in ('b.jpg', 'A.png', 'notes.txt', 'c.gif'):
+        open(os.path.join(path, name), 'wb').close()
+    snap = load_gallery_snapshot(store, fk, [], {})
+    assert [os.path.basename(f) for f in snap.local_files] == ['A.png', 'b.jpg', 'c.gif']
+    assert snap.path == path
+
+
+@pytest.mark.unit
+def test_load_snapshot_video_has_no_local_files(store_with_gallery):
+    store, path, fk = store_with_gallery
+    os.makedirs(path)
+    open(os.path.join(path, 'a.jpg'), 'wb').close()
+    assert load_gallery_snapshot(store, fk, [], {}, media_type='video').local_files == []
