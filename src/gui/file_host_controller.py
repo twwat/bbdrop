@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Optional
 
 from PyQt6.QtCore import QObject, Qt
 
-from src.gui.single_link_check import get_single_link_checker
+from src.gui.single_link_check import (
+    BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
+)
 from src.utils.archive_manager import get_archive_manager
 from src.utils.logger import log
 
@@ -251,9 +253,9 @@ class FileHostController(QObject):
             # Its outcome arrives later on the GUI thread (queued signals).
             self._link_check_label = display_name
         elif result == 'busy':
-            self._show_status("A link check is already running.")
+            self._show_status(BUSY_TEXT)
         elif result == 'no_imx_login':
-            self._show_status("IMX link checks need the IMX login.")
+            self._show_status(NO_IMX_LOGIN_TEXT)
 
     def _wire_link_checker(self, checker) -> None:
         """Connect the checker's outcome signals to status-bar messages, once."""
@@ -269,14 +271,16 @@ class FileHostController(QObject):
     def _on_link_check_refused(self, path: str, host_id: str, reason: str) -> None:
         label = self._link_check_label
         self._link_check_label = None
-        if reason == 'nothing' and label:
-            self._show_status(f"Nothing to check for {label} yet.")
+        message = check_outcome_message(label, refused=reason) if label else None
+        if message:
+            self._show_status(message)
 
     def _on_link_check_finished(self, path: str, summary: dict) -> None:
         label = self._link_check_label
         self._link_check_label = None
-        if label and not summary.get('total_galleries'):
-            self._show_status(f"{label} couldn't be checked.")
+        message = check_outcome_message(label, summary=summary) if label else None
+        if message:
+            self._show_status(message)
 
     def _handle_missing_gallery_folder(self, gallery_path: str, host_name: str) -> Optional[str]:
         """Handle missing gallery folder - offer to relocate or remove.

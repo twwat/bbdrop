@@ -32,7 +32,9 @@ from src.gui.gallery_details.snapshot import (
     STATE_ONLINE, STATE_PENDING, STATE_UPLOADING, image_online_states,
 )
 from src.gui.icon_manager import get_icon_manager
-from src.gui.single_link_check import get_single_link_checker
+from src.gui.single_link_check import (
+    BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
+)
 from src.gui.widgets.gallery_properties_panel import _ValueText
 from src.gui.table_row_manager import format_timestamp_for_display, status_label
 from src.gui.theme_manager import get_online_status_colors
@@ -59,8 +61,8 @@ _SENT_STATES = (STATE_ONLINE, STATE_OFFLINE, STATE_DONE_UNCHECKED)
 _ROW_BUTTONS = {STATE_NOT_SENT: "Upload", STATE_FAILED: "Retry", STATE_OFFLINE: "Reupload"}
 
 LOADING_TEXT = "Loading"
-BUSY_TOOLTIP = "A link check is already running."
-NO_IMX_LOGIN_TOOLTIP = "IMX link checks need the IMX login."
+BUSY_TOOLTIP = BUSY_TEXT
+NO_IMX_LOGIN_TOOLTIP = NO_IMX_LOGIN_TEXT
 
 
 # ---------------------------------------------------------------------- fixes
@@ -942,16 +944,18 @@ class GalleryJourney(QWidget):
             return
         label = self._my_check[2]
         self._my_check = None
-        if reason == 'nothing':
-            self._show_status(f"Nothing to check for {label} yet.")
+        message = check_outcome_message(label, refused=reason)
+        if message:
+            self._show_status(message)
 
     def _on_check_finished(self, path: str, summary: dict) -> None:
         if not self._is_my_check(path):
             return
         label = self._my_check[2]
         self._my_check = None
-        if not summary.get('total_galleries'):
-            self._show_status(f"{label} couldn't be checked.")
+        message = check_outcome_message(label, summary=summary)
+        if message:
+            self._show_status(message)
 
     def _on_busy_changed(self, _busy: bool) -> None:
         self._apply_enablement()

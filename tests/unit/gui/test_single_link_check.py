@@ -324,3 +324,28 @@ class TestLiveCheckStubReplaced:
         checker.finished.emit(PATH, {"total_galleries": 1})
         show.assert_not_called()
         checker._pool.waitForDone(5000)
+
+
+class TestOutcomeMessage:
+    """One wording for a check's outcome, used by the File Hosts column and the gallery window."""
+
+    def test_nothing_to_check(self):
+        from src.gui.single_link_check import check_outcome_message
+        assert check_outcome_message("Rapidgator", refused='nothing') == "Nothing to check for Rapidgator yet."
+
+    def test_other_refusals_say_nothing(self):
+        from src.gui.single_link_check import check_outcome_message
+        assert check_outcome_message("Rapidgator", refused='other') is None
+
+    def test_check_that_never_ran(self):
+        from src.gui.single_link_check import check_outcome_message
+        assert check_outcome_message("Rapidgator", summary={'total_galleries': 0}) ==             "Rapidgator couldn't be checked."
+
+    def test_check_with_results_says_nothing(self):
+        from src.gui.single_link_check import check_outcome_message
+        assert check_outcome_message("Rapidgator", summary={'total_galleries': 1}) is None
+
+    @pytest.mark.parametrize("module", ["src.gui.file_host_controller", "src.gui.widgets.gallery_journey"])
+    def test_both_callers_use_it(self, module):
+        import importlib
+        assert importlib.import_module(module).check_outcome_message is             importlib.import_module("src.gui.single_link_check").check_outcome_message

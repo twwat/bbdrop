@@ -24,6 +24,24 @@ from src.utils.logger import log
 # Link Scanner dashboard does when it closes).
 _QUIT_WAIT_SECONDS = 5.0
 
+# What check() refusing to start says, wherever a check is started from
+BUSY_TEXT = "A link check is already running."
+NO_IMX_LOGIN_TEXT = "IMX link checks need the IMX login."
+
+
+def check_outcome_message(label: str, refused: Optional[str] = None,
+                          summary: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The status-bar line for a started check's outcome, or None when there is nothing to say.
+
+    ``refused`` is the reason from the ``refused`` signal, ``summary`` the
+    ``finished`` signal's summary (no galleries in it: the check never ran).
+    """
+    if refused is not None:
+        return f"Nothing to check for {label} yet." if refused == 'nothing' else None
+    if summary is not None and not summary.get('total_galleries'):
+        return f"{label} couldn't be checked."
+    return None
+
 
 class _InputsRunnable(QRunnable):
     """Reads one gallery's scan inputs off the GUI thread."""
