@@ -475,13 +475,15 @@ class TestGalleryManagementActions:
     def test_open_gallery_properties_goes_through_the_controller(self, gallery_table):
         """The table finds its main window and asks the controller (one window per gallery)"""
         parent_mock = Mock(spec=QMainWindow)
-        with patch.object(gallery_table, 'parent', return_value=parent_mock),                 patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
+        with patch.object(gallery_table, 'parent', return_value=parent_mock), \
+                patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
             result = gallery_table.open_gallery_properties("/tmp/test_gallery", 'overview', 'keep2share')
         open_window.assert_called_once_with(parent_mock, "/tmp/test_gallery", 'overview', 'keep2share')
         assert result is open_window.return_value
 
     def test_open_gallery_properties_without_a_main_window(self, gallery_table):
-        with patch.object(gallery_table, 'parent', return_value=None),                 patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
+        with patch.object(gallery_table, 'parent', return_value=None), \
+                patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
             assert gallery_table.open_gallery_properties("/tmp/test_gallery") is None
         open_window.assert_not_called()
 

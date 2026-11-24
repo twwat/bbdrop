@@ -15,9 +15,9 @@ src/gui/gallery_properties_controller.py) opens it and routes live updates.
 import os
 from typing import Dict, List, Optional
 
-from PyQt6.QtCore import QSettings, Qt, QThreadPool, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QSettings, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget,
+    QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QStyle, QTabWidget,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -63,9 +63,14 @@ def _enabled_file_hosts() -> List[str]:
         return []
 
 
-def _load(gen: int, store, gallery_fk: int, enabled: List[str], names: Dict[str, str], kwargs: dict):
-    """Runs on a pool thread: (request number, snapshot or None, error text)."""
+def _load(gen: int, store, gallery_fk: int, kwargs: dict):
+    """Runs on a pool thread: (request number, snapshot or None, error text).
+
+    The enabled hosts are read here too: that parses the INI once per host.
+    """
     try:
+        enabled = _enabled_file_hosts()
+        names: Dict[str, str] = {host_id: get_display_name(host_id) for host_id in get_all_host_ids()}
         return gen, load_gallery_snapshot(store, gallery_fk, enabled, names, **kwargs), ''
     except Exception as e:
         return gen, None, str(e)
@@ -165,7 +170,7 @@ class GalleryPropertiesWindow(QDialog):
         self.discard_button = QPushButton("Discard")
         self.discard_button.clicked.connect(self.files_panel.discard_changes)
         self.apply_button = QPushButton("Apply")
-        self.apply_button.clicked.connect(self.files_panel.apply_changes)
+        self.apply_button.clicked.connect(self._apply_files)
         bar.addWidget(self.discard_button)
         bar.addWidget(self.apply_button)
         self.apply_bar.setVisible(False)
@@ -204,6 +209,28 @@ class GalleryPropertiesWindow(QDialog):
         """Show the Overview with this file host's row scrolled into view and highlighted."""
         self.select_tab(TAB_OVERVIEW)
         self.journey.focus_host(host_id)
+
+    def step_clear_of(self, others: List['GalleryPropertiesWindow']) -> None:
+        """Move down and right by a title bar while this window sits exactly on another one.
+
+        Wraps to the screen's top-left when that would push the title bar off screen.
+        """
+        taken = {(w.pos().x(), w.pos().y()) for w in others if w is not self}
+        if not taken:
+            return
+        step = max(24, self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight))
+        screen = self.screen()
+        avail = screen.availableGeometry() if screen is not None else None
+        pos = self.pos()
+        for _ in range(len(taken) + 1):
+            if (pos.x(), pos.y()) not in taken:
+                break
+            pos = QPoint(pos.x() + step, pos.y() + step)
+            if avail is not None and (pos.x() > avail.right() - 4 * step
+                                      or pos.y() > avail.bottom() - 2 * step):
+                pos = avail.topLeft()
+        if pos != self.pos():
+            self.move(pos)
 
     def reload_snapshot(self) -> None:
         """Read the gallery again (debounced: a burst of changes costs one read)."""
@@ -263,9 +290,7 @@ class GalleryPropertiesWindow(QDialog):
             image_host_id=getattr(item, 'image_host_id', None),
             gallery_id=getattr(item, 'gallery_id', '') or '',
         )
-        names = {host_id: get_display_name(host_id) for host_id in get_all_host_ids()}
-        task = BackgroundTask(_load, gen, self._mw.queue_manager.store, self.db_id,
-                              _enabled_file_hosts(), names, kwargs)
+        task = BackgroundTask(_load, gen, self._mw.queue_manager.store, self.db_id, kwargs)
         task.signals.finished.connect(self._on_snapshot_loaded)
         self._live_signals[gen] = task.signals
         self._pool.start(task)
@@ -322,6 +347,19 @@ class GalleryPropertiesWindow(QDialog):
         self.select_tab(TAB_FILES)
         self.files_panel.select_offline()
 
+    def _apply_files(self) -> None:
+        """Apply the Files tab's changes, or say why they can't be applied yet."""
+        item = self._item()
+        if item is not None:
+            self._refresh_item(item)  # the gallery may have started uploading a moment ago
+        if getattr(item, 'status', None) in LOCKED_STATUSES:
+            QMessageBox.information(
+                self, "Files can't change now",
+                f"{LOCKED_REASON}. Your changes are kept: apply them once the upload has "
+                "finished, or discard them.")
+            return
+        self.files_panel.apply_changes()
+
     def _on_pending_changed(self, pending: bool) -> None:
         self.apply_bar.setVisible(pending)
 
@@ -354,7 +392,8 @@ class GalleryPropertiesWindow(QDialog):
             return
         rows = {r.host_id: r for r in self._snapshot.host_rows} if self._snapshot else {}
         if len(fixes) == 1:
-            run_fix(self._mw, item, rows.get(fixes[0].host_id), fixes[0], quiet=False)
+            if not run_fix(self._mw, item, rows.get(fixes[0].host_id), fixes[0], quiet=False):
+                self._mw.statusBar().showMessage(f"Couldn't run: {fixes[0].fix_label}", STATUS_MS)
             return
 
         listing = "\n".join(self._fix_text(f, rows) for f in fixes)
@@ -388,8 +427,8 @@ class GalleryPropertiesWindow(QDialog):
             | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer == QMessageBox.StandardButton.Apply:
-            self.files_panel.apply_changes()
-            # Still pending: the folder is missing or the gallery started uploading
+            self._apply_files()
+            # Still pending: the gallery started uploading or the folder is missing (both are shown)
             return not self.files_panel.has_pending_changes()
         if answer == QMessageBox.StandardButton.Discard:
             self.files_panel.discard_changes()

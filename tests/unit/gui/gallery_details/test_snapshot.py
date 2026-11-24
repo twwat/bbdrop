@@ -187,24 +187,44 @@ def test_load_snapshot_local_files_use_explorer_order(store_with_gallery):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("host, gallery_id, checked, expected", [
-    ('imx', 'abc123', True, True),
-    ('imx', 'abc123', False, False),
-    ('imx', '', None, None),          # not created on IMX yet
-    ('turbo', 'abc123', None, None),  # renaming is IMX-only
+@pytest.mark.parametrize("host, gallery_id, unnamed, expected", [
+    ('imx', 'abc123', {}, True),
+    ('imx', 'abc123', {'abc123': 'Summer'}, False),
+    ('imx', '', {}, None),           # not created on IMX yet
+    ('turbo', 'abc123', {}, None),   # renaming is IMX-only
 ])
-def test_load_snapshot_renamed_for_imx_galleries(store_with_gallery, host, gallery_id, checked, expected):
-    """Renamed is read off the GUI thread, only for an IMX gallery that has a gallery id."""
+def test_load_snapshot_renamed_for_imx_galleries(store_with_gallery, host, gallery_id, unnamed, expected):
+    """Renamed is read off the GUI thread, from the given store, only for an IMX gallery with an id."""
+    from unittest.mock import patch
+    store, path, fk = store_with_gallery
+    with patch.object(store, 'get_unnamed_galleries', return_value=unnamed) as read:
+        snap = load_gallery_snapshot(store, fk, [], {}, image_host_id=host, gallery_id=gallery_id)
+    assert snap.renamed is expected
+    assert read.called == (expected is not None)
+
+
+@pytest.mark.unit
+def test_load_snapshot_renamed_reads_the_given_store_not_a_new_one(store_with_gallery):
+    from unittest.mock import patch
+    from src.storage import database
+    store, path, fk = store_with_gallery
+    store.add_unnamed_gallery('abc123', 'Summer')
+    with patch.object(database, 'QueueStore', side_effect=AssertionError("built a fresh QueueStore")):
+        snap = load_gallery_snapshot(store, fk, [], {}, image_host_id='imx', gallery_id='abc123')
+    assert snap.renamed is False
+
+
+@pytest.mark.unit
+def test_load_snapshot_renamed_falls_back_like_check_gallery_renamed(store_with_gallery):
+    """A failing store read falls back to get_unnamed_galleries (database, then config file)."""
     from unittest.mock import patch
     from src.gui.gallery_details import snapshot as snapshot_module
     store, path, fk = store_with_gallery
-    with patch.object(snapshot_module, 'check_gallery_renamed', return_value=checked) as check:
-        snap = load_gallery_snapshot(store, fk, [], {}, image_host_id=host, gallery_id=gallery_id)
-    assert snap.renamed is expected
-    if expected is None:
-        check.assert_not_called()
-    else:
-        check.assert_called_once_with(gallery_id)
+    with patch.object(store, 'get_unnamed_galleries', side_effect=RuntimeError("locked")), \
+            patch.object(snapshot_module, 'get_unnamed_galleries', return_value={'abc123': 'Summer'}) as fallback:
+        snap = load_gallery_snapshot(store, fk, [], {}, image_host_id='imx', gallery_id='abc123')
+    fallback.assert_called_once_with()
+    assert snap.renamed is False
 
 
 @pytest.mark.unit

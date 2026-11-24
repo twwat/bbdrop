@@ -353,6 +353,19 @@ class TestOnePerGallery:
         assert wa is not wb
         assert sorted(w.windowTitle() for w in open_windows(env)) == ['A', 'B']
 
+    def test_second_window_does_not_cover_the_first(self, env):
+        wa = open_gallery_properties(env.mw, env.add_gallery('A', db_id=7).path)
+        wb = open_gallery_properties(env.mw, env.add_gallery('B', db_id=8).path)
+        assert wb.pos() != wa.pos()
+        avail = wb.screen().availableGeometry()
+        assert avail.contains(wb.pos())  # its title bar stays reachable
+
+    def test_third_window_does_not_cover_either(self, env):
+        windows = [open_gallery_properties(env.mw, env.add_gallery(n, db_id=i).path)
+                   for i, n in enumerate(('A', 'B', 'C'), start=7)]
+        positions = [(w.pos().x(), w.pos().y()) for w in windows]
+        assert len(set(positions)) == 3
+
     def test_window_is_non_modal_and_deletes_on_close(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery().path)
         assert not window.isModal()
@@ -362,6 +375,22 @@ class TestOnePerGallery:
 # ---------------------------------------------------------------- live updates
 
 class TestRouting:
+    def test_enabled_hosts_are_read_off_the_gui_thread(self, qtbot, env):
+        """The INI is parsed per host on every read: that happens on the pool, not the GUI thread."""
+        gui_thread = threading.current_thread()
+        threads = []
+        real = window_module._enabled_file_hosts
+
+        def spy():
+            threads.append(threading.current_thread())
+            return real()
+
+        item = env.add_gallery()
+        with patch.object(window_module, '_enabled_file_hosts', side_effect=spy):
+            window = open_gallery_properties(env.mw, item.path)
+            env.wait_loaded(window)
+        assert threads and all(t is not gui_thread for t in threads)
+
     def test_progress_for_other_gallery_ignored(self, env):
         item = env.add_gallery()
         other = os.path.join(str(env.tmp_path), 'Other')
@@ -686,6 +715,26 @@ class TestClosing:
             window.close()
         q.assert_not_called()
 
+    def test_apply_on_close_after_the_gallery_started_uploading_explains(self, env):
+        item, window = self._pending(env)
+        item.status = 'uploading'  # just started: no gallery_changed has arrived yet
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Apply), \
+                patch.object(QMessageBox, 'information') as info, \
+                patch.object(gallery_files_panel, 'copy_files_into_gallery') as copy:
+            assert window.close() is False
+        assert LOCKED_REASON in info.call_args.args[2]
+        copy.assert_not_called()
+        assert window.isVisible()
+        assert window.files_panel.has_pending_changes()
+
+    def test_apply_button_while_uploading_explains(self, env):
+        item, window = self._pending(env)
+        item.status = 'queued'
+        with patch.object(QMessageBox, 'information') as info:
+            window.apply_button.click()
+        assert LOCKED_REASON in info.call_args.args[2]
+        assert window.files_panel.has_pending_changes()
+
     def test_apply_bar_follows_pending_changes(self, env):
         item, window = self._pending(env)
         assert window.apply_bar.isVisibleTo(window)
@@ -746,3 +795,12 @@ class TestFixes:
         q.assert_not_called()
         env.mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'keep2share', 'Keep2Share', quiet=False)
+
+    def test_fix_one_that_cannot_run_says_so(self, env):
+        """No worker for the host: run_fix does nothing, and the user is told."""
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline', file_size=1024)])
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.attention_bar.fix_button.click()
+        env.mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        assert env.mw.statusBar().currentMessage() == "Couldn't run: Reupload to Keep2Share"

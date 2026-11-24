@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.core.constants import IMAGE_EXTENSIONS
 from src.utils.file_sort import explorer_sort
 from src.storage.database import _connect
-from src.storage.gallery_management import check_gallery_renamed
+from src.storage.gallery_management import get_unnamed_galleries
 from src.storage.forum_posting import (
     get_effective_destinations,
     list_forum_posts_for_gallery,
@@ -236,6 +236,19 @@ def attention_items(item, snapshot: GallerySnapshot) -> List[AttentionItem]:
     return items
 
 
+def _is_renamed(store, gallery_id: str) -> bool:
+    """check_gallery_renamed's answer, read through the given store instead of a new one.
+
+    Falls back the way check_gallery_renamed does (get_unnamed_galleries: the
+    database, then the config file) when the store can't be read.
+    """
+    try:
+        unnamed = store.get_unnamed_galleries()
+    except Exception:
+        unnamed = get_unnamed_galleries()
+    return gallery_id not in unnamed
+
+
 def _list_local_images(path: str) -> List[str]:
     """Full paths of the image files in a folder, in the upload engine's (Explorer) order."""
     try:
@@ -262,7 +275,7 @@ def load_gallery_snapshot(
 
     Runs on a worker thread. Forum data is read through a connection of its
     own (``store.db_path`` unless ``db_path`` is given), closed before return.
-    ``renamed`` is read (as the table's Renamed column reads it) only for an
+    ``renamed`` is read (with the table's Renamed column's rule) only for an
     IMX gallery that has a gallery id.
     """
     path = store.get_gallery_path(gallery_fk) or ''
@@ -296,5 +309,5 @@ def load_gallery_snapshot(
         local_files=local_files,
         forum_posts=forum_posts,
         destinations=destinations,
-        renamed=check_gallery_renamed(gallery_id) if image_host_id == 'imx' and gallery_id else None,
+        renamed=_is_renamed(store, gallery_id) if image_host_id == 'imx' and gallery_id else None,
     )

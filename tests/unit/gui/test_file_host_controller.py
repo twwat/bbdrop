@@ -407,14 +407,18 @@ class TestQueueFileHostUpload:
         host.name = "Filedot"
         cfg = Mock()
         cfg.get_host.return_value = host
-        with patch('src.gui.file_host_controller.log'),              patch('src.core.file_host_config.get_config_manager', return_value=cfg),              patch('PyQt6.QtWidgets.QMessageBox'):
+        with patch('src.gui.file_host_controller.log'), \
+                patch('src.core.file_host_config.get_config_manager', return_value=cfg), \
+                patch('PyQt6.QtWidgets.QMessageBox'):
             assert controller._queue_file_host_upload("/test/gallery", "filedot", "Filedot", quiet=True) is True
 
     @patch('os.path.exists', return_value=True)
     def test_returns_false_for_an_unknown_host(self, mock_exists, controller, mock_main_window):
         cfg = Mock()
         cfg.get_host.return_value = None
-        with patch('src.gui.file_host_controller.log'),              patch('src.core.file_host_config.get_config_manager', return_value=cfg),              patch('PyQt6.QtWidgets.QMessageBox'):
+        with patch('src.gui.file_host_controller.log'), \
+                patch('src.core.file_host_config.get_config_manager', return_value=cfg), \
+                patch('PyQt6.QtWidgets.QMessageBox'):
             assert controller._queue_file_host_upload("/test/gallery", "nope", "Nope") is False
         mock_main_window.queue_manager.store.add_file_host_upload.assert_not_called()
 
@@ -559,7 +563,13 @@ class TestFileHostIconsOpenTheGalleryWindow:
 
     @pytest.fixture
     def controller(self):
-        return FileHostController(Mock())
+        from src.gui.main_window import BBDropGUI
+        from src.storage.database import QueueStore
+        from src.storage.queue_manager import QueueManager
+        mw = Mock(spec=BBDropGUI)
+        mw.queue_manager = Mock(spec=QueueManager)
+        mw.queue_manager.store = Mock(spec=QueueStore)
+        return FileHostController(mw)
 
     def test_click_opens_the_window_at_the_host(self, controller):
         with patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:

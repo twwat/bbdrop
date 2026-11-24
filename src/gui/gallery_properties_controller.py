@@ -65,8 +65,10 @@ class GalleryPropertiesController(QObject):
             parent = self._mw if isinstance(self._mw, QWidget) else None
             window = GalleryPropertiesWindow(self._mw, item.path, parent)
             window.closed.connect(self._forget)
+            others = self.windows()
             self._windows[_key(item.path)] = window
             window.show()
+            window.step_clear_of(others)  # every window restores the same saved geometry
         window.select_tab(tab)
         if host_id:
             window.focus_host(host_id)
