@@ -110,6 +110,10 @@ class UploadLifecycleHandler(QObject):
     def on_progress_updated(self, path: str, completed: int, total: int, progress_percent: int, current_image: str):
         """Handle progress updates from worker - NON-BLOCKING"""
         mw = self._main_window
+        # Tell open gallery windows (cheap signal; they update their own widgets)
+        from src.gui.gallery_events import get_gallery_events
+        get_gallery_events().gallery_progress.emit(path, completed, total)
+
         # Only update the data model (fast operation)
         with QMutexLocker(mw.queue_manager.mutex):
             if path in mw.queue_manager.items:

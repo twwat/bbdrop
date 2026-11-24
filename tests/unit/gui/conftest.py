@@ -294,6 +294,17 @@ def _disconnect_forum_controllers():
             ctrl.stop()
 
 
+@pytest.fixture(autouse=True)
+def _reset_gallery_events_hub():
+    """Drop the global gallery event hub after each test, so slots connected
+    by one test (or by a leaked gallery window) can't fire into later tests."""
+    yield
+    import sys
+    events = sys.modules.get('src.gui.gallery_events')
+    if events is not None:
+        events._events = None
+
+
 class _EveryHost:
     """Container that reports every file host id as present."""
 

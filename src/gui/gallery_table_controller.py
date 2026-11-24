@@ -182,6 +182,12 @@ class GalleryTableController(QObject):
         if not item:
             return
 
+        # Tell open gallery windows before the table-row checks below, so a
+        # gallery on a hidden tab (or not yet in the table) still updates its
+        # window. May fire once per retry; the window debounces.
+        from src.gui.gallery_events import get_gallery_events
+        get_gallery_events().gallery_changed.emit(path)
+
         # Get current font sizes
 
         # If item not in table, skip update (it should be added explicitly via add_folders)
@@ -516,6 +522,7 @@ class GalleryTableController(QObject):
             return
 
         from src.core.image_host_config import get_image_host_config_manager
+        from src.gui.gallery_events import get_gallery_events
 
         updated_count = 0
         for gallery_path in gallery_paths:
@@ -532,6 +539,7 @@ class GalleryTableController(QObject):
                         if gallery_path in mw.queue_manager.items:
                             mw.queue_manager.items[gallery_path].image_host_id = host_id
                             mw.queue_manager._inc_version()
+                    get_gallery_events().gallery_changed.emit(gallery_path)
             except Exception as e:
                 log(f"Error updating image host for {gallery_path}: {e}", level="error", category="ui")
 
