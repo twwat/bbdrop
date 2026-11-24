@@ -646,7 +646,7 @@ class TestWindow:
         window = open_gallery_properties(env.mw, item.path)
         window.more_button.click()
         env.mw.context_menu_helper.create_context_menu.assert_called_once_with(
-            None, [item.path], for_window=True)
+            None, [item.path], for_window=True, before_start=window._settle_files_before_start)
 
     def test_geometry_is_saved_on_close(self, qtbot, env):
         from PyQt6.QtCore import QSettings
@@ -727,6 +727,18 @@ class TestClosing:
         assert window.isVisible()
         assert window.files_panel.has_pending_changes()
 
+    def test_apply_on_close_with_the_folder_missing_shows_the_files_tab(self, env):
+        item, window = self._pending(env)
+        window.select_tab('overview')
+        os.rename(item.path, item.path + '_moved')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Apply):
+            assert window.close() is False
+        assert window.isVisible()
+        assert window.current_tab() == 'files'
+        assert window.files_panel.notice_label.isVisibleTo(window)
+        assert "folder is missing" in window.files_panel.notice_label.text()
+        assert window.files_panel.has_pending_changes()
+
     def test_apply_button_while_uploading_explains(self, env):
         item, window = self._pending(env)
         item.status = 'queued'
@@ -741,6 +753,76 @@ class TestClosing:
         window.discard_button.click()
         assert not window.files_panel.has_pending_changes()
         assert not window.apply_bar.isVisibleTo(window)
+
+
+class TestStartWithPendingFiles:
+    """Starting from the window while the Files tab holds changes asks about them first."""
+
+    START_QUESTION = "Apply the file changes first?"
+
+    def _pending(self, env):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.select_tab('files')
+        window.files_panel.add_paths([str(_write_jpeg(env.tmp_path / 'extra.jpg'))])
+        assert window.files_panel.has_pending_changes()
+        return item, window
+
+    def _start(self, window):
+        window.journey.step_button("Images", "Start").click()
+
+    def test_cancel_starts_nothing(self, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as q:
+            self._start(window)
+        assert q.call_args.args[2] == self.START_QUESTION
+        env.mw.start_single_item.assert_not_called()
+        assert window.files_panel.has_pending_changes()
+
+    def test_discard_then_starts(self, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
+            self._start(window)
+        assert not window.files_panel.has_pending_changes()
+        assert 'extra.jpg' not in os.listdir(item.path)
+        env.mw.start_single_item.assert_called_once_with(item.path)
+
+    def test_apply_then_starts(self, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Apply):
+            self._start(window)
+        assert 'extra.jpg' in os.listdir(item.path)
+        env.mw.start_single_item.assert_called_once_with(item.path)
+
+    def test_apply_that_cannot_apply_does_not_start(self, env):
+        item, window = self._pending(env)
+        os.rename(item.path, item.path + '_moved')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Apply):
+            self._start(window)
+        env.mw.start_single_item.assert_not_called()
+        assert window.files_panel.has_pending_changes()
+        assert window.current_tab() == 'files'
+
+    def test_no_pending_changes_starts_without_asking(self, env):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        with patch.object(QMessageBox, 'question') as q:
+            self._start(window)
+        q.assert_not_called()
+        env.mw.start_single_item.assert_called_once_with(item.path)
+
+    def test_menu_start_asks_the_same_question(self, env):
+        item, window = self._pending(env)
+        window.more_button.click()
+        before_start = env.mw.context_menu_helper.create_context_menu.call_args.kwargs['before_start']
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as q:
+            assert before_start() is False
+        assert q.call_args.args[2] == self.START_QUESTION
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
+            assert before_start() is True
+        assert not window.files_panel.has_pending_changes()
 
 
 # ------------------------------------------------------------------------ fixes

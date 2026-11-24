@@ -24,19 +24,24 @@ class GalleryContextMenuHelper(QObject):
         """Set reference to main window for accessing queue manager, etc."""
         self.main_window = main_window
     
-    def create_context_menu(self, position, selected_paths, for_window: bool = False):
+    def create_context_menu(self, position, selected_paths, for_window: bool = False,
+                            before_start=None):
         """Create and return the complete context menu.
 
         for_window is True when the menu is shown from a gallery window for one
         gallery: its actions use the given paths instead of the table's
         selection, "Properties..." is left out, and "Move to" excludes the
         gallery's own tab.
+
+        before_start, when given, runs before "Start Selected" starts anything;
+        it returns False to start nothing (the gallery window asks about its
+        pending file changes there).
         """
         menu = QMenu()
         
         if selected_paths:
             # Add all menu items for selected galleries
-            self._add_action_items(menu, selected_paths, for_window)
+            self._add_action_items(menu, selected_paths, for_window, before_start)
             self._add_file_operations(menu, selected_paths, for_window)
             self._add_status_operations(menu, selected_paths)
             self._add_forum_posting_items(menu, selected_paths)
@@ -88,7 +93,7 @@ class GalleryContextMenuHelper(QObject):
         if menu.actions():
             menu.exec(global_pos)
     
-    def _add_action_items(self, menu, selected_paths, for_window=False):
+    def _add_action_items(self, menu, selected_paths, for_window=False, before_start=None):
         """Add start/delete/cancel actions"""
         if not self.main_window:
             return
@@ -100,8 +105,11 @@ class GalleryContextMenuHelper(QObject):
         # In a gallery window the table's selection is some other row, so pass
         # the paths explicitly.
         explicit = (list(selected_paths),) if for_window else ()
-        start_action.triggered.connect(
-            lambda: self._delegate_to_main_window('start_selected_via_menu', *explicit))
+
+        def start():
+            if before_start is None or before_start():
+                self._delegate_to_main_window('start_selected_via_menu', *explicit)
+        start_action.triggered.connect(start)
         
         # Delete
         delete_action = menu.addAction("Delete Selected")

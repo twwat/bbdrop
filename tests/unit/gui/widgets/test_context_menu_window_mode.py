@@ -85,6 +85,17 @@ class TestWindowModeUsesGivenPath:
         _trigger(menu, "Start Selected")
         mw.gallery_table.table.start_selected_via_menu.assert_called_once_with([P])
 
+    @pytest.mark.parametrize("go_on", [False, True])
+    def test_window_mode_start_asks_before_start(self, helper, mw, go_on):
+        before_start = Mock(return_value=go_on)
+        menu = helper.create_context_menu(QPoint(0, 0), [P], for_window=True, before_start=before_start)
+        _trigger(menu, "Start Selected")
+        before_start.assert_called_once_with()
+        if go_on:
+            mw.gallery_table.table.start_selected_via_menu.assert_called_once_with([P])
+        else:
+            mw.gallery_table.table.start_selected_via_menu.assert_not_called()
+
     def test_window_mode_delete_uses_given_path(self, helper, mw):
         # The real table widget method, with the table having another row selected
         from src.gui.widgets.gallery_table import GalleryTableWidget

@@ -447,6 +447,20 @@ class TestImagesStep:
         mw.start_single_item.assert_called_once_with(it.path)
         assert j.step_state("Images") == 'todo'
 
+    def test_start_asks_the_start_guard_first(self, make_journey, mw):
+        it = make_item(status='ready', uploaded_images=0)
+        j = make_journey(it)
+        answers = [False, True]
+        guard = Mock(side_effect=lambda: answers.pop(0))
+        j.set_start_guard(guard)
+
+        j.step_button("Images", "Start").click()
+        mw.start_single_item.assert_not_called()
+
+        j.step_button("Images", "Start").click()
+        mw.start_single_item.assert_called_once_with(it.path)
+        assert guard.call_count == 2
+
     def test_scan_failed_offers_rescan(self, make_journey, mw):
         it = make_item(status='scan_failed', uploaded_images=0, error_message="Could not read folder")
         j = make_journey(it)

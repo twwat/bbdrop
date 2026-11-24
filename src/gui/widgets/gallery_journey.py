@@ -16,7 +16,7 @@ BBCode preview on its own thread pool.
 
 import html
 import os
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QThreadPool, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -461,6 +461,7 @@ class GalleryJourney(QWidget):
         self._my_check = None  # (path, host_id, label) of the check this journey started
         self._forum_signature = None
         self._forum_open_buttons: List[QToolButton] = []
+        self._start_guard: Optional[Callable[[], bool]] = None
 
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
@@ -528,7 +529,7 @@ class GalleryJourney(QWidget):
 
         buttons = QHBoxLayout()
         self.start_button = QPushButton("Start")
-        self.start_button.clicked.connect(self._with_item(lambda it: self._mw.start_single_item(it.path)))
+        self.start_button.clicked.connect(self._with_item(self._start))
         self.retry_button = QPushButton("Retry")
         self.retry_button.clicked.connect(lambda: self._delegate('retry_selected_via_menu'))
         self.rescan_button = QPushButton("Rescan")
@@ -636,6 +637,15 @@ class GalleryJourney(QWidget):
         self._refresh_forum(item, snapshot)
         if self._pending_focus and self._pending_focus in self._rows:
             self.focus_host(self._pending_focus)
+
+    def set_start_guard(self, guard: Optional[Callable[[], bool]]) -> None:
+        """Called before Start starts the upload; returning False starts nothing."""
+        self._start_guard = guard
+
+    def _start(self, item) -> None:
+        if self._start_guard is not None and not self._start_guard():
+            return
+        self._mw.start_single_item(item.path)
 
     def set_renamed(self, renamed: Optional[bool]) -> None:
         """Whether the gallery has been renamed on its image host (None: unknown or not applicable)."""

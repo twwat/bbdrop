@@ -47,6 +47,7 @@ LOCKED_STATUSES = ('uploading', 'queued')
 LOCKED_REASON = "Files can't change while the gallery is uploading"
 
 CLOSE_QUESTION = "Apply changes to the files before closing?"
+START_QUESTION = "Apply the file changes first?"
 FIX_QUESTION_TITLE = "Run these fixes?"
 
 
@@ -142,6 +143,7 @@ class GalleryPropertiesWindow(QDialog):
         self.properties_panel.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
         self.journey = GalleryJourney(self._mw, self.gallery_path)
         self.journey.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
+        self.journey.set_start_guard(self._settle_files_before_start)
         splitter.addWidget(self.properties_panel)
         splitter.addWidget(self.journey)
         splitter.setStretchFactor(0, 4)
@@ -360,6 +362,38 @@ class GalleryPropertiesWindow(QDialog):
             return
         self.files_panel.apply_changes()
 
+    def _apply_or_show(self) -> bool:
+        """Apply the pending file changes; True when none are left.
+
+        Changes still pending (the gallery started uploading, or its folder is
+        missing or locked) are explained on the Files tab, so that tab is shown.
+        """
+        self._apply_files()
+        if self.files_panel.has_pending_changes():
+            self.select_tab(TAB_FILES)
+            return False
+        return True
+
+    def _ask_about_pending_files(self, question: str) -> bool:
+        """Apply / Discard / Cancel for the pending file changes; False means stop."""
+        if not (self._files_loaded and self.files_panel.has_pending_changes()):
+            return True
+        answer = QMessageBox.question(
+            self, "Pending changes", question,
+            QMessageBox.StandardButton.Apply | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Apply:
+            return self._apply_or_show()
+        if answer == QMessageBox.StandardButton.Discard:
+            self.files_panel.discard_changes()
+            return True
+        return False
+
+    def _settle_files_before_start(self) -> bool:
+        """Before the window starts an upload: the upload would send the pending changes' files as they are."""
+        return self._ask_about_pending_files(START_QUESTION)
+
     def _on_pending_changed(self, pending: bool) -> None:
         self.apply_bar.setVisible(pending)
 
@@ -372,7 +406,8 @@ class GalleryPropertiesWindow(QDialog):
     # ----------------------------------------------------------------- menu
 
     def _show_gallery_menu(self) -> None:
-        menu = self._mw.context_menu_helper.create_context_menu(None, [self.gallery_path], for_window=True)
+        menu = self._mw.context_menu_helper.create_context_menu(
+            None, [self.gallery_path], for_window=True, before_start=self._settle_files_before_start)
         if menu is None:
             return
         menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
@@ -419,21 +454,7 @@ class GalleryPropertiesWindow(QDialog):
         """Ask about pending file changes; False keeps the window open."""
         if self._closed or self._force:
             return True
-        if not (self._files_loaded and self.files_panel.has_pending_changes()):
-            return True
-        answer = QMessageBox.question(
-            self, "Pending changes", CLOSE_QUESTION,
-            QMessageBox.StandardButton.Apply | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel)
-        if answer == QMessageBox.StandardButton.Apply:
-            self._apply_files()
-            # Still pending: the gallery started uploading or the folder is missing (both are shown)
-            return not self.files_panel.has_pending_changes()
-        if answer == QMessageBox.StandardButton.Discard:
-            self.files_panel.discard_changes()
-            return True
-        return False
+        return self._ask_about_pending_files(CLOSE_QUESTION)
 
     def _shutdown(self) -> None:
         """Stop every timer, thread and pool task; runs once, on whichever close path comes first."""
