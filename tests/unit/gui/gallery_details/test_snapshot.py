@@ -47,6 +47,27 @@ def test_offline_thumb_url_marks_image_offline():  # Turbo/Pixhost are checked b
     assert image_online_states(IMGS, scan, 100) == {'a.jpg': 'offline', 'b.jpg': 'online'}
 
 
+TEN = [(f'{i}.jpg', {'image_url': f'u{i}', 'thumb_url': f't{i}'}) for i in range(10)]
+
+
+@pytest.mark.unit
+def test_early_exit_lists_only_some_offline_all_are_offline():
+    """Turbo/Pixhost early exit: the first 5 were offline, the other 5 counted offline unlisted."""
+    scan = {'status': 'offline', 'online_count': 0, 'total_count': 10,
+            'offline_urls': [f't{i}' for i in range(5)], 'checked_ts': 500}
+    assert image_online_states(TEN, scan, 100) == {name: 'offline' for name, _ in TEN}
+
+
+@pytest.mark.unit
+def test_errored_images_are_not_called_online():
+    """7 online, 1 listed offline, 2 errors: only the listed one is known offline; the rest unknown."""
+    scan = {'status': 'partial', 'online_count': 7, 'total_count': 10,
+            'offline_urls': ['t3'], 'checked_ts': 500}
+    states = image_online_states(TEN, scan, 100)
+    assert states['3.jpg'] == 'offline'
+    assert [n for n, s in states.items() if s == 'not_checked'] == [n for n, _ in TEN if n != '3.jpg']
+
+
 @pytest.mark.unit
 def test_image_scan_older_than_finish_is_not_checked():
     scan = {'status': 'online', 'online_count': 2, 'total_count': 2, 'offline_urls': None, 'checked_ts': 50}

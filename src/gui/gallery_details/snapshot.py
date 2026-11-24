@@ -91,19 +91,30 @@ def image_online_states(
     if finished_ts is not None and (checked_ts is None or checked_ts < finished_ts):
         return not_checked
 
-    offline_urls = image_scan.get('offline_urls')
-    if offline_urls is not None:
-        offline = set(offline_urls)
-        return {
-            name: IMAGE_OFFLINE
-            if (info.get('image_url') in offline or info.get('thumb_url') in offline)
-            else IMAGE_ONLINE
-            for name, info in images
-        }
-
     status = image_scan.get('status')
     online_count = image_scan.get('online_count') or 0
     total_count = image_scan.get('total_count') or 0
+
+    offline_urls = image_scan.get('offline_urls')
+    if offline_urls is not None:
+        offline = set(offline_urls)
+        # The list can be incomplete: the thumbnail checker's early exit counts the
+        # unchecked rest offline without listing them, and a thumbnail that errored
+        # is neither online nor listed. Unlisted images are online only when the
+        # counts say every one of them was.
+        if online_count == total_count - len(offline_urls):
+            unlisted = IMAGE_ONLINE
+        elif status == 'offline' and online_count == 0:
+            unlisted = IMAGE_OFFLINE
+        else:
+            unlisted = IMAGE_NOT_CHECKED
+        return {
+            name: IMAGE_OFFLINE
+            if (info.get('image_url') in offline or info.get('thumb_url') in offline)
+            else unlisted
+            for name, info in images
+        }
+
     if status == 'online' and online_count == total_count and total_count > 0:
         return {name: IMAGE_ONLINE for name, _ in images}
     if status == 'offline' and online_count == 0:
