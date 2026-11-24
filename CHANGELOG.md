@@ -4,6 +4,43 @@ All notable changes to BBDrop will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased] ([full changelog](https://github.com/twwat/bbdrop/compare/v0.9.11...HEAD))
+
+### Added
+- **FileJoker file host**: Uploads, account storage read from your My Files page (50 GB on a free account), file manager and link scan
+  - FileJoker's login picture captcha is solved automatically. The answer is sent 15 seconds after the captcha appears, because FileJoker refuses faster answers with "too many login requests"; the Hosts panel shows **Solving captcha** meanwhile
+- **1fichier file host**: API key login (works on free accounts), upload and delete, link scan from one file list fetched at most hourly, and a file manager with Open in Browser
+  - A key 1fichier rejects is remembered across restarts, so BBDrop stops retrying it until you save the key again
+- **Gofile file host**: Create a Gofile account from its settings. Each upload gets its own folder and gofile.io/d/ link
+  - Premium accounts get the file manager and link scan; free accounts show **Needs Gofile Premium**
+- **Per-host hash copies for the K2S family**: Each of Keep2Share, FileBoom and TezFiles has its own hash copy switch (TezFiles on, Keep2Share and FileBoom off by default). Hosts switched on wait for the host that uploads and copy its file by hash; hosts switched off upload on their own
+  - Option to keep empty hash copies instead of deleting them
+  - A sibling's missing MD5 is fetched before a hash copy gives up
+- **Checked database backups**: Backups use SQLite's own backup function and are verified. The database is upgraded before the main window opens; if the upgrade fails, the database is left unchanged, BBDrop warns once, starts normally and tries again at the next start
+- **New app icons**: Blue drop for bbdrop.exe and the splash screen, green drop for bbdrop-cli.exe
+
+### Changed
+- **Log redesign**: Every entry is one line, in the log file and in every view
+  - Entries with details show ▸ and open in place: double-click in the log panels, select in the Log Viewer. Copy copies the full entry
+  - Lines name their host and gallery number (#N); failed images roll up into one line; each host gets one login check line with the host's own answer; a failed re-login is one line with the real reason
+- **Proxies cover more**: A file host's proxy now also carries its file manager and link scan traffic, and that traffic counts in the bandwidth totals. The direct network check is skipped for a host that uses a proxy
+- **Statistics**: The **File Hosts** tab is now **Hosts** (it lists image hosts too) and shows each host's logo
+- **Storage bar label**: Shortens to fit a narrow column ("49.9 GiB Free", "49.9 GiB", "49.9 G") instead of being cut off at both ends
+- **Quick settings**: The **File Mgr** button is gone; the **Files** button opens the same File Manager
+- **Gallery numbers**: Each gallery's number comes from the database and is never reused
+
+### Fixed
+- **Filedot and Katfile domain moves**: Logins and file manager links follow the sites to their new domains (and back again)
+- **FileJoker login refused with 503**: A login FileJoker answered with its captcha page used to count as signed in, and the immediate re-login got a 503; answering the captcha too quickly did the same. The captcha is now answered after the 15-second wait, and FileJoker's "too many login requests" reason is shown when it happens
+- **Window freezes during logins**: Test Connection for a disabled host and the File Manager no longer log in on the window's thread; the File Manager says the host "is still signing in" until its upload worker has a session
+- **Redirect safety**: Shared file host requests follow redirects only to the same site, and keys, tokens and user info are kept out of redirect errors
+- **Blurry host logos**: Logos are drawn at the screen's real resolution at 125% and 150% scaling
+- **Statistics lost IMX's numbers**: After picking a timeframe with no uploads (such as Today) and switching back, the top host showed its name with no numbers
+- **Unverified keys saved as passing**: The worker's Test no longer saves an unchecked key as a pass
+- **Re-added galleries wiped**: Removing a gallery queues its database delete at once, so adding it again can't be undone by the delete; adding many galleries is one database call and reports a failure once
+- **K2S stuck retry**: Closed a race that could leave a K2S family retry waiting forever, and released waiters whose host was switched off after queueing
+- **Proxy tooltip**: The file host proxy tooltip lists every configured host
+
 ## [0.9.11] - 2026-11-06 ([full changelog](https://github.com/twwat/bbdrop/compare/v0.9.10...v0.9.11))
 
 ### Added
@@ -935,6 +972,15 @@ v0.7.1: Statistics dialog, IMX status scanner performance, comprehensive tests
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| 0.9.11 | 2026-11-06 | Add galleries back to the IMX rename list, IMX rename security-token fix |
+| 0.9.10 | 2026-11-03 | Editable Discord messages, IMX galleries named at creation, connection limits |
+| 0.9.9  | 2026-10-14 | Forum posting, Forums settings tab, Discord notifications |
+| 0.9.8  | 2026-04-19 | File Manager cache, K2S shared storage, dock layouts, Settings menu |
+| 0.9.7  | 2026-04-15 | K2S family dedup, byte-weighted progress, video sheet hover preview |
+| 0.9.6  | 2026-04-12 | File Manager, video settings redesign, encrypted usernames |
+| 0.9.5  | 2026-03-31 | Video galleries, host context menu |
+| 0.9.4  | 2026-03-18 | Low-disk-space warning no longer freezes startup |
+| 0.9.3  | 2026-03-18 | Archive split modes |
 | 0.9.2  | 2026-03-17 | Link Scanner redesign |
 | 0.9.1  | 2026-03-06 | Pixhost support, multi-cover pipeline, context menu fix, 20+ bug fixes |
 | 0.9.0  | 2026-02-24 | Notifications, Tor support, image host proxies, disk space monitoring |
