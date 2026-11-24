@@ -562,6 +562,40 @@ class GalleryTableController(QObject):
             galleries_word = "gallery" if updated_count == 1 else "galleries"
             mw.add_log_message(f"{timestamp()} Image host changed to '{host_display}' for {updated_count} {galleries_word}")
 
+    CUSTOM_FIELD_NAMES = ('custom1', 'custom2', 'custom3', 'custom4',
+                          'ext1', 'ext2', 'ext3', 'ext4')
+
+    def set_custom_field(self, path: str, field: str, value: str) -> bool:
+        """Save a Custom or Ext field of one gallery.
+
+        Updates the in-memory item and the database, bumps the queue version and
+        refreshes the gallery's display (which tells open gallery windows).
+        Returns False, saving nothing, when the gallery is no longer in the queue
+        or the field is not one of custom1..4 / ext1..4.
+        """
+        mw = self._main_window
+        if field not in self.CUSTOM_FIELD_NAMES:
+            log(f"Invalid custom field name: {field}", level="warning", category="ui")
+            return False
+        queue_manager = mw.queue_manager
+        item_obj = queue_manager.get_item(path) if queue_manager else None
+        if item_obj is None:
+            return False
+
+        # Update in-memory item
+        with QMutexLocker(queue_manager.mutex):
+            setattr(item_obj, field, value)
+
+        # Save to database (outside mutex to avoid deadlock)
+        queue_manager.store.update_item_custom_field(path, field, value)
+
+        # Increment version
+        with QMutexLocker(queue_manager.mutex):
+            queue_manager._inc_version()
+
+        self._update_specific_gallery_display(path)
+        return True
+
     def _on_table_item_changed(self, item):
         """Handle table item changes to persist custom columns"""
         mw = self._main_window
@@ -625,18 +659,7 @@ class GalleryTableController(QObject):
                     signals_blocked = table.signalsBlocked()
                     table.blockSignals(True)
                     try:
-                        # Update in-memory item
-                        with QMutexLocker(mw.queue_manager.mutex):
-                            if path in mw.queue_manager.items:
-                                item_obj = mw.queue_manager.items[path]
-                                setattr(item_obj, field_name, new_value)
-
-                        # Save to database (outside mutex to avoid deadlock)
-                        mw.queue_manager.store.update_item_custom_field(path, field_name, new_value)
-
-                        # Increment version
-                        with QMutexLocker(mw.queue_manager.mutex):
-                            mw.queue_manager._inc_version()
+                        self.set_custom_field(path, field_name, new_value)
                     finally:
                         table.blockSignals(signals_blocked)
             finally:

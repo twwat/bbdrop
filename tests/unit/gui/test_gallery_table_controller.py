@@ -10,6 +10,7 @@ from PyQt6.QtCore import QMutex, Qt
 from PyQt6.QtWidgets import QTableWidgetItem
 
 from src.gui.gallery_table_controller import GalleryTableController
+from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.storage.queue_manager import GalleryQueueItem
 
 
@@ -615,3 +616,72 @@ class TestUpdateGalleryTemplateLogging:
                 {'category': 'ui', 'level': 'debug'}) in \
             [(c.args, c.kwargs) for c in mock_log.call_args_list]
         assert not any(c.args == ("Template updated",) for c in mock_log.call_args_list)
+
+
+class TestSetCustomField:
+    """Test suite for set_custom_field (shared by the table edit and the Properties window)."""
+
+    @pytest.fixture
+    def mock_main_window(self):
+        from src.storage.queue_manager import QueueManager
+        from src.storage.database import QueueStore
+        mw = Mock()
+        mw.queue_manager = Mock(spec=QueueManager)
+        mw.queue_manager.mutex = QMutex()
+        mw.queue_manager.store = Mock(spec=QueueStore)
+        mw.queue_manager.store.update_item_custom_field.return_value = True
+        return mw
+
+    @pytest.fixture
+    def controller(self, mock_main_window):
+        controller = GalleryTableController(mock_main_window)
+        controller._update_specific_gallery_display = Mock()
+        return controller
+
+    def test_set_custom_field_updates_item_and_store(self, controller, mock_main_window):
+        item = GalleryQueueItem(path="/test/g")
+        mock_main_window.queue_manager.get_item.return_value = item
+
+        assert controller.set_custom_field("/test/g", "custom1", "Beach") is True
+        assert item.custom1 == "Beach"
+        mock_main_window.queue_manager.store.update_item_custom_field.assert_called_once_with(
+            "/test/g", "custom1", "Beach")
+        mock_main_window.queue_manager._inc_version.assert_called_once_with()
+        controller._update_specific_gallery_display.assert_called_once_with("/test/g")
+
+        assert controller.set_custom_field("/test/g", "ext2", "from tool") is True
+        assert item.ext2 == "from tool"
+        mock_main_window.queue_manager.store.update_item_custom_field.assert_called_with(
+            "/test/g", "ext2", "from tool")
+
+    def test_set_custom_field_removed_gallery_saves_nothing(self, controller, mock_main_window):
+        mock_main_window.queue_manager.get_item.return_value = None
+
+        assert controller.set_custom_field("/test/gone", "custom1", "x") is False
+        mock_main_window.queue_manager.store.update_item_custom_field.assert_not_called()
+        mock_main_window.queue_manager._inc_version.assert_not_called()
+        controller._update_specific_gallery_display.assert_not_called()
+
+    def test_set_custom_field_rejects_unknown_field(self, controller, mock_main_window):
+        mock_main_window.queue_manager.get_item.return_value = GalleryQueueItem(path="/test/g")
+
+        assert controller.set_custom_field("/test/g", "name", "x") is False
+        mock_main_window.queue_manager.store.update_item_custom_field.assert_not_called()
+
+    def test_table_edit_goes_through_set_custom_field(self, controller, mock_main_window):
+        controller.set_custom_field = Mock(return_value=True)
+        table = Mock()
+        table.signalsBlocked.return_value = False
+        name_item = Mock()
+        name_item.data.return_value = "/test/g"
+        table.item.return_value = name_item
+        cell = Mock()
+        cell.column.return_value = GalleryTableWidget.COL_EXT3
+        cell.row.return_value = 4
+        cell.tableWidget.return_value = table
+        cell.text.return_value = "edited"
+        mock_main_window._in_item_changed_handler = False
+
+        controller._on_table_item_changed(cell)
+
+        controller.set_custom_field.assert_called_once_with("/test/g", "ext3", "edited")

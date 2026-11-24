@@ -92,7 +92,7 @@ class FileScanner(QThread):
         self._stop = True
 
 
-def _read_scaled_image(path: str, max_side: int) -> QImage:
+def read_scaled_image(path: str, max_side: int) -> QImage:
     """Read an image scaled to fit max_side x max_side (runs on a pool thread)."""
     reader = QImageReader(path)
     reader.setAutoTransform(True)
@@ -966,7 +966,7 @@ class GalleryFilesPanel(QWidget):
         """Load a scaled preview on the panel's pool thread."""
         self._preview_gen += 1
         self.preview_label.clear()
-        task = BackgroundTask(lambda gen=self._preview_gen: (gen, _read_scaled_image(path, PREVIEW_SIZE)))
+        task = BackgroundTask(lambda gen=self._preview_gen: (gen, read_scaled_image(path, PREVIEW_SIZE)))
         task.signals.finished.connect(self._on_preview_loaded)
         self._preview_signals = task.signals
         self._preview_pool.start(task)

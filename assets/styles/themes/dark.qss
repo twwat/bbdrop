@@ -261,3 +261,20 @@ QFrame[class="info-popover"] { background-color: #2b2b2b; border: 1px solid #555
 
 /* Host logos with a light/dark pair (assets/hosts/logo/<host>-light.png / -dark.png) */
 QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); image-position: left; }
+
+/* Gallery Properties window: Overview left column */
+QWidget#galleryPropertiesPanel QScrollArea#propertiesScroll,
+QWidget#galleryPropertiesPanel QWidget#propertiesContent { background: transparent; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="label"] { color: $colors.dark.text.muted; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="caption"] { color: $colors.dark.text.muted; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="cover"],
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="thumb"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 4px; color: $colors.dark.text.muted; }
+QWidget#galleryPropertiesPanel QPushButton[propertiesRole="plusTile"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 4px; color: $colors.dark.text.primary; font-weight: bold; }
+QWidget#galleryPropertiesPanel QPushButton[propertiesRole="plusTile"]:hover { background-color: $colors.dark.accent.hover; border: 1px solid $colors.dark.accent.primary; }
+QWidget#galleryPropertiesPanel QTextEdit[propertiesRole="value"] { background: transparent; border: none; color: $colors.dark.text.primary; }
+QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="editor"],
+QWidget#galleryPropertiesPanel QComboBox[propertiesRole="editor"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 2px 4px; color: $colors.dark.text.primary; }
+QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="editor"]:focus,
+QWidget#galleryPropertiesPanel QComboBox[propertiesRole="editor"]:focus { border: 1px solid $colors.dark.accent.primary; }
+QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields { background: transparent; border: none; color: $colors.dark.accent.primary; }
+QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields:hover { color: $colors.dark.accent.highlight; }
