@@ -1734,7 +1734,7 @@ DUPLICATE_DETECTION = {
 
 **Description:** One non-modal window per gallery that shows everything about it and can do everything to it. Opening a gallery that already has a window brings that window to the front. The window updates while it's open and closes when the gallery is removed from the queue. It remembers its size and position and follows the app theme.
 
-**Tabs:** **Overview** and **Files**. The **⋯** button opens the gallery's right-click menu for this one gallery.
+**Tabs:** **Overview** and **Files**. The **⋯** button opens the gallery's right-click menu for this one gallery (**Start Selected**, **Delete Selected** and the rest act on this gallery).
 
 **Overview tab:**
 - **Attention bar**: Lists offline or failed file hosts, a failed gallery, out-of-date forum posts and offline images, with one fix button. One fix is labelled with the fix; several read **Fix N** and ask first, listing each action. Offline images have no fix and link to the Files tab.
@@ -1745,17 +1745,17 @@ DUPLICATE_DETECTION = {
 |---|---|
 | **Images** | Uploaded count, progress, **Start** / **Retry** / **Rescan** (scan-failed galleries), **See files**, **Folder** |
 | **Image host** | Logo, online count and last check, gallery ID, renamed state (IMX.to), open, copy link, check now |
-| **File hosts** | One row per host with a record or enabled: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), **Check now** (sent uploads), copy link, and a **⋯** menu with the rest (**Reupload** for online or unchecked uploads, **Open link**, **Show error**) |
+| **File hosts** | One row per host with a record or enabled: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), a copy-link button, and a **⋯** menu (**Check now** for sent uploads, **Reupload** for online or unchecked uploads, **Copy link**, **Open link**, **Show error**) |
 | **BBCode** | Preview, template used, **Copy**, regenerate, full view |
 | **Forum** | One line per post with its status, **Update post** for stale posts, open, **+ Post somewhere else**, **Post** when none |
 
-**Check now** on a file host row runs a real check of this one gallery on that host and stores the result.
+**Check now** in a file host row's **⋯** menu runs a real check of this one gallery on that host and stores the result.
 
 **Files tab:**
 - **Columns**: Name, Dimensions, Size, On image host, Uploaded
 - **Details**: Preview, full path, dimensions, size, image and thumbnail links, **Set as cover**, **Copy link**, **Open**, **Show in folder**
-- **Add Files...**, **Remove Selected**, **Select All**, **Select Invalid**, and drag and drop
-- **Changes wait for Apply**: added files are marked new and removed files are struck through. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting asks **Apply**, **Discard** or **Cancel**.
+- **Add Files...**, **Remove Selected**, **Select All**, **Select Invalid**, **Select Offline**, and drag and drop
+- **Changes wait for Apply**: added files are marked new and removed files are struck through. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting, or starting the upload from the window, asks **Apply**, **Discard** or **Cancel**; if **Apply** can't apply them, the **Files** tab shows why.
 - A file with the same name as an existing one is replaced only after you confirm, and never in a completed gallery.
 - **Add Files...** and **Remove Selected** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
 - Videos show the video file and **Preview screenshot sheet**.

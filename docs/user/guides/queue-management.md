@@ -69,7 +69,7 @@ Double-clicking a gallery no longer opens the BBCode viewer or starts an upload.
 
 Each gallery has one window. Opening it again brings the existing window to the front. The windows are non-modal, so you can keep several open and keep working in the main window. A window updates while it's open, and it closes if you remove the gallery from the queue.
 
-The **⋯** button at the right of the tab row opens the gallery's right-click menu for this one gallery, so the menu's actions (Start, Cancel, Retry, Rescan, Rename, Move to tab, Delete and the rest) are available from the window. **Properties...** is left out, because the window is open already.
+The **⋯** button at the right of the tab row opens the gallery's right-click menu for this one gallery, so the menu's actions (**Start Selected**, **Cancel Upload**, **Retry**, **Rescan for New Images**, **Rename Gallery**, **Move to tab...**, **Delete Selected** and the rest) are available from the window. Here they act on this gallery, whatever is selected in the table. **Properties...** is left out, because the window is open already.
 
 ### Overview tab
 
@@ -107,16 +107,16 @@ The row's **⋯** menu shows what applies to the row's state: **Check now** (onc
 
 ### Files tab
 
-The **Files** tab lists the gallery's files with their dimensions, size, whether each is online on the image host, and whether it uploaded. Select a file to see a preview, its full path, and its image and thumbnail links. From there you can set it as the cover, copy its link, open it, or show it in its folder. **Select All** and **Select Invalid** help with bulk changes.
+The **Files** tab lists the gallery's files with their dimensions, size, whether each is online on the image host, and whether it uploaded. Select a file to see a preview, its full path, and its image and thumbnail links. From there you can set it as the cover, copy its link, open it, or show it in its folder. **Select All**, **Select Invalid** and **Select Offline** (images the last check found offline) help with bulk changes.
 
 Changes to the file list wait until you apply them:
 
 - **Add Files...** (or dropping files on the tab) marks files as new. **Remove Selected** strikes files through.
 - An **Apply** and **Discard** bar appears while changes are waiting. **Discard** undoes them and touches nothing on disk.
 - **Apply** copies the new files into the gallery folder and moves removed files to the Recycle Bin. If a drive has no Recycle Bin, BBDrop deletes nothing and tells you. Then it rescans the folder, and a completed gallery becomes incomplete when it gains images.
-- Closing the window with changes waiting asks whether to **Apply**, **Discard** or **Cancel**.
+- Closing the window with changes waiting asks whether to **Apply**, **Discard** or **Cancel**. So does starting the upload from the window (**Start** in the **Images** step or **Start Selected** in the **⋯** menu), because the upload would send the folder as it is. If **Apply** can't apply the changes, the window shows the **Files** tab with the reason, and nothing closes or starts.
 
-If you add a file with the same name as one already in the gallery, BBDrop asks before replacing it, and the old file goes to the Recycle Bin when you apply. In a completed gallery BBDrop doesn't replace a file that has already uploaded. You can't remove files that were already in a completed gallery, though you can remove files you've just added and haven't applied. **Add Files...** and **Remove Selected** are both locked while the gallery is queued or uploading.
+If you add a file with the same name as one already in the gallery, BBDrop asks before replacing it, and the old file goes to the Recycle Bin when you apply. In a completed gallery BBDrop doesn't replace a file that has already uploaded. You can't remove files that were already in a completed gallery, though you can remove files you've just added and haven't applied. A removal marked before the gallery completed isn't applied once it has: the file stays, and **Apply** says why. **Add Files...** and **Remove Selected** are both locked while the gallery is queued or uploading.
 
 For a video, the tab shows the video file and a **Preview screenshot sheet** button.
 
