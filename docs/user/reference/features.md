@@ -731,7 +731,7 @@ python hooks/muh.py rapidgator "%z"
 ### BBCode Viewer
 
 **Component:** `src/gui/dialogs/bbcode_viewer.py`
-**Access:** Right-click gallery -> **View BBCode**
+**Access:** Right-click gallery -> **View BBCode**, or the full-view button on the **BBCode** step of the gallery's Properties window. Double-clicking a gallery no longer opens it. **Ctrl+C** on selected galleries copies their BBCode without opening it.
 
 **Features:**
 - **Syntax Highlighting**: Color-coded BBCode display
@@ -1471,7 +1471,12 @@ See [Customize the Layout](../guides/layout-customization.md) for the user-facin
 - **Ctrl+R**: Refresh queue
 - **F5**: Refresh current view
 
+**Gallery table:**
+- **Double-click** a gallery: open its Properties window (Custom 1-4 and Ext 1-4 cells still edit in place)
+- **Click** a host icon in the File Hosts column: open the Properties window at that host
+
 **Context Menu** (Right-click gallery):
+- Properties...
 - Copy BBCode
 - Open gallery link
 - Regenerate BBCode
@@ -1722,41 +1727,40 @@ DUPLICATE_DETECTION = {
 
 ---
 
-### Gallery Files Panel
+### Gallery Properties Window
 
-**Component:** `src/gui/widgets/gallery_files_panel.py`
+**Components:** `src/gui/dialogs/gallery_properties_window.py`, `src/gui/gallery_properties_controller.py`, `src/gui/widgets/gallery_properties_panel.py`, `src/gui/widgets/gallery_journey.py`, `src/gui/widgets/gallery_attention_bar.py`, `src/gui/widgets/gallery_files_panel.py`
+**Access:** Double-click a gallery row (except Custom 1-4 and Ext 1-4 cells, which edit in place), right-click -> **Properties...**, or click a host icon in the File Hosts column (opens at that host's row)
 
-**Features:**
-- **File Browser**: Browse gallery images before upload
-- **Bulk Selection**: Select/deselect multiple images
-- **Sorting**: Sort by name, size, date, dimensions
-- **Filtering**: Filter by extension, size range, dimensions
-- **Image Preview**: Thumbnail previews
-- **Metadata Display**: Show EXIF data
-- **Delete**: Remove unwanted images before upload
-- **Statistics**: Show total count, size, average dimensions
+**Description:** One non-modal window per gallery that shows everything about it and can do everything to it. Opening a gallery that already has a window brings that window to the front. The window updates while it's open and closes when the gallery is removed from the queue. It remembers its size and position and follows the app theme.
 
-**UI:**
-```
-+-- Gallery File Manager ----------------------+
-| Gallery: Summer Vacation                     |
-| Path: /home/user/images/vacation             |
-| Total: 127 images | Size: 245.8 MB           |
-|                                              |
-| Filter: [Extension v] [Size v] [Dims v]      |
-|                                              |
-| +-- Files --------------------------------+  |
-| | [x] IMG_0001.jpg  3.2 MB  4000x3000    |  |
-| | [x] IMG_0002.jpg  3.1 MB  4000x3000    |  |
-| | [ ] IMG_0003.jpg  3.3 MB  4000x3000    |  |
-| | [x] IMG_0004.jpg  3.0 MB  4000x3000    |  |
-| +----------------------------------------+  |
-|                                              |
-| Selected: 3 / 127 (9.6 MB)                   |
-| [Select All] [Deselect All] [Delete]         |
-|                      [Upload] [Cancel]       |
-+----------------------------------------------+
-```
+**Tabs:** **Overview** and **Files**. The **⋯** button opens the gallery's right-click menu for this one gallery.
+
+**Overview tab:**
+- **Attention bar**: Lists offline or failed file hosts, a failed gallery, out-of-date forum posts and offline images, with one fix button. One fix is labelled with the fix; several read **Fix N** and ask first, listing each action. Offline images have no fix and link to the Files tab.
+- **Left column**: Cover (or **First image** / **Screenshot sheet**), thumbnails with a **+N** tile, every column's value including hidden ones, and editable **Template**, **Image host** and Custom/Ext fields. The image host is locked once a gallery has started uploading or has completed.
+- **Right column**: Five steps in the order things happen.
+
+| Step | Contents |
+|---|---|
+| **Images** | Uploaded count, progress, **Start** / **Retry**, **See files**, open folder |
+| **Image host** | Logo, online count and last check, gallery ID, renamed state (IMX.to), open, copy link, check now |
+| **File hosts** | One row per host with a record or enabled: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), **Check now**, copy and open link |
+| **BBCode** | Preview, template used, **Copy**, regenerate, full view |
+| **Forum** | One line per post with its status, **Update post** for stale posts, open, **+ Post somewhere else**, **Post** when none |
+
+**Check now** on a file host row runs a real check of this one gallery on that host and stores the result.
+
+**Files tab:**
+- **Columns**: Name, Dimensions, Size, On image host, Uploaded
+- **Details**: Preview, full path, dimensions, size, image and thumbnail links, **Set as cover**, **Copy link**, **Open**, **Show in folder**
+- **Add Files...**, **Remove Selected**, **Select All**, **Select Invalid**, and drag and drop
+- **Changes wait for Apply**: added files are marked new and removed files are struck through. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting asks **Apply**, **Discard** or **Cancel**.
+- A file with the same name as an existing one is replaced only after you confirm, and never in a completed gallery.
+- **Add Files...** and **Remove Selected** are locked while the gallery is queued or uploading. **Remove Selected** is disabled for completed galleries.
+- Videos show the video file and **Preview screenshot sheet**.
+
+**Elsewhere:** Dropping files on a gallery's table row copies them in after you confirm and never overwrites a same-named file. It reports the files it couldn't add.
 
 ---
 

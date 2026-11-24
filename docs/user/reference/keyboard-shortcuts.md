@@ -12,6 +12,7 @@
 | Enter | Save inline edit and move to next row |
 | Ctrl+Click | Select multiple galleries |
 | Shift+Click | Select a range of galleries |
+| Double-click gallery | Open its Properties window (Custom and Ext cells edit in place) |
 
 ## Tabs
 

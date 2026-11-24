@@ -59,6 +59,18 @@ The configuration dialog shows a storage bar with used and available space. This
 
 Gofile reports no total, so BBDrop shows no storage bar for Gofile. Its **Test Credentials** result shows the account tier and the space used. On a free account, it also shows the item count.
 
+## Seeing and Fixing a Gallery's File Host Uploads
+
+The **File Hosts** column in the queue shows one icon for each host that has an upload record for the gallery or is enabled. Click an icon to open the gallery's Properties window at that host's row. Double-clicking an icon does the same. The window's **File hosts** step shows one row for each host with its status, when it was sent and last checked, and the full download link. Each row has at most one labelled button for its state:
+
+- **Upload** — the host has no upload yet
+- **Retry** — the upload failed (the row shows the reason)
+- **Reupload** — the host reports the upload as offline
+
+A row's **⋯** menu has **Check now**, which checks this one gallery on that host, plus **Reupload**, **Copy link**, **Open link** and **Show error**. When a host fails or reports an upload offline, the window's attention bar offers the fix. If several hosts need fixing, **Fix N** lists each action and asks before it starts. See [Queue Management](queue-management.md#gallery-properties-window) for the whole window.
+
+Right-click an icon in the column for **Copy Link**, **Check Online Status** and **Reupload to** the host.
+
 ## Auto-Upload Triggers
 
 Each file host has an **Auto-Upload Trigger** setting that controls when archive uploads start:

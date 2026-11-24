@@ -11,7 +11,7 @@ Essential guides for everyday use.
 - [Image Hosts](./image-hosts.md) - Configure IMX.to, Pixhost, and TurboImageHost
 - [Multi-Host Upload](./multi-host-upload.md) - Upload to 10 file hosting services: 1fichier, FileBoom, Filedot, FileJoker, Filespace, Gofile, Katfile, Keep2Share, RapidGator, and TezFiles
 - [File Manager](./file-manager.md) - Browse and manage files on remote file hosts
-- [Queue Management](./queue-management.md) - Queue operations, tabs, columns, and context menu
+- [Queue Management](./queue-management.md) - Queue operations, tabs, columns, context menu, and the gallery Properties window
 - [Scanning](./scanning.md) - Image scanning, link checking, and cover photos
 - [BBCode Templates](./bbcode-templates.md) - Customisable forum post templates with placeholders and conditional logic
 - [Proxies](./proxies.md) - Proxy pools, per-host proxy, and Tor support

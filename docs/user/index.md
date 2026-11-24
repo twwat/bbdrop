@@ -35,7 +35,7 @@ Task-oriented instructions for specific features.
 - [Image Hosts](guides/image-hosts.md) — IMX.to, Pixhost, and TurboImageHost configuration
 - [Multi-Host Upload](guides/multi-host-upload.md) — Upload to 10 premium file hosts
 - [File Manager](guides/file-manager.md) — Browse and manage files on remote file hosts
-- [Queue Management](guides/queue-management.md) — Queue operations, tabs, columns, context menu
+- [Queue Management](guides/queue-management.md) — Queue operations, tabs, columns, context menu, gallery Properties window
 - [Scanning & Link Checking](guides/scanning.md) — Image scanning, link checker, cover photos
 - [BBCode Templates](guides/bbcode-templates.md) — Placeholders and conditional logic
 - [Proxies & Tor](guides/proxies.md) — Proxy pools, per-host proxy, Tor integration
