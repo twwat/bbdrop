@@ -1722,9 +1722,9 @@ DUPLICATE_DETECTION = {
 
 ---
 
-### Gallery File Manager
+### Gallery Files Panel
 
-**Component:** `src/gui/dialogs/gallery_file_manager.py`
+**Component:** `src/gui/widgets/gallery_files_panel.py`
 
 **Features:**
 - **File Browser**: Browse gallery images before upload

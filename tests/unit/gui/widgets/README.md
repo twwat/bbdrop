@@ -46,6 +46,18 @@ source .venv/bin/activate
 .venv/bin/python -m pytest tests/unit/gui/widgets/test_gallery_table.py::TestGalleryTableInit::test_table_creates_successfully -v
 ```
 
+### test_gallery_files_panel.py
+**GalleryFilesPanel, the gallery Properties window's Files tab**
+
+- **Source**: `src/gui/widgets/gallery_files_panel.py`
+- Every test works in tmp directories; `QFile.moveToTrash` and `QMessageBox` are patched for the
+  whole module, so no test sends a real file to the Recycle Bin or blocks on a message box.
+- Panels come from the `make_panel` fixture, which shuts each one down so no scanner outlives a test.
+
+```bash
+venv/Scripts/python.exe -m pytest -n 0 tests/unit/gui/widgets/test_gallery_files_panel.py -q
+```
+
 ## Test Environment
 
 **Requirements:**

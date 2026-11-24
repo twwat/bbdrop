@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QStyledItemDelegate, QStyleOptionViewItem, QMessageBox, QFileDialog,
-    QDialog, QApplication, QInputDialog
+    QDialog, QApplication, QInputDialog, QVBoxLayout, QDialogButtonBox
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QUrl, QMimeData, QTimer, QModelIndex
 from PyQt6.QtGui import (
@@ -32,8 +32,10 @@ from src.utils.logger import log
 from src.gui.widgets.custom_widgets import TableProgressWidget, ActionButtonWidget
 from src.gui.icon_manager import get_icon_manager
 
+from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
+from src.storage.gallery_management import copy_files_into_gallery
+
 # Import dialogs
-from src.gui.dialogs.gallery_file_manager import GalleryFileManagerDialog
 from src.gui.dialogs.message_factory import show_warning
 
 
@@ -641,7 +643,8 @@ class GalleryTableWidget(QTableWidget):
 
 
     def manage_gallery_files(self, path: str):
-        """Open the file manager dialog for a gallery"""
+        """Open a gallery's files in a dialog (interim host of the Files panel until the
+        Properties window takes it over)."""
         # Find the parent BBDropGUI window
         from PyQt6.QtWidgets import QMainWindow
         parent_window = self
@@ -649,12 +652,49 @@ class GalleryTableWidget(QTableWidget):
             parent_window = parent_window.parent()
 
         if parent_window:
-            # Create and show the file manager dialog
-            dialog = GalleryFileManagerDialog(path, parent_window.queue_manager, parent_window)
-            if dialog.exec() == QDialog.DialogCode.Accepted:
-                # Refresh the gallery display if files were modified
-                if hasattr(parent_window, 'refresh_filter'):
-                    parent_window.refresh_filter()
+            dialog, panel = self._build_files_dialog(path, parent_window)
+            try:
+                dialog.exec()
+            finally:
+                panel.shutdown()
+                dialog.deleteLater()
+
+    def _build_files_dialog(self, path: str, parent_window):
+        """A plain dialog hosting GalleryFilesPanel, wired as the Properties window wires it.
+
+        Close leaves pending changes unapplied (the panel's discard).
+        """
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Manage Files - {os.path.basename(path)}")
+        dialog.resize(800, 600)
+        layout = QVBoxLayout(dialog)
+
+        panel = GalleryFilesPanel(path, parent_window.queue_manager, dialog)
+        layout.addWidget(panel)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Close
+        )
+        apply_btn = buttons.button(QDialogButtonBox.StandardButton.Apply)
+        apply_btn.setEnabled(False)
+        apply_btn.clicked.connect(panel.apply_changes)
+        panel.pending_changed.connect(apply_btn.setEnabled)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        helper = getattr(parent_window, 'context_menu_helper', None)
+        if helper is not None:
+            panel.cover_requested.connect(lambda file_path: helper.apply_cover(path, file_path))
+            panel.preview_sheet_requested.connect(
+                lambda: helper._delegate_to_main_window('preview_screenshot_sheet', path))
+        if hasattr(parent_window, 'refresh_filter'):
+            panel.changes_applied.connect(parent_window.refresh_filter)
+
+        item = parent_window.queue_manager.get_item(path)
+        if item is not None:
+            panel.set_image_links(list(getattr(item, 'uploaded_images_data', None) or []))
+        panel.load()
+        return dialog, panel
 
     def rename_gallery(self, path: str):
         """Handle gallery rename from context menu"""
@@ -817,8 +857,6 @@ class GalleryTableWidget(QTableWidget):
 
     def add_files_to_gallery(self, gallery_path: str, files: List[str]):
         """Add files to a gallery"""
-        import shutil
-
         # Find the parent BBDropGUI window to access queue manager
         from PyQt6.QtWidgets import QMainWindow
         parent_window = self
@@ -835,30 +873,13 @@ class GalleryTableWidget(QTableWidget):
             return
 
         # Copy files to gallery folder
-        added_count = 0
-        failed_files = []
+        copied, failed_files = copy_files_into_gallery(gallery_path, files)
+        added_count = len(copied)
 
-        for filepath in files:
-            filename = os.path.basename(filepath)
-            dest_path = os.path.join(gallery_path, filename)
-
-            try:
-                # Copy file if not already there
-                if filepath != dest_path:
-                    shutil.copy2(filepath, dest_path)
-                added_count += 1
-            except Exception as e:
-                failed_files.append((filename, str(e)))
-
-        # Update gallery based on status
         if added_count > 0:
-            # Always trigger additive rescan to properly detect and count new files
+            # The additive rescan counts the new files and turns a completed
+            # gallery incomplete so the new files can be uploaded
             queue_manager.rescan_gallery_additive(gallery_path)
-
-            # For completed galleries, also mark as incomplete so they can be resumed
-            if gallery_item.status == "completed":
-                gallery_item.status = "incomplete"
-                queue_manager.update_item_status(gallery_path, "incomplete")
 
             # Show success message
             gallery_name = os.path.basename(gallery_path)

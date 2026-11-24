@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""
+pytest-qt tests for GalleryFilesPanel (the Properties window's Files tab).
+
+Every test works in tmp directories, and QFile.moveToTrash is patched for the
+whole module: no test may send a real file to the real Recycle Bin.
+"""
+
+import io
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+from PyQt6.QtWidgets import (
+    QApplication, QMessageBox, QFileDialog, QProgressDialog, QWidget,
+)
+from PyQt6.QtCore import Qt, QMimeData, QUrl, QFile
+from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+
+# Add src to path for imports
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
+
+import src.gui.widgets.gallery_files_panel as panel_module
+from src.gui.widgets.gallery_files_panel import GalleryFilesPanel, FileScanner
+from src.storage.queue_manager import QueueManager, GalleryQueueItem
+from src.utils.format_utils import format_binary_size
+
+COL_NAME, COL_DIMS, COL_SIZE, COL_HOST, COL_UPLOADED = range(5)
+
+
+def _write_jpeg(path: Path, size=(1, 1)) -> Path:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new('RGB', size, color='red').save(buf, format='JPEG')
+    path.write_bytes(buf.getvalue())
+    return path
+
+
+# Test Fixtures
+
+@pytest.fixture(autouse=True)
+def trash():
+    """Patch QFile.moveToTrash for every test: nothing reaches the real Recycle Bin."""
+    with patch.object(QFile, 'moveToTrash', return_value=(True, 'C:/$Recycle.Bin/x')) as mock_trash:
+        yield mock_trash
+
+
+@pytest.fixture(autouse=True)
+def msgbox():
+    """Patch every QMessageBox entry point so no test can block on a modal box."""
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as q, \
+            patch.object(QMessageBox, 'warning') as w, \
+            patch.object(QMessageBox, 'information') as i, \
+            patch.object(QMessageBox, 'critical') as c:
+        yield SimpleNamespace(question=q, warning=w, information=i, critical=c)
+
+
+@pytest.fixture
+def temp_gallery_dir(tmp_path):
+    """Create temporary gallery directory with test images"""
+    gallery_dir = tmp_path / "test_gallery"
+    gallery_dir.mkdir()
+    for i in range(5):
+        _write_jpeg(gallery_dir / f"image_{i}.jpg")
+    yield gallery_dir
+
+
+@pytest.fixture
+def source_dir(tmp_path):
+    """A folder outside the gallery to add files from"""
+    d = tmp_path / "elsewhere"
+    d.mkdir()
+    return d
+
+
+@pytest.fixture
+def gallery_item(temp_gallery_dir):
+    return GalleryQueueItem(path=str(temp_gallery_dir), status="ready", total_images=5)
+
+
+@pytest.fixture
+def mock_queue_manager(gallery_item):
+    """QueueManager mock with the real class as spec"""
+    manager = Mock(spec=QueueManager)
+    manager.get_item.return_value = gallery_item
+    return manager
+
+
+@pytest.fixture
+def make_panel(qtbot, mock_queue_manager, temp_gallery_dir):
+    """Build panels; every one is shut down at teardown so no scanner outlives the test."""
+    panels = []
+
+    def _make(path=None, queue_manager=None, load=True, wait=True):
+        panel = GalleryFilesPanel(str(path or temp_gallery_dir), queue_manager or mock_queue_manager)
+        qtbot.addWidget(panel)
+        panels.append(panel)
+        if load:
+            panel.load()
+            if wait:
+                wait_scanned(qtbot, panel)
+        return panel
+
+    yield _make
+    for panel in panels:
+        panel.shutdown()
+        assert not panel.is_scanning()
+
+
+def wait_scanned(qtbot, panel):
+    qtbot.waitUntil(lambda: not panel.is_scanning(), timeout=5000)
+
+
+def row(panel, filename):
+    for i in range(panel.file_list.topLevelItemCount()):
+        item = panel.file_list.topLevelItem(i)
+        if item.data(0, Qt.ItemDataRole.UserRole) == filename:
+            return item
+    return None
+
+
+def select(panel, *filenames):
+    panel.file_list.clearSelection()
+    for name in filenames:
+        row(panel, name).setSelected(True)
+
+
+def add_with_dialog(panel, paths):
+    with patch.object(QFileDialog, 'getOpenFileNames', return_value=([str(p) for p in paths], "")):
+        panel.add_files()
+
+
+# Test Classes
+
+class TestGalleryFilesPanelInit:
+    """Test panel construction"""
+
+    def test_panel_creates(self, make_panel):
+        panel = make_panel(load=False)
+        assert isinstance(panel, QWidget)
+
+    def test_panel_properties_initialized(self, make_panel, temp_gallery_dir, mock_queue_manager):
+        panel = make_panel(load=False)
+        assert panel.gallery_path == str(temp_gallery_dir)
+        assert panel.queue_manager is mock_queue_manager
+        assert panel.has_pending_changes() is False
+        assert isinstance(panel.original_files, set)
+        assert isinstance(panel.removed_files, set)
+        assert isinstance(panel.added_files, dict)
+        assert isinstance(panel.file_status, dict)
+
+    # Window title, size and modality moved to the Properties window (interim: gallery_table's dialog).
+
+    def test_ui_components_created(self, make_panel):
+        panel = make_panel(load=False)
+        for name in ('file_list', 'add_btn', 'remove_btn', 'select_all_btn',
+                     'select_invalid_btn', 'details_text', 'cover_btn',
+                     'preview_sheet_btn'):
+            assert hasattr(panel, name)
+
+    def test_constructor_does_no_scan_and_no_dialog(self, qtbot, make_panel, msgbox):
+        with patch.object(panel_module, 'FileScanner', side_effect=FileScanner) as scanner_cls:
+            panel = make_panel(load=False)
+            scanner_cls.assert_not_called()
+            assert panel.findChildren(QProgressDialog) == []
+            assert not any(isinstance(w, (QProgressDialog, QMessageBox)) and w.isVisible()
+                           for w in QApplication.topLevelWidgets())
+            msgbox.warning.assert_not_called()
+            msgbox.information.assert_not_called()
+            msgbox.question.assert_not_called()
+
+            panel.load()
+            scanner_cls.assert_called_once()
+            wait_scanned(qtbot, panel)
+        assert panel.findChildren(QProgressDialog) == []
+
+    def test_columns(self, make_panel):
+        panel = make_panel(load=False)
+        header = panel.file_list.headerItem()
+        assert [header.text(i) for i in range(header.columnCount())] == \
+            ["Name", "Dimensions", "Size", "On image host", "Uploaded"]
+
+
+class TestFileScanner:
+    """Test FileScanner thread"""
+
+    def test_scanner_creates(self, temp_gallery_dir):
+        files = {"image_0.jpg": str(temp_gallery_dir / "image_0.jpg")}
+        scanner = FileScanner(files)
+        assert scanner.files == files
+        assert scanner._stop is False
+
+    def test_scanner_validates_existing_file(self, qtbot, temp_gallery_dir):
+        scanner = FileScanner({"image_0.jpg": str(temp_gallery_dir / "image_0.jpg")})
+        scanned, infos = [], []
+        scanner.file_scanned.connect(lambda name, valid, error: scanned.append((name, valid, error)))
+        scanner.file_info.connect(lambda name, size, w, h: infos.append((name, size, w, h)))
+
+        with qtbot.waitSignal(scanner.finished, timeout=5000):
+            scanner.start()
+        scanner.wait()
+
+        assert scanned == [("image_0.jpg", True, "")]
+        size = (temp_gallery_dir / "image_0.jpg").stat().st_size
+        assert infos == [("image_0.jpg", size, 1, 1)]
+
+    def test_scanner_reads_each_file_at_its_mapped_path(self, qtbot, source_dir):
+        src = _write_jpeg(source_dir / "far_away.jpg", size=(3, 2))
+        scanner = FileScanner({"far_away.jpg": str(src)})
+        scanned, infos = [], []
+        scanner.file_scanned.connect(lambda name, valid, error: scanned.append((name, valid)))
+        scanner.file_info.connect(lambda name, size, w, h: infos.append((w, h)))
+        with qtbot.waitSignal(scanner.finished, timeout=5000):
+            scanner.start()
+        scanner.wait()
+        assert scanned == [("far_away.jpg", True)]
+        assert infos == [(3, 2)]
+
+    def test_scanner_detects_missing_file(self, qtbot, temp_gallery_dir):
+        scanner = FileScanner({"nonexistent.jpg": str(temp_gallery_dir / "nonexistent.jpg")})
+        scanned, infos = [], []
+        scanner.file_scanned.connect(lambda name, valid, error: scanned.append((name, valid, error)))
+        scanner.file_info.connect(lambda name, size, w, h: infos.append((name, size, w, h)))
+        with qtbot.waitSignal(scanner.finished, timeout=5000):
+            scanner.start()
+        scanner.wait()
+        assert len(scanned) == 1
+        assert infos == [("nonexistent.jpg", -1, 0, 0)]
+        assert scanned[0][0] == "nonexistent.jpg"
+        assert scanned[0][1] is False
+        assert "not found" in scanned[0][2].lower()
+
+    def test_scanner_detects_non_image_extension(self, qtbot, temp_gallery_dir):
+        non_image = temp_gallery_dir / "test.txt"
+        non_image.write_text("Not an image")
+        scanner = FileScanner({"test.txt": str(non_image)})
+        scanned = []
+        scanner.file_scanned.connect(lambda name, valid, error: scanned.append((name, valid, error)))
+        with qtbot.waitSignal(scanner.finished, timeout=5000):
+            scanner.start()
+        scanner.wait()
+        assert len(scanned) == 1
+        assert scanned[0][1] is False
+        assert "not an image" in scanned[0][2].lower()
+
+    def test_scanner_can_stop(self, temp_gallery_dir):
+        scanner = FileScanner({f"image_{i}.jpg": str(temp_gallery_dir / f"image_{i}.jpg") for i in range(5)})
+        scanner.stop()
+        assert scanner._stop is True
+
+    def test_scanner_progress_signals(self, qtbot, temp_gallery_dir):
+        scanner = FileScanner({n: str(temp_gallery_dir / n) for n in ("image_0.jpg", "image_1.jpg")})
+        progress_updates = []
+        scanner.progress.connect(lambda curr, total: progress_updates.append((curr, total)))
+        with qtbot.waitSignal(scanner.finished, timeout=5000):
+            scanner.start()
+        scanner.wait()
+        assert len(progress_updates) == 2
+        assert progress_updates[-1] == (2, 2)
+
+
+class TestLoad:
+    """Listing and scanning the folder"""
+
+    def test_load_lists_and_scans_every_image(self, make_panel):
+        panel = make_panel()
+        assert panel.file_list.topLevelItemCount() == 5
+        assert set(panel.file_status) == {f"image_{i}.jpg" for i in range(5)}
+        assert all(valid for valid, _ in panel.file_status.values())
+
+    def test_scan_progress_is_inline(self, make_panel):
+        panel = make_panel(load=False)
+        panel.load()
+        # The progress bar belongs to the panel, not to a separate dialog
+        assert panel.scan_progress.parent() is not None
+        assert panel.findChildren(QProgressDialog) == []
+
+    def test_missing_folder_shows_inline_message_no_raise(self, make_panel, tmp_path, msgbox):
+        missing = tmp_path / "does_not_exist"
+        panel = make_panel(path=missing)
+        assert panel.notice_label.isVisibleTo(panel)
+        assert panel.notice_label.text() == f"This gallery's folder is missing: {missing}"
+        assert panel.file_list.topLevelItemCount() == 0
+        msgbox.warning.assert_not_called()
+        msgbox.critical.assert_not_called()
+        msgbox.information.assert_not_called()
+
+
+class TestFileOperations:
+    """Add and remove wait for Apply"""
+
+    def test_add_files_dialog_cancelled(self, make_panel):
+        panel = make_panel()
+        with patch.object(QFileDialog, 'getOpenFileNames', return_value=([], "")):
+            panel.add_files()
+        assert panel.file_list.topLevelItemCount() == 5
+        assert panel.has_pending_changes() is False
+
+    def test_add_files_single_file_is_pending(self, make_panel, temp_gallery_dir, source_dir):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "new_image.jpg")
+        add_with_dialog(panel, [new_file])
+
+        assert panel.has_pending_changes() is True
+        assert panel.added_files == {"new_image.jpg": str(new_file)}
+        assert row(panel, "new_image.jpg").text(COL_NAME) == "new_image.jpg (new)"
+        # Nothing is copied before Apply
+        assert not (temp_gallery_dir / "new_image.jpg").exists()
+
+    def test_add_files_replace_existing(self, make_panel, source_dir, msgbox):
+        panel = make_panel()
+        replacement = _write_jpeg(source_dir / "image_0.jpg", size=(4, 4))
+        add_with_dialog(panel, [replacement])
+        msgbox.question.assert_called_once()
+        assert panel.added_files == {"image_0.jpg": str(replacement)}
+        assert panel.has_pending_changes() is True
+
+    def test_add_files_skip_existing(self, make_panel, source_dir, msgbox):
+        panel = make_panel()
+        existing = _write_jpeg(source_dir / "image_0.jpg")
+        msgbox.question.return_value = QMessageBox.StandardButton.No
+        add_with_dialog(panel, [existing])
+        assert panel.has_pending_changes() is False
+        assert panel.added_files == {}
+
+    def test_remove_selected_no_selection(self, make_panel):
+        panel = make_panel()
+        panel.remove_selected()
+        assert panel.has_pending_changes() is False
+
+    def test_remove_selected_cancelled(self, make_panel, temp_gallery_dir, msgbox):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        msgbox.question.return_value = QMessageBox.StandardButton.No
+        panel.remove_selected()
+        assert panel.has_pending_changes() is False
+        assert (temp_gallery_dir / "image_0.jpg").exists()
+
+    def test_remove_is_pending_until_apply(self, make_panel, temp_gallery_dir, trash):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+
+        target = temp_gallery_dir / "image_0.jpg"
+        assert target.exists()
+        assert "image_0.jpg" in panel.removed_files
+        assert row(panel, "image_0.jpg").font(COL_NAME).strikeOut()
+        trash.assert_not_called()
+
+        panel.apply_changes()
+
+        trash.assert_called_once_with(str(target))
+        assert row(panel, "image_0.jpg") is None
+        assert panel.has_pending_changes() is False
+
+    def test_trash_failure_warns_and_keeps_row(self, make_panel, trash, msgbox):
+        panel = make_panel()
+        trash.return_value = (False, None)
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        panel.apply_changes()
+
+        msgbox.warning.assert_called_once()
+        assert "image_0.jpg" in msgbox.warning.call_args[0][2]
+        assert row(panel, "image_0.jpg") is not None
+        assert "image_0.jpg" in panel.original_files
+
+    def test_remove_added_file_drops_it(self, make_panel, source_dir, temp_gallery_dir):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "new_file.jpg")
+        add_with_dialog(panel, [new_file])
+        select(panel, "new_file.jpg")
+        panel.remove_selected()
+
+        assert "new_file.jpg" not in panel.added_files
+        assert "new_file.jpg" not in panel.removed_files
+        assert row(panel, "new_file.jpg") is None
+        assert new_file.exists()
+        assert panel.has_pending_changes() is False
+
+    def test_replace_trashes_original_first(self, make_panel, temp_gallery_dir, source_dir, trash):
+        panel = make_panel()
+        replacement = _write_jpeg(source_dir / "image_0.jpg", size=(4, 4))
+        add_with_dialog(panel, [replacement])
+
+        order = []
+        trash.side_effect = lambda path: order.append(('trash', path)) or (True, 'trashed')
+
+        def fake_copy(gallery_path, sources):
+            order.append(('copy', list(sources)))
+            return [os.path.basename(s) for s in sources], []
+
+        with patch.object(panel_module, 'copy_files_into_gallery', side_effect=fake_copy):
+            panel.apply_changes()
+
+        assert order == [
+            ('trash', str(temp_gallery_dir / "image_0.jpg")),
+            ('copy', [str(replacement)]),
+        ]
+
+    def test_replace_skipped_when_trash_fails(self, make_panel, source_dir, trash, msgbox):
+        panel = make_panel()
+        replacement = _write_jpeg(source_dir / "image_0.jpg", size=(4, 4))
+        add_with_dialog(panel, [replacement])
+        trash.return_value = (False, None)
+
+        with patch.object(panel_module, 'copy_files_into_gallery', return_value=([], [])) as copy:
+            panel.apply_changes()
+
+        assert all(str(replacement) not in c.args[1] for c in copy.call_args_list)
+        assert row(panel, "image_0.jpg").text(COL_NAME) == "image_0.jpg"
+        msgbox.warning.assert_called_once()
+        assert "image_0.jpg" in msgbox.warning.call_args[0][2]
+
+    def test_discard_restores_removed_and_drops_added(self, make_panel, temp_gallery_dir, source_dir):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "added.jpg")
+        add_with_dialog(panel, [new_file])
+        select(panel, "image_1.jpg")
+        panel.remove_selected()
+
+        panel.discard_changes()
+
+        assert not (temp_gallery_dir / "added.jpg").exists()
+        assert row(panel, "added.jpg") is None
+        assert row(panel, "image_1.jpg") is not None
+        assert not row(panel, "image_1.jpg").font(COL_NAME).strikeOut()
+        assert panel.has_pending_changes() is False
+
+    def test_pending_added_file_scanned_at_source(self, qtbot, make_panel, source_dir):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "fresh.jpg", size=(7, 5))
+        add_with_dialog(panel, [new_file])
+        wait_scanned(qtbot, panel)
+
+        item = row(panel, "fresh.jpg")
+        assert item.text(COL_SIZE) == format_binary_size(new_file.stat().st_size)
+        assert item.text(COL_DIMS) == "7 x 5"
+        assert item.text(COL_UPLOADED) != "Invalid"
+        assert panel.file_status["fresh.jpg"] == (True, "")
+
+    def test_adding_two_files_keeps_running_scan(self, qtbot, make_panel, source_dir):
+        panel = make_panel(wait=False)
+        a = _write_jpeg(source_dir / "a_new.jpg")
+        b = _write_jpeg(source_dir / "b_new.jpg")
+        with patch.object(FileScanner, 'stop') as stop, patch.object(FileScanner, 'terminate') as terminate:
+            add_with_dialog(panel, [a, b])
+            wait_scanned(qtbot, panel)
+            stop.assert_not_called()
+            terminate.assert_not_called()
+        expected = {f"image_{i}.jpg" for i in range(5)} | {"a_new.jpg", "b_new.jpg"}
+        assert set(panel.file_status) == expected
+
+    def test_apply_calls_rescan_additive_once(self, make_panel, temp_gallery_dir, source_dir, mock_queue_manager):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "added.jpg")
+        add_with_dialog(panel, [new_file])
+        select(panel, "image_2.jpg")
+        panel.remove_selected()
+
+        spy = Mock()
+        panel.changes_applied.connect(spy)
+        panel.apply_changes()
+
+        mock_queue_manager.rescan_gallery_additive.assert_called_once_with(str(temp_gallery_dir))
+        spy.assert_called_once()
+        assert (temp_gallery_dir / "added.jpg").exists()
+        assert row(panel, "added.jpg").text(COL_NAME) == "added.jpg"
+        assert panel.has_pending_changes() is False
+
+    def test_apply_without_changes_does_nothing(self, make_panel, mock_queue_manager, trash):
+        panel = make_panel()
+        panel.apply_changes()
+        mock_queue_manager.rescan_gallery_additive.assert_not_called()
+        trash.assert_not_called()
+
+    def test_apply_copy_failure_warns(self, make_panel, source_dir, msgbox):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "test.jpg")
+        add_with_dialog(panel, [new_file])
+        with patch('shutil.copy2', side_effect=PermissionError("Access denied")):
+            panel.apply_changes()
+        msgbox.warning.assert_called_once()
+        text = msgbox.warning.call_args[0][2]
+        assert "test.jpg" in text and "Access denied" in text
+
+
+class TestEditability:
+    """Status and lock rules for Add and Remove"""
+
+    def test_completed_gallery_allows_add_not_remove(self, make_panel, gallery_item):
+        gallery_item.status = "completed"
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        assert panel.add_btn.isEnabled()
+        assert not panel.remove_btn.isEnabled()
+        assert panel.remove_btn.toolTip() == "Cannot modify completed galleries"
+
+    def test_completed_gallery_can_drop_a_pending_add(self, make_panel, gallery_item, source_dir):
+        gallery_item.status = "completed"
+        panel = make_panel()
+        add_with_dialog(panel, [_write_jpeg(source_dir / "oops.jpg")])
+        select(panel, "oops.jpg")
+        assert panel.remove_btn.isEnabled()
+
+    def test_editable_false_disables_add_remove(self, make_panel):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        reason = "Files can't change while the gallery is uploading"
+        panel.set_editable(False, reason)
+        assert not panel.add_btn.isEnabled()
+        assert not panel.remove_btn.isEnabled()
+        assert panel.add_btn.toolTip() == reason
+        assert panel.remove_btn.toolTip() == reason
+
+        panel.set_editable(True)
+        assert panel.add_btn.isEnabled()
+        assert panel.remove_btn.isEnabled()
+
+    def test_apply_waits_while_locked(self, make_panel, trash, mock_queue_manager):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        panel.set_editable(False, "busy")
+        panel.apply_changes()
+        trash.assert_not_called()
+        mock_queue_manager.rescan_gallery_additive.assert_not_called()
+        assert panel.has_pending_changes() is True
+
+    def test_pending_changed_signal(self, qtbot, make_panel):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        with qtbot.waitSignal(panel.pending_changed, timeout=1000) as blocker:
+            panel.remove_selected()
+        assert blocker.args == [True]
+        with qtbot.waitSignal(panel.pending_changed, timeout=1000) as blocker:
+            panel.discard_changes()
+        assert blocker.args == [False]
+
+
+class TestFileSelection:
+    """Test file selection methods"""
+
+    def test_select_all(self, make_panel):
+        panel = make_panel()
+        panel.select_all()
+        assert len(panel.file_list.selectedItems()) == 5
+
+    def test_select_invalid_no_invalid_files(self, make_panel):
+        panel = make_panel()
+        panel.select_invalid()
+        assert len(panel.file_list.selectedItems()) == 0
+
+    def test_select_invalid_with_invalid_files(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("image_1.jpg", False, "Invalid")
+        panel.select_invalid()
+        selected = panel.file_list.selectedItems()
+        assert len(selected) == 1
+        assert selected[0].text(0) == "image_1.jpg"
+
+    def test_select_offline_selects_only_offline(self, make_panel, tmp_path, gallery_item):
+        gallery = tmp_path / "ab"
+        gallery.mkdir()
+        _write_jpeg(gallery / "a.jpg")
+        _write_jpeg(gallery / "b.jpg")
+        gallery_item.path = str(gallery)
+        panel = make_panel(path=gallery)
+        panel.set_online_states({'a.jpg': 'online', 'b.jpg': 'offline'})
+        panel.select_offline()
+        assert [i.data(0, Qt.ItemDataRole.UserRole) for i in panel.file_list.selectedItems()] == ['b.jpg']
+
+    def test_on_selection_changed_single_file(self, make_panel):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        assert panel.remove_btn.isEnabled()
+
+    def test_on_selection_changed_multiple_files(self, make_panel):
+        panel = make_panel()
+        select(panel, "image_0.jpg", "image_1.jpg", "image_2.jpg")
+        assert panel.remove_btn.isEnabled()
+        assert "3 files selected" in panel.details_text.toPlainText()
+
+    def test_on_selection_changed_no_selection(self, make_panel):
+        panel = make_panel()
+        panel.file_list.clearSelection()
+        assert not panel.remove_btn.isEnabled()
+
+
+class TestButtonStates:
+    """Test button state management"""
+
+    def test_remove_button_initially_disabled(self, make_panel):
+        panel = make_panel(load=False)
+        assert not panel.remove_btn.isEnabled()
+
+    def test_select_invalid_button_disabled_no_invalid(self, make_panel):
+        panel = make_panel()
+        assert not panel.select_invalid_btn.isEnabled()
+
+    def test_select_invalid_button_enabled_with_invalid(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("image_0.jpg", False, "Invalid")
+        assert panel.select_invalid_btn.isEnabled()
+
+
+# The "Gallery Information" box (status, counts, source) is gone: the Overview tab covers it.
+
+
+class TestHostColumns:
+    """On image host and Uploaded columns"""
+
+    def test_pending_row_shows_dash_in_host_columns(self, make_panel, source_dir):
+        panel = make_panel()
+        add_with_dialog(panel, [_write_jpeg(source_dir / "new.jpg")])
+        item = row(panel, "new.jpg")
+        assert item.text(COL_HOST) == "—"
+        assert item.text(COL_UPLOADED) == "—"
+
+    def test_online_states_shown_in_words(self, make_panel, gallery_item):
+        gallery_item.uploaded_files = {"image_0.jpg", "image_1.jpg", "image_2.jpg"}
+        panel = make_panel()
+        panel.set_online_states({'image_0.jpg': 'online', 'image_1.jpg': 'offline',
+                                 'image_2.jpg': 'not_checked'})
+        assert row(panel, "image_0.jpg").text(COL_HOST) == "Online"
+        assert row(panel, "image_1.jpg").text(COL_HOST) == "Offline"
+        assert row(panel, "image_2.jpg").text(COL_HOST) == "Not checked"
+        assert row(panel, "image_0.jpg").text(COL_UPLOADED) == "Uploaded"
+        assert row(panel, "image_3.jpg").text(COL_UPLOADED) == "Pending"
+
+    def test_invalid_file_stays_visible_as_invalid(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("image_0.jpg", False, "Corrupted")
+        item = row(panel, "image_0.jpg")
+        assert item.text(COL_UPLOADED) == "Invalid"
+        assert "Corrupted" in item.toolTip(0)
+
+    def test_failed_upload_shown_as_failed(self, make_panel, gallery_item):
+        gallery_item.failed_files = [("image_4.jpg", "Server said no")]
+        panel = make_panel()
+        assert row(panel, "image_4.jpg").text(COL_UPLOADED) == "Failed"
+
+
+class TestFileDetails:
+    """Side panel"""
+
+    def test_show_file_details_valid_file(self, make_panel, temp_gallery_dir):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        details = panel.details_text.toPlainText()
+        assert "image_0.jpg" in details
+        assert str(temp_gallery_dir / "image_0.jpg") in details
+        assert "Valid" in details
+
+    def test_show_file_details_invalid_file(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("image_0.jpg", False, "Corrupted file")
+        select(panel, "image_0.jpg")
+        assert "Corrupted file" in panel.details_text.toPlainText()
+
+    def test_show_file_details_added_file_reads_source(self, make_panel, source_dir, qtbot):
+        panel = make_panel()
+        new_file = _write_jpeg(source_dir / "new_file.jpg")
+        add_with_dialog(panel, [new_file])
+        wait_scanned(qtbot, panel)
+        select(panel, "new_file.jpg")
+        details = panel.details_text.toPlainText()
+        assert str(new_file) in details
+        # QTextDocument.toPlainText turns the unit's non-breaking space into a plain one
+        assert format_binary_size(new_file.stat().st_size).replace(' ', ' ') in details
+        assert "added" in details.lower()
+
+    def test_show_file_details_removed_file(self, make_panel):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        select(panel, "image_0.jpg")
+        assert "recycle bin" in panel.details_text.toPlainText().lower()
+
+    def test_side_panel_shows_full_links(self, make_panel, tmp_path, gallery_item):
+        gallery = tmp_path / "linked"
+        gallery.mkdir()
+        _write_jpeg(gallery / "a.jpg")
+        gallery_item.path = str(gallery)
+        panel = make_panel(path=gallery)
+        panel.set_image_links([('a.jpg', {'image_url': 'https://imx.to/i/5q8wz3',
+                                          'thumb_url': 'https://imx.to/u/t/2026/11/20/5q8wz3.jpg'})])
+        select(panel, "a.jpg")
+        text = panel.details_text.toPlainText()
+        assert 'https://imx.to/i/5q8wz3' in text
+        assert 'https://imx.to/u/t/2026/11/20/5q8wz3.jpg' in text
+        assert '…' not in text
+
+    def test_set_as_cover_emits_cover_requested(self, qtbot, make_panel, temp_gallery_dir):
+        panel = make_panel()
+        select(panel, "image_3.jpg")
+        assert panel.cover_btn.isEnabled()
+        with qtbot.waitSignal(panel.cover_requested, timeout=1000) as blocker:
+            panel.cover_btn.click()
+        assert blocker.args == [str(temp_gallery_dir / "image_3.jpg")]
+
+    def test_preview_loads_off_gui_thread(self, qtbot, make_panel):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        qtbot.waitUntil(lambda: panel.preview_label.pixmap() is not None
+                        and not panel.preview_label.pixmap().isNull(), timeout=5000)
+
+
+class TestVideoItem:
+    """A single video file"""
+
+    def test_video_item_shows_file_and_preview_button(self, qtbot, make_panel, tmp_path, mock_queue_manager):
+        video = tmp_path / "clip.mp4"
+        video.write_bytes(b"\x00" * 64)
+        mock_queue_manager.get_item.return_value = GalleryQueueItem(path=str(video), media_type="video")
+        panel = make_panel(path=video)
+
+        assert panel.file_list.topLevelItemCount() == 1
+        assert panel.file_list.topLevelItem(0).text(COL_NAME) == "clip.mp4"
+        assert not panel.add_btn.isVisibleTo(panel)
+        assert not panel.remove_btn.isVisibleTo(panel)
+        assert panel.preview_sheet_btn.isVisibleTo(panel)
+        with qtbot.waitSignal(panel.preview_sheet_requested, timeout=1000):
+            panel.preview_sheet_btn.click()
+
+    def test_image_gallery_hides_preview_sheet_button(self, make_panel):
+        panel = make_panel()
+        assert not panel.preview_sheet_btn.isVisibleTo(panel)
+
+
+class TestDragDrop:
+    """Test drag and drop functionality"""
+
+    def test_drag_enter_with_image_files(self, make_panel, tmp_path):
+        panel = make_panel()
+        mime_data = QMimeData()
+        test_file = tmp_path / "test.jpg"
+        test_file.write_bytes(b'\xFF\xD8\xFF\xD9')
+        mime_data.setUrls([QUrl.fromLocalFile(str(test_file))])
+        event = QDragEnterEvent(panel.file_list.rect().center(), Qt.DropAction.CopyAction,
+                                mime_data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        panel.dragEnterEvent(event)
+        assert event.isAccepted()
+
+    def test_drag_enter_with_non_image_files(self, make_panel, tmp_path):
+        panel = make_panel()
+        mime_data = QMimeData()
+        test_file = tmp_path / "test.txt"
+        test_file.write_text("Not an image")
+        mime_data.setUrls([QUrl.fromLocalFile(str(test_file))])
+        event = QDragEnterEvent(panel.file_list.rect().center(), Qt.DropAction.CopyAction,
+                                mime_data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        panel.dragEnterEvent(event)
+        assert not event.isAccepted()
+
+    def test_drag_enter_rejected_while_locked(self, make_panel, tmp_path):
+        panel = make_panel()
+        panel.set_editable(False, "busy")
+        mime_data = QMimeData()
+        test_file = _write_jpeg(tmp_path / "test.jpg")
+        mime_data.setUrls([QUrl.fromLocalFile(str(test_file))])
+        event = QDragEnterEvent(panel.file_list.rect().center(), Qt.DropAction.CopyAction,
+                                mime_data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        panel.dragEnterEvent(event)
+        assert not event.isAccepted()
+
+    def test_drop_image_files_is_pending(self, make_panel, source_dir, temp_gallery_dir):
+        from PyQt6.QtCore import QPointF, QEvent
+        panel = make_panel()
+        test_file = _write_jpeg(source_dir / "dropped.jpg")
+        mime_data = QMimeData()
+        mime_data.setUrls([QUrl.fromLocalFile(str(test_file))])
+        event = QDropEvent(QPointF(panel.file_list.rect().center()), Qt.DropAction.CopyAction,
+                           mime_data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                           QEvent.Type.Drop)
+        panel.dropEvent(event)
+        assert event.isAccepted()
+        assert "dropped.jpg" in panel.added_files
+        assert not (temp_gallery_dir / "dropped.jpg").exists()
+
+
+# Completed galleries no longer load from the artifact JSON: the folder is listed like any
+# other, and the window pushes image links in through set_image_links (TestFileDetails).
+
+
+class TestFileStatusTracking:
+    """Test file status tracking"""
+
+    def test_on_file_scanned_valid(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("image_0.jpg", True, "")
+        assert panel.file_status["image_0.jpg"] == (True, "")
+        assert panel.file_list.topLevelItemCount() == 5
+
+    def test_on_file_scanned_invalid(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("image_0.jpg", False, "Corrupted")
+        assert panel.file_status["image_0.jpg"] == (False, "Corrupted")
+        assert "Corrupted" in row(panel, "image_0.jpg").toolTip(0)
+
+    def test_on_file_scanned_unknown_file_ignored(self, make_panel):
+        panel = make_panel()
+        panel.on_file_scanned("stranger.jpg", True, "")
+        assert "stranger.jpg" not in panel.file_status
+        assert panel.file_list.topLevelItemCount() == 5
+
+    def test_on_file_scanned_marks_new_files(self, make_panel, source_dir, qtbot):
+        panel = make_panel()
+        add_with_dialog(panel, [_write_jpeg(source_dir / "new_file.jpg")])
+        wait_scanned(qtbot, panel)
+        assert "(new)" in row(panel, "new_file.jpg").text(0)
+
+
+if __name__ == '__main__':
+    pytest.main([__file__, '-v', '--tb=short'])

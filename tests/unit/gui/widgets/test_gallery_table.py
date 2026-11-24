@@ -466,22 +466,57 @@ class TestContextMenu:
 class TestGalleryManagementActions:
     """Test gallery management operations called from context menu"""
 
-    def test_manage_gallery_files(self, gallery_table, mock_queue_manager):
-        """Test opening file manager dialog"""
-        path = "/tmp/test_gallery"
-
+    @staticmethod
+    def _files_parent(tmp_path):
+        from src.storage.queue_manager import QueueManager, GalleryQueueItem
+        from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
+        gallery = tmp_path / "test_gallery"
+        gallery.mkdir()
+        qm = Mock(spec=QueueManager)
+        qm.get_item.return_value = GalleryQueueItem(path=str(gallery))
         parent_mock = Mock(spec=QMainWindow)
-        parent_mock.queue_manager = mock_queue_manager
+        parent_mock.queue_manager = qm
+        parent_mock.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
+        return gallery, parent_mock
+
+    def test_manage_gallery_files(self, gallery_table, tmp_path):
+        """Opens the interim Manage Files dialog hosting the Files panel, and shuts the panel down after"""
+        from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
+        gallery, parent_mock = self._files_parent(tmp_path)
 
         with patch.object(gallery_table, 'parent', return_value=parent_mock):
-            with patch('src.gui.widgets.gallery_table.GalleryFileManagerDialog') as mock_dialog:
-                mock_dialog_instance = Mock()
-                mock_dialog_instance.exec.return_value = QDialog.DialogCode.Accepted
-                mock_dialog.return_value = mock_dialog_instance
+            with patch.object(QDialog, 'exec', return_value=0) as mock_exec, \
+                    patch.object(GalleryFilesPanel, 'shutdown') as mock_shutdown:
+                gallery_table.manage_gallery_files(str(gallery))
 
-                gallery_table.manage_gallery_files(path)
+        mock_exec.assert_called_once()
+        mock_shutdown.assert_called_once()
 
-                mock_dialog.assert_called_once()
+    def test_files_dialog_hosts_panel_with_signals_connected(self, gallery_table, tmp_path):
+        """Interim dialog: title, size, Apply/Close, and the panel wired as the Properties window will"""
+        from PyQt6.QtWidgets import QDialogButtonBox
+        from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
+        gallery, parent_mock = self._files_parent(tmp_path)
+
+        dialog, panel = gallery_table._build_files_dialog(str(gallery), parent_mock)
+        try:
+            assert isinstance(panel, GalleryFilesPanel)
+            assert dialog.windowTitle() == "Manage Files - test_gallery"
+            assert (dialog.width(), dialog.height()) == (800, 600)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert buttons.button(QDialogButtonBox.StandardButton.Apply) is not None
+            assert buttons.button(QDialogButtonBox.StandardButton.Close) is not None
+
+            cover = str(gallery / "c.jpg")
+            panel.cover_requested.emit(cover)
+            parent_mock.context_menu_helper.apply_cover.assert_called_once_with(str(gallery), cover)
+
+            panel.preview_sheet_requested.emit()
+            parent_mock.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+                'preview_screenshot_sheet', str(gallery))
+        finally:
+            panel.shutdown()
+            dialog.deleteLater()
 
     def test_rename_gallery_success(self, gallery_table, mock_queue_manager, sample_gallery_item, monkeypatch):
         """Test successful gallery rename"""
@@ -857,6 +892,31 @@ class TestDragAndDrop:
             gallery_table.add_files_to_gallery(str(gallery_path), [str(test_file)])
 
             mock_queue_manager.rescan_gallery_additive.assert_called_once()
+
+    def test_add_files_to_gallery_uses_shared_copy_helper(self, gallery_table, mock_queue_manager, tmp_path):
+        """Copies through copy_files_into_gallery; rescan_gallery_additive alone sets the status"""
+        gallery_path = tmp_path / "gallery"
+        gallery_path.mkdir()
+        test_file = tmp_path / "test.jpg"
+        test_file.write_bytes(b"image data")
+
+        sample_item = Mock()
+        sample_item.status = "completed"
+        mock_queue_manager.get_item.return_value = sample_item
+
+        parent_mock = Mock(spec=QMainWindow)
+        parent_mock.queue_manager = mock_queue_manager
+        parent_mock.refresh_filter = Mock()
+
+        with patch.object(gallery_table, 'parent', return_value=parent_mock), \
+                patch('src.gui.widgets.gallery_table.copy_files_into_gallery',
+                      return_value=(['test.jpg'], [])) as mock_copy:
+            gallery_table.add_files_to_gallery(str(gallery_path), [str(test_file)])
+
+        mock_copy.assert_called_once_with(str(gallery_path), [str(test_file)])
+        mock_queue_manager.rescan_gallery_additive.assert_called_once_with(str(gallery_path))
+        mock_queue_manager.update_item_status.assert_not_called()
+        assert sample_item.status == "completed"
 
 
 # ============================================================================

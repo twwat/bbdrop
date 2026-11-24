@@ -1,8 +1,11 @@
-"""Gallery management: unnamed gallery tracking, renaming, existence checks, filename building."""
+"""Gallery management: unnamed gallery tracking, renaming, existence checks, filename building,
+copying files into a gallery folder."""
 
 import os
 import glob
+import shutil
 import configparser
+from typing import List, Tuple
 
 from src.utils.logger import log
 from src.utils.paths import (
@@ -74,6 +77,34 @@ def generate_gallery_id():
     import string
     alphabet = string.ascii_lowercase + string.digits
     return ''.join(secrets.choice(alphabet) for _ in range(10))
+
+def copy_files_into_gallery(gallery_path: str, sources: List[str]) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """Copy each source file into the gallery folder with ``shutil.copy2``.
+
+    Never overwrites: a name already in the folder is reported as a failure
+    (a caller replacing a file moves the old one to the Recycle Bin first).
+    A source that already is that file in the folder counts as copied.
+
+    Returns (copied filenames, [(filename, error), ...] for the failures).
+    """
+    copied: List[str] = []
+    failed: List[Tuple[str, str]] = []
+    for source in sources:
+        filename = os.path.basename(source)
+        dest = os.path.join(gallery_path, filename)
+        try:
+            if os.path.exists(dest):
+                if os.path.exists(source) and os.path.samefile(source, dest):
+                    copied.append(filename)
+                else:
+                    failed.append((filename, "a file with this name is already in the gallery folder"))
+                continue
+            shutil.copy2(source, dest)
+            copied.append(filename)
+        except Exception as e:
+            failed.append((filename, str(e)))
+    return copied, failed
+
 
 def check_if_gallery_exists(folder_name):
     """Check if gallery files already exist for this folder"""
