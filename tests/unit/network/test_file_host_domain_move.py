@@ -194,6 +194,39 @@ class TestLoginFollowsMovedSite:
 
 
 @pytest.mark.unit
+class TestMoveIsNotAnnounced:
+    """The move is handled on its own, so it is a debug line, not an info
+    line on every app start; the worker's log already prefixes the host name."""
+
+    @patch("src.network.file_host_client.pycurl.Curl")
+    def test_move_logged_once_at_debug_without_host_name(self, mock_curl, filedot_config):
+        moved = make_handle(301, redirect_url="https://filedot.sc/login")
+        page = make_handle(200, body=LOGIN_FORM.encode())
+        post = make_handle(
+            200, headers=b"HTTP/1.1 200 OK\r\nSet-Cookie: xfss=abc; path=/\r\n\r\n")
+        mock_curl.side_effect = [moved, page, post]
+        logged = []
+        client = FileHostClient(host_config=filedot_config, bandwidth_counter=AtomicCounter(),
+                                log_callback=lambda msg, level="info": logged.append((msg, level)))
+
+        client._login_session_based("user:pass")
+
+        moves = [entry for entry in logged if "moved" in entry[0]]
+        assert moves == [("site moved from filedot.to to filedot.sc", "debug")]
+
+    def test_known_move_not_logged_again(self, filedot_config):
+        fhc._live_hosts["filedot.to"] = "filedot.sc"
+        logged = []
+        client = FileHostClient(host_config=filedot_config, bandwidth_counter=AtomicCounter(),
+                                log_callback=lambda msg, level="info": logged.append((msg, level)))
+
+        client._follow_site_redirect("https://filedot.to/login", "https://filedot.sc/login",
+                                     "https://filedot.to/login", "Login")
+
+        assert logged == []
+
+
+@pytest.mark.unit
 class TestSessionRequestsUseLiveDomain:
 
     @patch("src.network.file_host_client.pycurl.Curl")

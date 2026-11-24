@@ -552,12 +552,13 @@ class FileHostClient:
                 _live_hosts.pop(configured_host, None)
         elif _is_domain_move(configured_host, target_host):
             with _live_hosts_lock:
+                already_known = _live_hosts.get(configured_host) == target_host
                 _live_hosts[configured_host] = target_host
-            if self._log_callback:
+            # Followed automatically, nothing for the user to do: debug only,
+            # once per move. The worker's log prefixes the host name.
+            if self._log_callback and not already_known:
                 self._log_callback(
-                    f"{self.config.name}: site moved from {configured_host} to {target_host}",
-                    "info",
-                )
+                    f"site moved from {configured_host} to {target_host}", "debug")
         else:
             raise ValueError(
                 f"{what} redirected to another site ({_url_site(target.geturl())}), not following"
