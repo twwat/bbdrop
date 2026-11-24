@@ -67,7 +67,7 @@ The **File Hosts** column in the queue shows one icon for each host that has an 
 - **Retry** — the upload failed (the row shows the reason)
 - **Reupload** — the host reports the upload as offline
 
-A row's **⋯** menu has **Check now**, which checks this one gallery on that host, plus **Reupload**, **Copy link**, **Open link** and **Show error**. When a host fails or reports an upload offline, the window's attention bar offers the fix. If several hosts need fixing, **Fix N** lists each action and asks before it starts. See [Queue Management](queue-management.md#gallery-properties-window) for the whole window.
+A row's **⋯** menu shows what applies to its state: **Check now** checks this one gallery on that host (once it's sent), **Reupload** (for online or not-yet-checked uploads), **Copy link** and **Open link** (when there's a link), and **Show error** (when there's an error). When a host fails or reports an upload offline, the window's attention bar offers the fix. If several hosts need fixing, **Fix N** lists each action and asks before it starts. See [Queue Management](queue-management.md#gallery-properties-window) for the whole window.
 
 Right-click an icon in the column for **Copy Link**, **Check Online Status** and **Reupload to** the host.
 

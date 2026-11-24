@@ -57,7 +57,7 @@ Double-clicking a **Custom 1-4** or **Ext 1-4** cell also edits it in place. Dou
 
 ## Gallery Properties Window
 
-The Properties window shows everything about one gallery in one place and lets you act on it: where its images went, where its archive went, the BBCode built from those links, and the forum posts made from it. It shows every column's value, including columns you've hidden in the table.
+The Properties window shows everything about one gallery in one place and lets you act on it: where its images went, where its archive went, the BBCode built from those links, and the forum posts made from it. Its left column lists the gallery's folder or source, tab, name, uploaded count, status, added and finished times, size, transfer speed, renamed state, template, image host, gallery ID, Custom 1-4, Ext 1-4, IMX.to online status and media type, including values for columns you've hidden in the table. Columns that only draw something, such as the order number, status icon, progress bar, cover, action and file host columns, aren't listed as values: the steps on the right cover them.
 
 ### Open it
 
@@ -65,9 +65,11 @@ The Properties window shows everything about one gallery in one place and lets y
 - **Right-click** a single gallery and select **Properties...**.
 - **Click** a host icon in the **File Hosts** column. The window opens with that host's row in view and briefly highlighted. Double-clicking an icon does the same.
 
+Double-clicking a gallery no longer opens the BBCode viewer or starts an upload. Get the BBCode from the right-click menu (**View BBCode**, **Copy BBCode**), from **Ctrl+C** on the selected rows, or from the **BBCode** step of this window.
+
 Each gallery has one window. Opening it again brings the existing window to the front. The windows are non-modal, so you can keep several open and keep working in the main window. A window updates while it's open, and it closes if you remove the gallery from the queue.
 
-The **⋯** button at the right of the tab row opens the gallery's right-click menu for this one gallery, so every menu action is available from the window.
+The **⋯** button at the right of the tab row opens the gallery's right-click menu for this one gallery, so the menu's actions (Start, Cancel, Retry, Rescan, Rename, Move to tab, Delete and the rest) are available from the window. **Properties...** is left out, because the window is open already.
 
 ### Overview tab
 
@@ -79,13 +81,13 @@ The **Overview** tab has three parts.
 
 - The cover, labelled **Cover**. When you haven't chosen one it shows the first image, labelled **First image**. For a video it shows the **Screenshot sheet** when one exists.
 - A strip of thumbnails. The **+N** tile at the end opens the **Files** tab.
-- Every column's value, labelled with the column's header. **Template**, **Image host** and the Custom and Ext fields are editable here. Changing the template regenerates the BBCode of a completed gallery, as it does from the table. The image host can't change once a gallery has started uploading or has completed. Custom and Ext fields that are empty and hidden in the table collapse under **More fields**.
+- The values listed above, labelled with the column's header. **Template**, **Image host** and the Custom and Ext fields are editable here. Changing the template regenerates the BBCode of a completed gallery, as it does from the table. The image host can't change once a gallery has started uploading or has completed. Custom and Ext fields that are empty and hidden in the table collapse under **More fields**.
 
 **Right column.** The right column is a timeline of five steps, in the order things happen. Each step's dot shows whether it's done, needs attention, is in progress or hasn't started.
 
 | Step | What it shows and does |
 |---|---|
-| **Images** | How many images have uploaded. Shows progress during an upload, **Start** for a gallery that hasn't started, and the error and **Retry** for one that failed. **See files** opens the **Files** tab. |
+| **Images** | How many images have uploaded. Shows progress during an upload, **Start** for a gallery that hasn't started, and the error and **Retry** for one that failed. **Rescan** appears for a gallery whose scan failed. **See files** opens the **Files** tab, and **Folder** opens the gallery's folder. |
 | **Image host** | The host's logo, how many images are online and when they were last checked, the gallery ID, and for IMX.to whether the gallery is renamed. Buttons open the gallery, copy its link and check the images now. |
 | **File hosts** | One row for each file host that has an upload record for this gallery or is enabled. See below. |
 | **BBCode** | The first lines of the BBCode and the template it was built from. **Copy** copies it, the regenerate button rebuilds it from the current template, and the full-view button opens the BBCode viewer. Before the gallery completes, the step says the BBCode is made once the upload finishes. |
@@ -99,9 +101,9 @@ Each file host row shows the host's logo, its status (**Online**, **Offline**, *
 | Failed | **Retry** (the reason is shown) |
 | Offline | **Reupload** (the link is struck through) |
 | Uploading | none; a progress bar and a cancel button |
-| Online | none; copy and open buttons for the link |
+| Online | none; a copy button for the link |
 
-The row's **⋯** menu holds **Check now**, **Reupload**, **Copy link**, **Open link** and **Show error**. **Check now** checks this one gallery on that host. On hosts that need the account's file list it can take a few seconds, and only one check runs at a time.
+The row's **⋯** menu shows what applies to the row's state: **Check now** (once the archive is sent), **Reupload** (for an upload that's online or not yet checked; an offline row has the **Reupload** button instead), **Copy link** and **Open link** (when there's a link), and **Show error** (when there's an error). **Check now** checks this one gallery on that host. On hosts that need the account's file list it can take a few seconds, and only one check runs at a time.
 
 ### Files tab
 
@@ -114,7 +116,7 @@ Changes to the file list wait until you apply them:
 - **Apply** copies the new files into the gallery folder and moves removed files to the Recycle Bin. If a drive has no Recycle Bin, BBDrop deletes nothing and tells you. Then it rescans the folder, and a completed gallery becomes incomplete when it gains images.
 - Closing the window with changes waiting asks whether to **Apply**, **Discard** or **Cancel**.
 
-If you add a file with the same name as one already in the gallery, BBDrop asks before replacing it, and the old file goes to the Recycle Bin when you apply. In a completed gallery BBDrop doesn't replace a file that has already uploaded. **Remove Selected** is disabled for completed galleries. **Add Files...** and **Remove Selected** are both locked while the gallery is queued or uploading.
+If you add a file with the same name as one already in the gallery, BBDrop asks before replacing it, and the old file goes to the Recycle Bin when you apply. In a completed gallery BBDrop doesn't replace a file that has already uploaded. You can't remove files that were already in a completed gallery, though you can remove files you've just added and haven't applied. **Add Files...** and **Remove Selected** are both locked while the gallery is queued or uploading.
 
 For a video, the tab shows the video file and a **Preview screenshot sheet** button.
 
@@ -142,8 +144,6 @@ Right-click selected galleries for all available actions:
 - **Reset Gallery** — Completely reset and rescan from scratch
 
 ### Completed Gallery Actions
-
-Double-clicking a gallery no longer opens the BBCode viewer or starts an upload. Get the BBCode from this menu, from **Ctrl+C** on the selected rows, or from the **BBCode** step of the gallery's Properties window.
 
 - **View BBCode** — Preview the generated BBCode
 - **Copy BBCode** — Copy to clipboard (Ctrl+C also works)

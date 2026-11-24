@@ -1738,14 +1738,14 @@ DUPLICATE_DETECTION = {
 
 **Overview tab:**
 - **Attention bar**: Lists offline or failed file hosts, a failed gallery, out-of-date forum posts and offline images, with one fix button. One fix is labelled with the fix; several read **Fix N** and ask first, listing each action. Offline images have no fix and link to the Files tab.
-- **Left column**: Cover (or **First image** / **Screenshot sheet**), thumbnails with a **+N** tile, every column's value including hidden ones, and editable **Template**, **Image host** and Custom/Ext fields. The image host is locked once a gallery has started uploading or has completed.
+- **Left column**: Cover (or **First image** / **Screenshot sheet**), thumbnails with a **+N** tile, the values of the folder or source, tab, name, uploaded count, status, added and finished times, size, transfer speed, renamed state, template, image host, gallery ID, Custom 1-4, Ext 1-4, IMX.to online status and media type (hidden columns included; columns that only draw something, such as progress, cover, action and file host columns, are covered by the steps instead), and editable **Template**, **Image host** and Custom/Ext fields. The image host is locked once a gallery has started uploading or has completed.
 - **Right column**: Five steps in the order things happen.
 
 | Step | Contents |
 |---|---|
-| **Images** | Uploaded count, progress, **Start** / **Retry**, **See files**, open folder |
+| **Images** | Uploaded count, progress, **Start** / **Retry** / **Rescan** (scan-failed galleries), **See files**, **Folder** |
 | **Image host** | Logo, online count and last check, gallery ID, renamed state (IMX.to), open, copy link, check now |
-| **File hosts** | One row per host with a record or enabled: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), **Check now**, copy and open link |
+| **File hosts** | One row per host with a record or enabled: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), **Check now** (sent uploads), copy link, and a **⋯** menu with the rest (**Reupload** for online or unchecked uploads, **Open link**, **Show error**) |
 | **BBCode** | Preview, template used, **Copy**, regenerate, full view |
 | **Forum** | One line per post with its status, **Update post** for stale posts, open, **+ Post somewhere else**, **Post** when none |
 
@@ -1757,7 +1757,7 @@ DUPLICATE_DETECTION = {
 - **Add Files...**, **Remove Selected**, **Select All**, **Select Invalid**, and drag and drop
 - **Changes wait for Apply**: added files are marked new and removed files are struck through. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting asks **Apply**, **Discard** or **Cancel**.
 - A file with the same name as an existing one is replaced only after you confirm, and never in a completed gallery.
-- **Add Files...** and **Remove Selected** are locked while the gallery is queued or uploading. **Remove Selected** is disabled for completed galleries.
+- **Add Files...** and **Remove Selected** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
 - Videos show the video file and **Preview screenshot sheet**.
 
 **Elsewhere:** Dropping files on a gallery's table row copies them in after you confirm and never overwrites a same-named file. It reports the files it couldn't add.
