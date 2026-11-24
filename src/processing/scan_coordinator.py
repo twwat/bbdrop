@@ -190,6 +190,28 @@ class ScanCoordinator:
         t.join(timeout)
         return not t.is_alive()
 
+    def set_rename_worker(self, rename_worker: Any) -> None:
+        """Replace the RenameWorker used for IMX checks.
+
+        The app can replace its upload worker (and so its RenameWorker) between
+        scans; a coordinator that outlives a scan takes the current one here.
+        """
+        self._rename_worker = rename_worker
+
+    def forget_inventories(self) -> None:
+        """Drop the cached account listings so the next scan reads fresh ones.
+
+        Keeps the logins (API clients, XFS session clients and the set of hosts
+        whose credentials are loaded). Without this, a file uploaded after the
+        first scan would be judged against an old listing.
+        """
+        with self._k2s_lock:
+            self._k2s_inventory_by_host.clear()
+            self._k2s_storage_by_host.clear()
+        with self._xfs_lock:
+            self._xfs_inventory_by_host.clear()
+            self._xfs_storage_by_host.clear()
+
     def cancel(self) -> None:
         self._cancelled.set()
         log("Scan cancelled by user", level="info", category="scanner")

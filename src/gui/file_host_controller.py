@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 
 from PyQt6.QtCore import QObject, Qt
 
+from src.gui.single_link_check import get_single_link_checker
 from src.utils.archive_manager import get_archive_manager
 from src.utils.logger import log
 
@@ -27,6 +28,8 @@ class FileHostController(QObject):
         self._main_window = main_window
         self._db_id_to_path = {}
         self._forget_queue = None
+        self._wired_link_checker = None
+        self._link_check_label = None
         removed = getattr(getattr(main_window, 'queue_manager', None), 'galleries_removed', None)
         if removed is not None:
             removed.connect(self._forget_galleries)
@@ -331,10 +334,44 @@ class FileHostController(QObject):
             return fallback
 
     def _live_check_file_host(self, gallery_path: str, host_name: str, display_name: str, parent_dialog=None):
-        """Perform a live online status check for a single file host upload."""
-        from PyQt6.QtWidgets import QMessageBox
-        QMessageBox.information(parent_dialog or self._main_window, "Check Status",
-            f"Live status check for {display_name} is not yet implemented.")
+        """Check one gallery's links on one file host (ScanCoordinator, one gallery)."""
+        mw = self._main_window
+        item = mw.queue_manager.get_item(gallery_path)
+        if item is None:
+            return
+        checker = get_single_link_checker(mw)
+        self._wire_link_checker(checker)
+        result = checker.check(item.db_id, gallery_path, 'file', host_name)
+        if result == 'started':
+            # Its outcome arrives later on the GUI thread (queued signals).
+            self._link_check_label = display_name
+        elif result == 'busy':
+            self._show_status("A link check is already running.")
+        elif result == 'no_imx_login':
+            self._show_status("IMX link checks need the IMX login.")
+
+    def _wire_link_checker(self, checker) -> None:
+        """Connect the checker's outcome signals to status-bar messages, once."""
+        if self._wired_link_checker is checker:
+            return
+        self._wired_link_checker = checker
+        checker.refused.connect(self._on_link_check_refused)
+        checker.finished.connect(self._on_link_check_finished)
+
+    def _show_status(self, message: str) -> None:
+        self._main_window.statusBar().showMessage(message, 5000)
+
+    def _on_link_check_refused(self, path: str, host_id: str, reason: str) -> None:
+        label = self._link_check_label
+        self._link_check_label = None
+        if reason == 'nothing' and label:
+            self._show_status(f"Nothing to check for {label} yet.")
+
+    def _on_link_check_finished(self, path: str, summary: dict) -> None:
+        label = self._link_check_label
+        self._link_check_label = None
+        if label and not summary.get('total_galleries'):
+            self._show_status(f"{label} couldn't be checked.")
 
     def _handle_missing_gallery_folder(self, gallery_path: str, host_name: str) -> Optional[str]:
         """Handle missing gallery folder - offer to relocate or remove.

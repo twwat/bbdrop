@@ -79,6 +79,13 @@ class TestLinkScannerDashboard:
         dashboard._on_stop_requested()
         dashboard._coordinator.cancel.assert_called_once()
 
+    def test_scan_complete_tells_open_windows_to_reread(self, dashboard):
+        from src.gui.gallery_events import get_gallery_events
+        seen = []
+        get_gallery_events().scan_results_changed.connect(seen.append)
+        dashboard._on_scan_complete({'elapsed': 1.0, 'total_galleries': 3})
+        assert seen == ['']
+
     def test_wider_than_old_dialog(self, dashboard):
         assert dashboard.minimumWidth() >= 750
 

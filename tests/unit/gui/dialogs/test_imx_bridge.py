@@ -113,3 +113,17 @@ class TestImxBridge:
 
         # bulk_upsert_scan_results should not be called since bridge_results is empty
         checker.queue_manager.store.bulk_upsert_scan_results.assert_not_called()
+
+    def test_completed_check_tells_open_windows_to_reread(self, checker):
+        """Saved results are announced on the gallery event hub ('' = every gallery)."""
+        from src.gui.gallery_events import get_gallery_events
+        checker._check_in_progress = True
+        checker._cancelled = False
+        checker._start_time = time.time() - 1.0
+        checker._galleries_data = [{'db_id': 1, 'path': '/test/a'}]
+        seen = []
+        get_gallery_events().scan_results_changed.connect(seen.append)
+
+        checker._on_completed({'/test/a': {'online': 1, 'total': 1}})
+
+        assert seen == ['']

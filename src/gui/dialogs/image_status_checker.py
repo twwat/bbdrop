@@ -16,6 +16,7 @@ from PyQt6.QtCore import Qt, QSettings
 from PyQt6.QtWidgets import QWidget, QMessageBox
 
 from src.gui.dialogs.image_status_dialog import ImageStatusDialog
+from src.gui.gallery_events import get_gallery_events
 from src.utils.logger import log
 
 if TYPE_CHECKING:
@@ -402,6 +403,9 @@ class ImageStatusChecker:
                     level="debug", category="status_check")
             except Exception as e:
                 log(f"IMX bridge write failed: {e}", level="error", category="status_check")
+
+        # Open gallery windows reread their scan results.
+        get_gallery_events().scan_results_changed.emit('')
 
         _t10 = time.perf_counter()
         log(f"Timing: Total _on_completed processing took {(_t10 - _t0)*1000:.1f}ms",

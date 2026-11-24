@@ -20,6 +20,7 @@ from src.gui.widgets.scanner_widgets import (
     GalleryResultsTable,
 )
 from src.core.host_registry import get_display_name
+from src.gui.gallery_events import get_gallery_events
 from src.gui.theme_manager import get_online_status_colors
 from src.utils.logger import log
 
@@ -287,6 +288,7 @@ class LinkScannerDashboard(QDialog):
         elapsed = summary.get('elapsed', 0)
         total = summary.get('total_galleries', 0)
         log(f"Scan complete: {total} galleries in {elapsed:.1f}s", level="info", category="scanner")
+        get_gallery_events().scan_results_changed.emit('')
 
         self._overall_bar.hide()
         self._controls.set_scanning(False)
