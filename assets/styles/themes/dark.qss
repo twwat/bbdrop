@@ -291,8 +291,9 @@ QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { font-weight: bold; }
 QWidget#galleryJourney QLabel[journeyRole="summary"],
 QWidget#galleryJourney QLabel[journeyRole="times"],
 QWidget#galleryJourney QLabel[journeyRole="progress"] { color: $colors.dark.text.secondary; }
-QWidget#galleryJourney QLabel[journeyRole="error"] { color: $colors.dark.status.error; }
-QWidget#galleryJourney QLabel[journeyRole="preview"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 4px; color: $colors.dark.text.secondary; }
+QWidget#galleryJourney QTextEdit[journeyRole] { background: transparent; border: none; color: $colors.dark.text.primary; }
+QWidget#galleryJourney QTextEdit[journeyRole="error"] { color: $colors.dark.status.error; }
+QWidget#galleryJourney QTextEdit[journeyRole="preview"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 4px; color: $colors.dark.text.secondary; }
 QWidget#galleryJourney QFrame[journeyRole="dot"] { border-radius: 6px; border: 2px solid $colors.dark.border.default; background-color: transparent; }
 QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="done"] { background-color: $colors.dark.status.success; border: 2px solid $colors.dark.status.success; }
 QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="attention"] { background-color: $colors.dark.status.warning; border: 2px solid $colors.dark.status.warning; }

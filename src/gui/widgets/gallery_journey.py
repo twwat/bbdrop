@@ -33,6 +33,7 @@ from src.gui.gallery_details.snapshot import (
 )
 from src.gui.icon_manager import get_icon_manager
 from src.gui.single_link_check import get_single_link_checker
+from src.gui.widgets.gallery_properties_panel import _ValueText
 from src.gui.table_row_manager import format_timestamp_for_display, status_label
 from src.gui.theme_manager import get_online_status_colors
 from src.processing.tasks import BackgroundTask
@@ -57,6 +58,7 @@ _FAILED_STATUSES = ('failed', 'upload_failed', 'scan_failed')
 _SENT_STATES = (STATE_ONLINE, STATE_OFFLINE, STATE_DONE_UNCHECKED)
 _ROW_BUTTONS = {STATE_NOT_SENT: "Upload", STATE_FAILED: "Retry", STATE_OFFLINE: "Reupload"}
 
+LOADING_TEXT = "Loading"
 BUSY_TOOLTIP = "A link check is already running."
 NO_IMX_LOGIN_TOOLTIP = "IMX link checks need the IMX login."
 
@@ -84,7 +86,7 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
         return True
 
     if kind == 'gallery_failed':
-        method = 'rescan_additive_via_menu' if attention_item.fix_label == 'Rescan' else 'retry_selected_via_menu'
+        method = 'rescan_additive_via_menu' if item.status == 'scan_failed' else 'retry_selected_via_menu'
         main_window.context_menu_helper._delegate_to_main_window(method, [item.path])
         return True
 
@@ -118,10 +120,19 @@ def _tool_button(glyph: str, tooltip: str) -> QToolButton:
 def _label(text: str = "", role: str = "", wrap: bool = True) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(wrap)
+    if wrap:
+        label.setMinimumWidth(1)  # a wrapped label can shrink (0 means "unset"); its default minimum would widen the column
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     if role:
         label.setProperty('journeyRole', role)
     return label
+
+
+def _wrapped_text(role: str) -> _ValueText:
+    """Read-only, selectable text that wraps anywhere (a URL has no spaces to wrap at)."""
+    widget = _ValueText()
+    widget.setProperty('journeyRole', role)
+    return widget
 
 
 def _timestamp(ts) -> str:
@@ -183,11 +194,9 @@ class _HostRow(QFrame):
         top.addWidget(self.more_button)
         outer.addLayout(top)
 
-        self.link_label = _label(role='link')
-        self.link_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.link_label = _wrapped_text('link')
         outer.addWidget(self.link_label)
-        self.error_label = _label(role='error')
-        self.error_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.error_label = _wrapped_text('error')
         outer.addWidget(self.error_label)
 
         bar_row = QHBoxLayout()
@@ -197,6 +206,7 @@ class _HostRow(QFrame):
         self.progress_bar.setProperty('status', 'uploading')
         self.progress_bar.setFixedHeight(10)
         bar_row.addWidget(self.progress_bar, 1)
+        self._live_progress = None  # (uploaded, total, speed) last reported live
         self.progress_label = _label(role='progress')
         bar_row.addWidget(self.progress_label)
         self._bar_row_widgets = (self.progress_bar, self.progress_label)
@@ -254,21 +264,23 @@ class _HostRow(QFrame):
 
         has_url = bool(row.download_url)
         self.link_label.setVisible(has_url)
-        if self.link_label.text() != row.download_url:
-            self.link_label.setText(row.download_url)
+        self.link_label.set_value(row.download_url)
         font = self.link_label.font()
         font.setStrikeOut(state == STATE_OFFLINE)
         self.link_label.setFont(font)
         self.copy_button.setVisible(has_url)
 
         self.error_label.setVisible(state == STATE_FAILED and bool(row.error))
-        self.error_label.setText(row.error)
+        self.error_label.set_value(row.error)
 
         uploading = state == STATE_UPLOADING
         for widget in self._bar_row_widgets:
             widget.setVisible(uploading)
-        if uploading:
+        if not uploading:
+            self._live_progress = None
+        elif self._live_progress is None:
             self._show_progress(*(row.progress or (0, 0)), None)
+        # else: keep the live figures; a snapshot's bytes are older and carry no speed
         self.cancel_button.setVisible(uploading)
 
         self._actions["Check now"].setVisible(state in _SENT_STATES)
@@ -324,6 +336,7 @@ class _HostRow(QFrame):
         return " · ".join(parts)
 
     def set_progress(self, uploaded: int, total: int, speed_bps: float) -> None:
+        self._live_progress = (uploaded, total, speed_bps)
         self._show_progress(uploaded, total, speed_bps)
 
     def _show_progress(self, uploaded: int, total: int, speed_bps: Optional[float]) -> None:
@@ -376,9 +389,14 @@ class _Step(QWidget):
         self.summary = _label(role='summary')
         header.addWidget(self.summary, 1)
         column.addLayout(header)
-        self.body = QVBoxLayout()
+        # Hidden until the journey's first refresh, so no control shows (or can be clicked) without data
+        self.body_host = QWidget()
+        self.body = QVBoxLayout(self.body_host)
+        self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(4)
-        column.addLayout(self.body)
+        self.body_host.setVisible(False)
+        self.summary.setText(LOADING_TEXT)
+        column.addWidget(self.body_host)
         outer.addLayout(column, 1)
 
     def set_state(self, state: str) -> None:
@@ -387,7 +405,9 @@ class _Step(QWidget):
         _repolish(self.dot)
 
     def text(self) -> str:
-        return "\n".join(l.text() for l in self.findChildren(QLabel) if l.text())
+        parts = [l.text() for l in self.findChildren(QLabel) if l.text()]
+        parts += [w.value() for w in self.findChildren(_ValueText) if w.value()]
+        return "\n".join(parts)
 
     def clear_body(self) -> None:
         while self.body.count():
@@ -485,8 +505,7 @@ class GalleryJourney(QWidget):
         self._build_bbcode_step(self._steps["BBCode"])
 
     def _build_images_step(self, step: _Step) -> None:
-        self.images_error = _label(role='error')
-        self.images_error.setTextFormat(Qt.TextFormat.PlainText)
+        self.images_error = _wrapped_text('error')
         step.body.addWidget(self.images_error)
         self.images_bar = QProgressBar()
         self.images_bar.setRange(0, 100)
@@ -497,7 +516,7 @@ class GalleryJourney(QWidget):
 
         buttons = QHBoxLayout()
         self.start_button = QPushButton("Start")
-        self.start_button.clicked.connect(lambda: self._mw.start_single_item(self._item.path))
+        self.start_button.clicked.connect(self._with_item(lambda it: self._mw.start_single_item(it.path)))
         self.retry_button = QPushButton("Retry")
         self.retry_button.clicked.connect(lambda: self._delegate('retry_selected_via_menu'))
         self.rescan_button = QPushButton("Rescan")
@@ -539,17 +558,18 @@ class GalleryJourney(QWidget):
         step.body.addLayout(self._hosts_layout)
 
     def _build_bbcode_step(self, step: _Step) -> None:
-        self.preview_label = _label(role='preview')
-        self.preview_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_label = _wrapped_text('preview')
         step.body.addWidget(self.preview_label)
         buttons = QHBoxLayout()
         self.bbcode_copy_button = QPushButton("Copy")
-        self.bbcode_copy_button.clicked.connect(lambda: self._mw.copy_bbcode_to_clipboard(self._item.path))
+        self.bbcode_copy_button.clicked.connect(
+            self._with_item(lambda it: self._mw.copy_bbcode_to_clipboard(it.path)))
         self.regenerate_button = _tool_button("↻", "Regenerate the BBCode")
         self.regenerate_button.clicked.connect(
-            lambda: self._mw.regenerate_bbcode_for_gallery(self._item.path))
+            self._with_item(lambda it: self._mw.regenerate_bbcode_for_gallery(it.path)))
         self.full_view_button = _tool_button("⤢", "Open the full BBCode")
-        self.full_view_button.clicked.connect(lambda: self._mw.view_bbcode_files(self._item.path))
+        self.full_view_button.clicked.connect(
+            self._with_item(lambda it: self._mw.view_bbcode_files(it.path)))
         for b in (self.bbcode_copy_button, self.regenerate_button, self.full_view_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
@@ -594,6 +614,8 @@ class GalleryJourney(QWidget):
         """Show the item and snapshot. Safe to call on every change."""
         self._item = item
         self._snapshot = snapshot
+        for step in self._steps.values():
+            step.body_host.setVisible(True)  # the first refresh gives every step its data
         self.gallery_path = item.path
         self._refresh_images(item)
         self._refresh_image_host(item, snapshot)
@@ -611,6 +633,8 @@ class GalleryJourney(QWidget):
 
     def set_progress(self, completed: int, total: int) -> None:
         """Live image-upload progress."""
+        if self._item is None:
+            return
         self._steps["Images"].summary.setText(f"{completed} of {total} uploaded")
         self.images_bar.setValue(int(completed * 100 / total) if total else 0)
 
@@ -684,7 +708,7 @@ class GalleryJourney(QWidget):
 
         failed = status in _FAILED_STATUSES
         self.images_error.setVisible(failed and bool(item.error_message))
-        self.images_error.setText(item.error_message or "")
+        self.images_error.set_value(item.error_message or "")
         self.images_bar.setVisible(status == 'uploading')
         self.images_bar.setValue(int(uploaded * 100 / total) if total else 0)
 
@@ -759,7 +783,8 @@ class GalleryJourney(QWidget):
 
     def _copy_gallery_link(self) -> None:
         # The menu only has "Open Gallery Link"; copying is the same URL on the clipboard.
-        QApplication.clipboard().setText(self._item.gallery_url)
+        if self._item is not None:
+            QApplication.clipboard().setText(self._item.gallery_url)
 
     # ----------------------------------------------------------- File hosts
 
@@ -825,7 +850,10 @@ class GalleryJourney(QWidget):
             return
         data = row.data
         if action == 'upload':
-            self._mw.file_host_controller._queue_file_host_upload(item.path, host_id, data.display_name)
+            # quiet: the row flips to Pending, so the modal "Upload Queued" box adds nothing here
+            self._mw.file_host_controller._queue_file_host_upload(
+                item.path, host_id, data.display_name, quiet=True)
+            self._show_status(f"Queued upload to {data.display_name}.")
         elif action == 'cancel':
             worker = self._mw.file_host_manager.get_worker(host_id)
             if worker is not None and worker.current_db_id == item.db_id:
@@ -860,6 +888,8 @@ class GalleryJourney(QWidget):
             self._show_status(NO_IMX_LOGIN_TOOLTIP)
 
     def _check_images(self) -> None:
+        if self._item is None:
+            return
         host_id = self._item.image_host_id or 'imx'
         self._check('image', host_id, get_display_name(host_id))
 
@@ -948,7 +978,7 @@ class GalleryJourney(QWidget):
         log(f"Could not read the BBCode preview: {message}", level="warning", category="ui")
         if gen == self._preview_gen:
             self._preview_key = None  # try again on the next refresh
-            self.preview_label.setText("The BBCode could not be read.")
+            self.preview_label.set_value("The BBCode could not be read.")
 
     def _on_preview_loaded(self, result) -> None:
         gen, text = result
@@ -959,7 +989,7 @@ class GalleryJourney(QWidget):
         shown = "\n".join(lines[:PREVIEW_LINES])
         if len(lines) > PREVIEW_LINES:
             shown += f"\n({len(lines) - PREVIEW_LINES} more lines in the full view)"
-        self.preview_label.setText(shown or "No BBCode yet.")
+        self.preview_label.set_value(shown or "No BBCode yet.")
 
     # ---------------------------------------------------------------- Forum
 
@@ -1062,4 +1092,12 @@ class GalleryJourney(QWidget):
     # ---------------------------------------------------------------- misc
 
     def _delegate(self, method: str) -> None:
-        self._mw.context_menu_helper._delegate_to_main_window(method, [self._item.path])
+        if self._item is not None:
+            self._mw.context_menu_helper._delegate_to_main_window(method, [self._item.path])
+
+    def _with_item(self, action):
+        """A click handler that does nothing until the first refresh has given the journey its item."""
+        def slot(*_args):
+            if self._item is not None:
+                action(self._item)
+        return slot

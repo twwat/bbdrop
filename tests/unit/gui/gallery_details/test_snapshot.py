@@ -127,6 +127,14 @@ def test_stale_post_gives_update_post_item(make_item):
 
 
 @pytest.mark.unit
+def test_stale_post_item_carries_the_post_id(make_item):
+    snap = GallerySnapshot('p', 1, [], None, [], [], [{'id': 41, 'status': 'posted', 'forum_fk': 1},
+                                                         {'id': 42, 'status': 'stale', 'forum_fk': 1}], [])
+    [i] = attention_items(make_item(), snap)
+    assert i.post_id == 42
+
+
+@pytest.mark.unit
 def test_split_archive_parts_aggregate_sent_ts_and_size():
     [r] = build_host_rows([_up('rapidgator', 'completed', url='https://r/2', part=2, finished=12),
                            _up('rapidgator', 'completed', url='https://r/1', part=1, finished=11)],

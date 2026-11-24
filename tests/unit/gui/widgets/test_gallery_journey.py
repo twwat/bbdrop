@@ -185,14 +185,16 @@ class TestHostRows:
         j = make_journey(rows=[make_row(state=state)])
         j.host_row('k2s').button(label).click()
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
-            item.path, 'k2s', 'Keep2Share')
+            item.path, 'k2s', 'Keep2Share', quiet=True)
+        mw.status_bar.showMessage.assert_called_once_with("Queued upload to Keep2Share.", 5000)
 
     def test_reupload_calls_existing_path(self, make_journey, mw, item):
         mw.add_worker('k2s')
         j = make_journey(rows=[make_row(state='online')])
         j.host_row('k2s').action('Reupload').trigger()
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
-            item.path, 'k2s', 'Keep2Share')
+            item.path, 'k2s', 'Keep2Share', quiet=True)
+        mw.status_bar.showMessage.assert_called_once_with("Queued upload to Keep2Share.", 5000)
 
     def test_upload_disabled_when_host_not_running(self, make_journey, mw):
         j = make_journey(rows=[make_row(state='not_sent')])  # no worker
@@ -210,7 +212,7 @@ class TestHostRows:
     def test_full_download_url_shown(self, make_journey):
         urls = "https://k2s.example/file/a\nhttps://k2s.example/file/b\nhttps://k2s.example/file/c"
         j = make_journey(rows=[make_row(download_url=urls, part_count=3)])
-        assert j.host_row('k2s').link_label.text() == urls
+        assert j.host_row('k2s').link_label.value() == urls
 
     def test_offline_link_struck_through(self, make_journey):
         j = make_journey(rows=[make_row(state='offline')])
@@ -223,7 +225,7 @@ class TestHostRows:
     def test_failed_row_shows_the_whole_reason(self, make_journey):
         reason = "Upload failed: server answered 503 for part 2 of 3, giving up after 3 tries"
         j = make_journey(rows=[make_row(state='failed', error=reason)])
-        assert j.host_row('k2s').error_label.text() == reason
+        assert j.host_row('k2s').error_label.value() == reason
 
     def test_copy_link_copies_every_part(self, make_journey, qtbot):
         urls = "https://k2s.example/file/a\nhttps://k2s.example/file/b"
@@ -565,7 +567,7 @@ class TestBBCodeStep:
     def test_completed_shows_template_and_preview_text(self, make_journey, qtbot):
         j = make_journey()
         assert "Default" in j.step_text("BBCode")
-        qtbot.waitUntil(lambda: "line two" in j.preview_label.text(), timeout=3000)
+        qtbot.waitUntil(lambda: "line two" in j.preview_label.value(), timeout=3000)
         assert j.step_state("BBCode") == 'done'
 
     def test_preview_is_read_off_the_gui_thread(self, qtbot, mw, checker, item):
@@ -581,7 +583,7 @@ class TestBBCodeStep:
             qtbot.addWidget(j)
             j.refresh(item, make_snapshot(item))
             qtbot.waitUntil(lambda: bool(threads), timeout=3000)
-            qtbot.waitUntil(lambda: "[b]x[/b]" in j.preview_label.text(), timeout=3000)
+            qtbot.waitUntil(lambda: "[b]x[/b]" in j.preview_label.value(), timeout=3000)
         assert threads[0] is not threading.main_thread()
         assert threads[0] is not threading.current_thread()
         j.shutdown()
@@ -594,7 +596,7 @@ class TestBBCodeStep:
             qtbot.addWidget(j)
             snap = make_snapshot(item, [make_row('k2s')])
             j.refresh(item, snap)
-            qtbot.waitUntil(lambda: "[b]x[/b]" in j.preview_label.text(), timeout=3000)
+            qtbot.waitUntil(lambda: "[b]x[/b]" in j.preview_label.value(), timeout=3000)
             j.refresh(item, snap)
             j.refresh(item, snap)
             time.sleep(0.05)
@@ -693,13 +695,15 @@ class TestRunFix:
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'k2s', 'Keep2Share', quiet=True)
 
-    def test_run_fix_retry_gallery(self, mw, item):
+    def test_run_fix_retry_gallery(self, mw):
+        item = make_item(status='upload_failed')
         run_fix(mw, item, None, self._fix('gallery_failed', None, 'Retry upload'), True)
         mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
             'retry_selected_via_menu', [item.path])
 
-    def test_run_fix_rescan_gallery(self, mw, item):
-        run_fix(mw, item, None, self._fix('gallery_failed', None, 'Rescan'), True)
+    def test_run_fix_rescan_gallery(self, mw):
+        item = make_item(status='scan_failed')
+        run_fix(mw, item, None, self._fix('gallery_failed', None, None), True)
         mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
             'rescan_additive_via_menu', [item.path])
 
@@ -723,9 +727,95 @@ class TestPreviewFailure:
             qtbot.addWidget(j)
             snap = make_snapshot(item)
             j.refresh(item, snap)
-            qtbot.waitUntil(lambda: "could not be read" in j.preview_label.text(), timeout=3000)
+            qtbot.waitUntil(lambda: "could not be read" in j.preview_label.value(), timeout=3000)
             resolve.side_effect = None
             resolve.return_value = ("[b]back[/b]", 'database')
             j.refresh(item, snap)
-            qtbot.waitUntil(lambda: "[b]back[/b]" in j.preview_label.text(), timeout=3000)
+            qtbot.waitUntil(lambda: "[b]back[/b]" in j.preview_label.value(), timeout=3000)
             j.shutdown()
+
+
+class TestBeforeFirstRefresh:
+    @pytest.fixture
+    def fresh(self, qtbot, mw, checker):
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker):
+            j = GalleryJourney(mw, os.path.join(os.sep, 'galleries', 'summer'))
+            qtbot.addWidget(j)
+            yield j
+            j.shutdown()
+
+    def test_no_action_button_is_visible(self, fresh):
+        from PyQt6.QtWidgets import QAbstractButton
+        fresh.show()
+        shown = [b.text() for b in fresh.findChildren(QAbstractButton) if b.isVisibleTo(fresh)]
+        assert shown == []
+
+    def test_steps_say_loading(self, fresh):
+        for name in fresh.step_names():
+            assert "Loading" in fresh.step_text(name)
+            assert "…" not in fresh.step_text(name)
+
+    def test_every_handler_is_safe_before_refresh(self, fresh, mw, checker):
+        for button in (fresh.start_button, fresh.retry_button, fresh.rescan_button, fresh.folder_button,
+                       fresh.open_gallery_button, fresh.copy_gallery_button, fresh.image_check_button,
+                       fresh.bbcode_copy_button, fresh.regenerate_button, fresh.full_view_button):
+            button.click()  # must not raise
+        fresh._on_host_action('k2s', 'upload')
+        fresh._apply_enablement()
+        fresh.set_progress(1, 2)
+        fresh.set_host_progress('k2s', 1, 2, 3.0)
+        mw.start_single_item.assert_not_called()
+        mw.context_menu_helper._delegate_to_main_window.assert_not_called()
+        assert checker.calls == []
+
+    def test_first_refresh_shows_the_steps(self, make_journey):
+        j = make_journey()
+        j.show()
+        assert j.step_button("Images", "See files").isVisibleTo(j)
+        assert "Loading" not in j.step_text("Images")
+
+
+class TestLongLinks:
+    def test_long_url_wraps_and_is_shown_in_full(self, make_journey, qtbot):
+        url = "https://files.example/" + "a1b2c3d4e5" * 20  # 200+ characters, no spaces
+        j = make_journey(rows=[make_row(download_url=url)])
+        j.resize(360, 500)
+        j.show()
+        qtbot.waitExposed(j)
+        row = j.host_row('k2s')
+        assert row.link_label.value() == url
+        assert row.link_label.toPlainText() == url
+        qtbot.wait(100)  # let the layout settle after the first show
+        assert row.link_label.height() > 40  # wrapped onto several lines
+        assert row.width() <= j.width()
+        assert row.link_label.width() <= j.width()
+
+    def test_long_error_wraps_too(self, make_journey, qtbot):
+        reason = "x" * 300
+        j = make_journey(rows=[make_row(state='failed', error=reason)])
+        j.resize(440, 500)  # the row's fixed controls (logo, status, Retry, icons) need about this much
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(100)
+        assert j.host_row('k2s').error_label.toPlainText() == reason
+        assert j.host_row('k2s').width() <= j.width()
+
+
+class TestProgressSurvivesRefresh:
+    def test_refresh_keeps_the_live_speed(self, make_journey, mw, item):
+        mw.add_worker('k2s', current_db_id=item.db_id)
+        row = make_row('k2s', 'uploading', progress=(0, 1000))
+        j = make_journey(rows=[row])
+        j.set_host_progress('k2s', 500, 1000, 2048.0)
+        j.refresh(item, make_snapshot(item, [row]))
+        text = j.host_row('k2s').progress_text()
+        assert "2.0 KiB/s" in text
+        assert j.host_row('k2s').progress_bar.value() == 50
+
+    def test_leaving_uploading_forgets_the_live_progress(self, make_journey, mw, item):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(0, 1000))])
+        j.set_host_progress('k2s', 500, 1000, 2048.0)
+        j.refresh(item, make_snapshot(item, [make_row('k2s', 'online')]))
+        j.refresh(item, make_snapshot(item, [make_row('k2s', 'uploading', progress=(0, 1000))]))
+        assert "KiB/s" not in j.host_row('k2s').progress_text()
