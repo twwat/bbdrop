@@ -65,6 +65,12 @@ NO_IMX_LOGIN_TOOLTIP = "IMX link checks need the IMX login."
 
 # ---------------------------------------------------------------------- fixes
 
+def _get_worker(main_window, host_id: str):
+    """The host's running worker, or None (also when the worker manager failed to start)."""
+    manager = getattr(main_window, 'file_host_manager', None)
+    return manager.get_worker(host_id) if manager is not None else None
+
+
 def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
             attention_item: AttentionItem, quiet: bool) -> bool:
     """Run one attention fix through the code the menus already use.
@@ -78,7 +84,7 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
     kind = attention_item.kind
     if kind in ('host_offline', 'host_failed'):
         host_id = attention_item.host_id
-        if not host_id or main_window.file_host_manager.get_worker(host_id) is None:
+        if not host_id or _get_worker(main_window, host_id) is None:
             log(f"Fix skipped: {host_id} isn't running", level="warning", category="ui")
             return False
         display_name = snapshot_row_or_none.display_name if snapshot_row_or_none else get_display_name(host_id)
@@ -817,7 +823,7 @@ class GalleryJourney(QWidget):
 
     def _worker_state(self, host_id: str):
         """(running, this gallery is the one it is uploading)."""
-        worker = self._mw.file_host_manager.get_worker(host_id)
+        worker = _get_worker(self._mw, host_id)
         if worker is None:
             return False, False
         return True, worker.current_db_id == self._item.db_id
@@ -886,7 +892,7 @@ class GalleryJourney(QWidget):
             self._show_status(f"Queued upload to {data.display_name}." if queued
                               else f"Couldn't queue an upload to {data.display_name}.")
         elif action == 'cancel':
-            worker = self._mw.file_host_manager.get_worker(host_id)
+            worker = _get_worker(self._mw, host_id)
             if worker is not None and worker.current_db_id == item.db_id:
                 worker.cancel_current_upload()
         elif action == 'check':

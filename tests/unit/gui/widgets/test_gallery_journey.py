@@ -205,6 +205,21 @@ class TestHostRows:
         button.click()
         mw.file_host_controller._queue_file_host_upload.assert_not_called()
 
+    def test_no_worker_manager_means_no_worker(self, make_journey, mw, item):
+        """main_window.file_host_manager is None when the manager failed to start."""
+        mw.file_host_manager = None
+        j = make_journey(rows=[make_row(state='not_sent'),
+                               make_row('filejoker', 'uploading', progress=(10, 100))])
+        upload = j.host_row('k2s').button("Upload")
+        assert not upload.isEnabled()
+        assert upload.toolTip() == "Keep2Share isn't running"
+        cancel = j.host_row('filejoker').cancel_button
+        assert not cancel.isEnabled()
+        cancel.click()  # nothing to cancel, and nothing raises
+        j._on_host_action('filejoker', 'cancel')
+        j._apply_enablement()
+        assert not upload.isEnabled()
+
     def test_reupload_and_retry_also_disabled_when_host_not_running(self, make_journey):
         j = make_journey(rows=[make_row('k2s', 'offline'), make_row('filejoker', 'failed')])
         assert not j.host_row('k2s').button("Reupload").isEnabled()
@@ -723,6 +738,13 @@ class TestRunFix:
         assert ok is False
 
     def test_run_fix_skips_a_host_that_is_not_running(self, mw, item):
+        row = make_row('k2s', 'offline')
+        ok = run_fix(mw, item, row, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        assert ok is False
+
+    def test_run_fix_without_a_worker_manager_returns_false(self, mw, item):
+        mw.file_host_manager = None
         row = make_row('k2s', 'offline')
         ok = run_fix(mw, item, row, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)
         mw.file_host_controller._queue_file_host_upload.assert_not_called()
