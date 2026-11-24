@@ -695,6 +695,30 @@ class TestFileSelection:
         panel.select_offline()
         assert [i.data(0, Qt.ItemDataRole.UserRole) for i in panel.file_list.selectedItems()] == ['b.jpg']
 
+    def test_select_offline_button_follows_online_states(self, make_panel):
+        panel = make_panel()
+        button = panel.select_offline_btn
+        assert button.text() == "Select Offline"
+        assert not button.isHidden()
+        assert not button.isEnabled()
+
+        panel.set_online_states({'image_0.jpg': 'online', 'image_3.jpg': 'offline'})
+        assert button.isEnabled()
+        button.click()
+        assert [i.data(0, Qt.ItemDataRole.UserRole) for i in panel.file_list.selectedItems()] == ['image_3.jpg']
+
+        panel.set_online_states({'image_0.jpg': 'online', 'image_3.jpg': 'not_checked'})
+        assert not button.isEnabled()
+
+    def test_select_offline_sits_next_to_select_invalid(self, make_panel):
+        panel = make_panel()
+        layout = panel.select_invalid_btn.parentWidget().layout()
+        layout_row = next(l for l in (layout.itemAt(i).layout() for i in range(layout.count())) if l is not None
+                          and any(l.itemAt(j).widget() is panel.select_invalid_btn for j in range(l.count())))
+        row_widgets = [layout_row.itemAt(j).widget() for j in range(layout_row.count())]
+        at = row_widgets.index(panel.select_invalid_btn)
+        assert row_widgets[at + 1] is panel.select_offline_btn
+
     def test_on_selection_changed_single_file(self, make_panel):
         panel = make_panel()
         select(panel, "image_0.jpg")

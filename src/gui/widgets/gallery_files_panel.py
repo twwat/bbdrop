@@ -218,6 +218,11 @@ class GalleryFilesPanel(QWidget):
         self.select_invalid_btn.setEnabled(False)
         button_layout.addWidget(self.select_invalid_btn)
 
+        self.select_offline_btn = QPushButton("Select Offline")
+        self.select_offline_btn.clicked.connect(self.select_offline)
+        self.select_offline_btn.setEnabled(False)
+        button_layout.addWidget(self.select_offline_btn)
+
         self.preview_sheet_btn = QPushButton("Preview screenshot sheet")
         self.preview_sheet_btn.clicked.connect(self.preview_sheet_requested.emit)
         self.preview_sheet_btn.setVisible(False)
@@ -854,11 +859,13 @@ class GalleryFilesPanel(QWidget):
             self.remove_btn.setToolTip("")
 
     def update_button_states(self):
-        """Select Invalid is enabled when a file is invalid or failed to upload"""
+        """Select Invalid: a file is invalid or failed to upload. Select Offline: the last check found one offline."""
         has_bad = any(not v for v, _ in self.file_status.values())
         if not has_bad:
             has_bad = any(self._upload_status(n)[0] == 'failed' for n in self._rows)
         self.select_invalid_btn.setEnabled(has_bad)
+        self.select_offline_btn.setEnabled(any(
+            n not in self.added_files and self._online_states.get(n) == 'offline' for n in self._rows))
 
     # ----------------------------------------------------------- selection
 
