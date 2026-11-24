@@ -538,6 +538,50 @@ class TestFileOperations:
         expected = {f"image_{i}.jpg" for i in range(5)} | {"a_new.jpg", "b_new.jpg"}
         assert set(panel.file_status) == expected
 
+    @pytest.mark.parametrize("halt", ["shutdown", "apply"])
+    def test_halting_a_busy_scan_never_terminates_it(self, qtbot, make_panel, halt, trash):
+        """A scanner stuck in a read is asked to stop and left to finish, its signals ignored."""
+        import threading
+        import PIL.Image
+        gate = threading.Event()
+        reading = threading.Event()
+        real_open = PIL.Image.open
+
+        def held_open(*args, **kwargs):
+            reading.set()
+            gate.wait(10)
+            return real_open(*args, **kwargs)
+
+        try:
+            with patch.object(PIL.Image, 'open', side_effect=held_open), \
+                    patch.object(panel_module, 'SCANNER_WAIT_MS', 50), \
+                    patch.object(FileScanner, 'terminate') as terminate:
+                panel = make_panel(wait=False)
+                scanner = panel.scanner
+                assert scanner is not None and scanner.isRunning()
+                assert reading.wait(5)  # the scanner is inside a read
+                if halt == "shutdown":
+                    panel.shutdown()
+                else:
+                    select(panel, "image_4.jpg")
+                    panel.remove_selected()
+                    panel.apply_changes()
+
+                terminate.assert_not_called()
+                assert panel.scanner is not scanner
+                assert scanner.isRunning()  # still in its read: kept alive, not destroyed
+                assert scanner in panel_module._RETIRED_SCANNERS
+                seen = dict(panel.file_status)
+
+                gate.set()
+                qtbot.waitUntil(lambda: scanner not in panel_module._RETIRED_SCANNERS, timeout=5000)
+                assert not scanner.isRunning()
+                terminate.assert_not_called()
+                if halt == "shutdown":
+                    assert panel.file_status == seen  # the old scan's results were ignored
+        finally:
+            gate.set()
+
     def test_apply_calls_rescan_additive_once(self, make_panel, temp_gallery_dir, source_dir, mock_queue_manager):
         panel = make_panel()
         new_file = _write_jpeg(source_dir / "added.jpg")

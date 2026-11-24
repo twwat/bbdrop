@@ -92,6 +92,32 @@ class FileScanner(QThread):
         self._stop = True
 
 
+# How long halting a scan waits for the scanner to finish its current file
+SCANNER_WAIT_MS = 2000
+
+# Scanners halted while still inside a read. Holding them here keeps each
+# QThread from being destroyed while it runs; each leaves once its thread ends.
+_RETIRED_SCANNERS: Set[FileScanner] = set()
+
+
+def _retire_scanner(scanner: FileScanner) -> None:
+    _RETIRED_SCANNERS.add(scanner)
+    scanner.finished.connect(lambda: _forget_retired_scanner(scanner))
+    if not scanner.isRunning():  # it ended before the connection was made
+        _forget_retired_scanner(scanner)
+
+
+def _forget_retired_scanner(scanner: FileScanner) -> None:
+    if scanner not in _RETIRED_SCANNERS:
+        return
+    scanner.wait()  # 'finished' is emitted just before the thread really ends
+    try:
+        scanner.finished.disconnect()  # also lets go of the lambda holding the scanner
+    except (RuntimeError, TypeError):
+        pass
+    _RETIRED_SCANNERS.discard(scanner)
+
+
 def read_scaled_image(path: str, max_side: int) -> QImage:
     """Read an image scaled to fit max_side x max_side (runs on a pool thread)."""
     reader = QImageReader(path)
@@ -371,7 +397,14 @@ class GalleryFilesPanel(QWidget):
         self.scan_progress.setVisible(True)
         self.scanner.start()
 
+    def _from_old_scanner(self) -> bool:
+        """True in a slot run for a scanner that was halted: its results are ignored."""
+        sender = self.sender()
+        return isinstance(sender, QThread) and sender is not self.scanner
+
     def _on_scan_progress(self, current: int, total: int) -> None:
+        if self._from_old_scanner():
+            return
         self.scan_progress.setValue(current)
 
     @pyqtSlot()
@@ -391,19 +424,25 @@ class GalleryFilesPanel(QWidget):
 
     @staticmethod
     def _release_scanner(scanner: FileScanner) -> None:
-        if scanner.isRunning():
-            scanner.stop()
-            scanner.wait(2000)
-            if scanner.isRunning():
-                scanner.terminate()
-                scanner.wait()
-        else:
-            scanner.wait()
+        """Drop a scanner's signals and ask it to stop; never terminate() it.
+
+        Terminating a thread inside Python or PIL can hang or crash the app.
+        The scanner checks its stop flag between files, so the bounded wait
+        normally sees it end; one still inside a read is kept alive until its
+        thread ends, its results ignored.
+        """
         for sig in (scanner.file_info, scanner.file_scanned, scanner.progress, scanner.finished):
             try:
                 sig.disconnect()
             except (RuntimeError, TypeError):
                 pass
+        if scanner.isRunning():
+            scanner.stop()
+            scanner.wait(SCANNER_WAIT_MS)
+        if scanner.isRunning():
+            _retire_scanner(scanner)
+        else:
+            scanner.wait()
 
     def _halt_scanning(self) -> None:
         """Stop the running scan and drop the queued batch."""
@@ -415,7 +454,7 @@ class GalleryFilesPanel(QWidget):
         self.scan_progress.setVisible(False)
 
     def _on_file_info(self, filename: str, size_bytes: int, width: int, height: int) -> None:
-        if filename not in self._rows:
+        if filename not in self._rows or self._from_old_scanner():
             return
         if size_bytes >= 0:
             self._sizes[filename] = size_bytes
@@ -428,8 +467,8 @@ class GalleryFilesPanel(QWidget):
 
     def on_file_scanned(self, filename: str, is_valid: bool, error_msg: str):
         """Handle a file scan result"""
-        if filename not in self._rows:
-            return  # dropped while it was being scanned
+        if filename not in self._rows or self._from_old_scanner():
+            return  # dropped while it was being scanned, or from a halted scan
         self.file_status[filename] = (is_valid, error_msg)
         self._update_row(filename)
         self.update_button_states()
