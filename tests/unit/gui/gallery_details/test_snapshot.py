@@ -109,6 +109,22 @@ def test_offline_check_older_than_reupload_is_stale():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('checked_ts,unknown', [(40, True), (20, False)])
+def test_unknown_check_after_the_upload_is_marked(checked_ts, unknown):
+    """An 'unknown' result newer than the upload was checked; an older one is just stale."""
+    [r] = build_host_rows([_up('keep2share', 'completed', finished=30)], [],
+                          {'keep2share': {'status': 'unknown', 'checked_ts': checked_ts}},
+                          {'keep2share': 'Keep2Share'})
+    assert (r.state, r.check_unknown) == ('done_unchecked', unknown)
+
+
+@pytest.mark.unit
+def test_never_checked_is_not_marked_unknown():
+    [r] = build_host_rows([_up('gofile', 'completed')], [], {}, {'gofile': 'Gofile'})
+    assert r.check_unknown is False
+
+
+@pytest.mark.unit
 def test_split_archive_is_one_row():
     rows = build_host_rows([_up('rapidgator', 'completed', url='https://r/1', part=1, size=3),
                             _up('rapidgator', 'failed', url='', part=2, size=None, err='timeout')],

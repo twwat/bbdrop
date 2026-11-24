@@ -54,6 +54,9 @@ class HostRow:
     progress: Optional[Tuple[int, int]]  # (uploaded_bytes, total_bytes) while uploading
     file_size: Optional[int]
     part_count: int = 1
+    # done_unchecked because a check after the upload couldn't tell (status 'unknown'),
+    # not because none has run since
+    check_unknown: bool = False
 
 
 @dataclass
@@ -170,6 +173,11 @@ def build_host_rows(
         sizes = [p['file_size'] for p in parts if p.get('file_size') is not None]
         error = next((p.get('error_message') or '' for p in parts if p.get('status') == 'failed'), '')
 
+        checked_ts = scan.get('checked_ts') if scan else None
+        latest_finish = max((p.get('finished_ts') or 0) for p in parts)
+        check_unknown = (state == STATE_DONE_UNCHECKED and checked_ts is not None
+                         and checked_ts >= latest_finish)
+
         progress = None
         if state == STATE_UPLOADING:
             progress = (
@@ -182,12 +190,13 @@ def build_host_rows(
             display_name=display_names.get(host_id, host_id),
             state=state,
             sent_ts=max(completed_ts) if completed_ts else None,
-            checked_ts=scan.get('checked_ts') if scan else None,
+            checked_ts=checked_ts,
             download_url='\n'.join(p['download_url'] for p in parts if p.get('download_url')),
             error=error,
             progress=progress,
             file_size=sum(sizes) if sizes else None,
             part_count=len(parts),
+            check_unknown=check_unknown,
         ))
 
     for host_id in enabled_host_ids:

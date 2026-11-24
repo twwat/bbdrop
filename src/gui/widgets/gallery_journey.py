@@ -264,7 +264,7 @@ class _HostRow(QFrame):
         self.setProperty('hostState', state)
         _repolish(self)
 
-        self.status_label.setText(self._status_html(state))
+        self.status_label.setText(self._status_html(row))
         self.times_label.setText(self._times_text(row))
 
         label = _ROW_BUTTONS.get(state)
@@ -317,7 +317,8 @@ class _HostRow(QFrame):
         check.setEnabled(not busy)
         check.setToolTip(BUSY_TOOLTIP if busy else "")
 
-    def _status_html(self, state: str) -> str:
+    def _status_html(self, row: HostRow) -> str:
+        state = row.state
         colors = get_online_status_colors()
         words = {
             STATE_ONLINE: ("Online", 'online'),
@@ -329,6 +330,8 @@ class _HostRow(QFrame):
             STATE_DONE_UNCHECKED: ("Sent, not checked", 'gray'),
         }
         word, key = words.get(state, (state, 'gray'))
+        if state == STATE_DONE_UNCHECKED and row.check_unknown:
+            word = "Sent"  # checked, but the check couldn't tell: the times line says so
         text = html.escape(word)
         if key is None:
             return text
@@ -341,6 +344,8 @@ class _HostRow(QFrame):
             parts.append(f"sent {_timestamp(row.sent_ts)}")
         if row.state in (STATE_ONLINE, STATE_OFFLINE) and row.checked_ts:
             parts.append(f"checked {_timestamp(row.checked_ts)}")
+        elif row.state == STATE_DONE_UNCHECKED and row.check_unknown and row.checked_ts:
+            parts.append(f"checked {_timestamp(row.checked_ts)}, result unknown")
         elif row.state == STATE_DONE_UNCHECKED:
             parts.append("not checked since the upload")
         return " · ".join(parts)
@@ -842,11 +847,14 @@ class GalleryJourney(QWidget):
             row.update_row(data, running=running, mine_uploading=mine, busy=busy)
 
         good = sum(1 for r in rows if r.state == STATE_ONLINE)
-        unchecked = sum(1 for r in rows if r.state == STATE_DONE_UNCHECKED)
+        unchecked = sum(1 for r in rows if r.state == STATE_DONE_UNCHECKED and not r.check_unknown)
+        unknown = sum(1 for r in rows if r.state == STATE_DONE_UNCHECKED and r.check_unknown)
         if rows:
             summary = f"{good} of {len(rows)} good"
             if unchecked:
                 summary += f", {unchecked} not checked"
+            if unknown:
+                summary += f", {unknown} result unknown"
             sizes = [r.file_size for r in rows if r.file_size]
             if sizes:
                 summary += f" · {format_binary_size(max(sizes))}"

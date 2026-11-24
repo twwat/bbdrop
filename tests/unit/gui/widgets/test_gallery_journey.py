@@ -275,6 +275,23 @@ class TestHostRows:
         assert format_timestamp_for_display(1_700_000_000)[0] in text
         assert format_timestamp_for_display(1_700_003_600)[0] in text
 
+    def test_never_checked_since_the_upload_says_so(self, make_journey):
+        j = make_journey(rows=[make_row(state='done_unchecked', sent_ts=1_700_000_000, checked_ts=None)])
+        assert "Sent, not checked" in j.host_row('k2s').status_label.text()
+        assert "not checked since the upload" in j.host_row('k2s').times_label.text()
+
+    def test_unknown_check_after_the_upload_says_checked_result_unknown(self, make_journey):
+        from src.gui.table_row_manager import format_timestamp_for_display
+        j = make_journey(rows=[make_row(state='done_unchecked', sent_ts=1_700_000_000,
+                                        checked_ts=1_700_003_600, check_unknown=True)])
+        row = j.host_row('k2s')
+        assert "not checked" not in row.status_label.text()
+        times = row.times_label.text()
+        assert "not checked since the upload" not in times
+        assert f"checked {format_timestamp_for_display(1_700_003_600)[0]}, result unknown" in times
+        summary = j._steps["File hosts"].summary.text()
+        assert "1 result unknown" in summary and "not checked" not in summary
+
     def test_header_counts_good_rows_and_shows_size(self, make_journey):
         rows = [make_row('k2s', 'online'), make_row('filejoker', 'offline'),
                 make_row('rapidgator', 'done_unchecked')]

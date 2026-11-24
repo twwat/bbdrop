@@ -93,7 +93,7 @@ The **Overview** tab has three parts.
 | **BBCode** | The first lines of the BBCode and the template it was built from. **Copy** copies it, the regenerate button rebuilds it from the current template, and the full-view button opens the BBCode viewer. Before the gallery completes, the step says the BBCode is made once the upload finishes. |
 | **Forum** | One line for each forum post: where it went, when, and its status. A post that's out of date has **Update post**. **+ Post somewhere else** opens the forum composer. With no posts yet, the step lists the gallery's forum destinations and offers **Post**. |
 
-Each file host row shows the host's logo, its status (**Online**, **Offline**, **Failed**, **Uploading**, **Queued**, **Not sent** or **Sent, not checked**), when it was sent and last checked, and the full download link. A row has at most one labelled button, the fix for its state:
+Each file host row shows the host's logo, its status (**Online**, **Offline**, **Failed**, **Uploading**, **Queued**, **Not sent** or **Sent, not checked**), when it was sent and last checked, and the full download link. When a check ran after the upload but couldn't tell, the status is **Sent** and the time reads "checked ..., result unknown". A row has at most one labelled button, the fix for its state:
 
 | State | Button |
 |---|---|
