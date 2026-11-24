@@ -662,6 +662,19 @@ class TestSetCustomField:
         mock_main_window.queue_manager._inc_version.assert_not_called()
         controller._update_specific_gallery_display.assert_not_called()
 
+    def test_set_custom_field_failed_save_changes_nothing(self, controller, mock_main_window):
+        item = GalleryQueueItem(path="/test/g", custom1="before")
+        mock_main_window.queue_manager.get_item.return_value = item
+        mock_main_window.queue_manager.store.update_item_custom_field.return_value = False
+
+        with patch('src.gui.gallery_table_controller.log') as log:
+            assert controller.set_custom_field("/test/g", "custom1", "after") is False
+
+        assert item.custom1 == "before"
+        mock_main_window.queue_manager._inc_version.assert_not_called()
+        controller._update_specific_gallery_display.assert_not_called()
+        log.assert_called()
+
     def test_set_custom_field_rejects_unknown_field(self, controller, mock_main_window):
         mock_main_window.queue_manager.get_item.return_value = GalleryQueueItem(path="/test/g")
 

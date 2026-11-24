@@ -12,6 +12,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QTableWidgetItem
 
 from src.utils.logger import log
+from src.gui.table_row_manager import format_transfer_text
 from src.gui.widgets.gallery_table import GalleryTableWidget
 
 if TYPE_CHECKING:
@@ -252,19 +253,7 @@ class GalleryTableController(QObject):
 
             elif column_index == GalleryTableWidget.COL_TRANSFER:
                 # Transfer speed column (10)
-                transfer_text = ""
-                current_rate_kib = float(getattr(item, 'current_kibps', 0.0) or 0.0)
-                final_rate_kib = float(getattr(item, 'final_kibps', 0.0) or 0.0)
-                try:
-                    from src.utils.format_utils import format_binary_rate
-                    if item.status == "uploading" and current_rate_kib > 0:
-                        transfer_text = format_binary_rate(current_rate_kib, precision=2)
-                    elif final_rate_kib > 0:
-                        transfer_text = format_binary_rate(final_rate_kib, precision=2)
-                except Exception as e:
-                    log(f"Rate formatting failed: {e}", level="warning", category="ui")
-                    rate = current_rate_kib if item.status == "uploading" else final_rate_kib
-                    transfer_text = mw._format_rate_consistent(rate) if rate > 0 else ""
+                transfer_text = format_transfer_text(item, precision=2)
 
                 xfer_item = QTableWidgetItem(transfer_text)
                 xfer_item.setFlags(xfer_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -570,8 +559,8 @@ class GalleryTableController(QObject):
 
         Updates the in-memory item and the database, bumps the queue version and
         refreshes the gallery's display (which tells open gallery windows).
-        Returns False, saving nothing, when the gallery is no longer in the queue
-        or the field is not one of custom1..4 / ext1..4.
+        Returns False, changing nothing, when the gallery is no longer in the queue,
+        the field is not one of custom1..4 / ext1..4, or the database write fails.
         """
         mw = self._main_window
         if field not in self.CUSTOM_FIELD_NAMES:
@@ -582,15 +571,15 @@ class GalleryTableController(QObject):
         if item_obj is None:
             return False
 
-        # Update in-memory item
+        # Save to database first (outside mutex to avoid deadlock); the
+        # in-memory item changes only once the database holds the value
+        if not queue_manager.store.update_item_custom_field(path, field, value):
+            log(f"Could not save {field} for {os.path.basename(path)}", level="error", category="ui")
+            return False
+
+        # Update in-memory item and bump the version
         with QMutexLocker(queue_manager.mutex):
             setattr(item_obj, field, value)
-
-        # Save to database (outside mutex to avoid deadlock)
-        queue_manager.store.update_item_custom_field(path, field, value)
-
-        # Increment version
-        with QMutexLocker(queue_manager.mutex):
             queue_manager._inc_version()
 
         self._update_specific_gallery_display(path)

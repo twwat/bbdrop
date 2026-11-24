@@ -6,7 +6,7 @@ Every panel is shut down at teardown, so no test leaves image-loading tasks runn
 """
 
 import io
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import pytest
 from PyQt6.QtWidgets import QLineEdit
@@ -18,7 +18,7 @@ from src.gui.widgets.gallery_properties_panel import (
     GalleryPropertiesPanel, _ValueText, THUMB_COUNT, COVER_SIZE,
 )
 from src.gui.widgets.gallery_table import GalleryTableWidget
-from src.storage.queue_manager import GalleryQueueItem
+from src.storage.queue_manager import GalleryQueueItem, QueueManager
 from src.utils.format_utils import format_binary_size
 
 
@@ -39,7 +39,10 @@ class FakeMainWindow:
         self.gallery_table_controller = Mock(spec=GalleryTableController)
         self.gallery_table_controller.set_custom_field.return_value = True
         self.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
-        self.set_image_host_for_galleries = Mock()
+        # Same signature as BBDropGUI.set_image_host_for_galleries (which forwards to the controller)
+        self.set_image_host_for_galleries = create_autospec(
+            GalleryTableController, instance=True).set_image_host_for_galleries
+        self.queue_manager = Mock(spec=QueueManager)
         self.progress_tracker = Mock(spec=ProgressTracker)
         self.progress_tracker.display_status.side_effect = lambda item: item.status
 
@@ -66,6 +69,7 @@ def make_panel(qtbot, item):
         panel = GalleryPropertiesPanel(mw, (item_ or item).path)
         qtbot.addWidget(panel)
         panel.mw = mw
+        mw.queue_manager.get_item.return_value = item_ or item
         panels.append(panel)
         if refresh:
             panel.refresh(item_ or item)
@@ -255,6 +259,51 @@ class TestEditing:
         item.custom1 = 'stored'
         panel.refresh(item)
         assert edit.text() == 'typing'
+
+
+class TestRefusedChanges:
+    """A change the app refuses must not leave the combo showing the new pick."""
+
+    def test_refused_image_host_change_reverts_the_combo(self, make_panel, item):
+        item.image_host_id = 'gone-host'
+        panel = make_panel()  # set_image_host_for_galleries is a mock: nothing is saved
+        combo = panel.value_widgets['IMAGE_HOST']
+        other = next(i for i in range(combo.count()) if combo.itemData(i) != 'gone-host')
+        combo.setCurrentIndex(other)
+        combo.activated.emit(other)
+        assert combo.currentData() == 'gone-host'
+
+    def test_refused_template_change_reverts_the_combo(self, make_panel, item):
+        item.template_name = 'other'
+        panel = make_panel()
+        combo = panel.value_widgets['TEMPLATE']
+        index = combo.findData('default')
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+        assert combo.currentData() == 'other'
+
+    def test_accepted_template_change_stays(self, make_panel, item):
+        item.template_name = 'other'
+        panel = make_panel()
+        panel.mw.context_menu_helper.set_template_for_galleries.side_effect = (
+            lambda paths, name: setattr(item, 'template_name', name))
+        combo = panel.value_widgets['TEMPLATE']
+        index = combo.findData('default')
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+        assert combo.currentData() == 'default'
+
+    @pytest.mark.parametrize("status, enabled", [
+        ("ready", True), ("queued", True), ("failed", True),
+        ("uploading", False), ("completed", False)])
+    def test_image_host_combo_locked_where_the_change_is_refused(self, make_panel, item, status, enabled):
+        item.status = status
+        panel = make_panel()
+        combo = panel.value_widgets['IMAGE_HOST']
+        assert combo.isEnabled() is enabled
+        assert (combo.toolTip() == "") is enabled
+        if not enabled:
+            assert "uploading" in combo.toolTip()
 
 
 class TestCover:

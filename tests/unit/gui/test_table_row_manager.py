@@ -252,3 +252,29 @@ class TestRowShowsRealCompletion:
         trm, table, item, col = self._setup(qapp, "completed")
         trm._set_finished_cell(0, item)
         assert table.item(0, col.FINISHED).text() != ""
+
+
+class TestSharedFormatters:
+    """format_transfer_text and status_label: one definition for the table, the controller and the window."""
+
+    def test_transfer_shows_live_rate_while_uploading(self):
+        from src.gui.table_row_manager import format_transfer_text
+        item = GalleryQueueItem(path="/g", status="uploading", current_kibps=2048.0, final_kibps=10.0)
+        assert format_transfer_text(item, precision=2) == "2.00\u00a0MiB/s"
+
+    def test_transfer_falls_back_to_final_rate(self):
+        from src.gui.table_row_manager import format_transfer_text
+        item = GalleryQueueItem(path="/g", status="uploading", current_kibps=0.0, final_kibps=512.0)
+        assert format_transfer_text(item, precision=1) == "512.0\u00a0KiB/s"
+        done = GalleryQueueItem(path="/g", status="completed", current_kibps=900.0, final_kibps=512.0)
+        assert format_transfer_text(done, precision=1) == "512.0\u00a0KiB/s"
+
+    def test_transfer_blank_without_a_rate(self):
+        from src.gui.table_row_manager import format_transfer_text
+        assert format_transfer_text(GalleryQueueItem(path="/g", status="ready")) == ""
+
+    def test_status_label(self):
+        from src.gui.table_row_manager import status_label
+        assert status_label("hosts_incomplete") == "File hosts incomplete"
+        assert status_label("failed") == "Failed"
+        assert status_label("") == ""

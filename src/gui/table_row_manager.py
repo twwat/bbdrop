@@ -77,6 +77,24 @@ _STATUS_LABELS = {
 }
 
 
+def status_label(status: str) -> str:
+    """Text the Status text column shows for a status."""
+    return _STATUS_LABELS.get(status) or (status.capitalize() if status else "")
+
+
+def format_transfer_text(item, precision: int = 2) -> str:
+    """Text the Transfer column shows: the live rate while uploading, else the final rate, else blank."""
+    current = float(getattr(item, 'current_kibps', 0.0) or 0.0)
+    final = float(getattr(item, 'final_kibps', 0.0) or 0.0)
+    rate = current if getattr(item, 'status', "") == "uploading" and current > 0 else final
+    if rate <= 0:
+        return ""
+    try:
+        return format_binary_rate(rate, precision=precision)
+    except Exception:
+        return f"{rate:.{precision}f} KiB/s"
+
+
 def format_timestamp_for_display(timestamp_value, include_seconds=False):
     """Format Unix timestamp for table display with optional tooltip.
 
@@ -298,17 +316,7 @@ class TableRowManager(QObject):
 
         # Transfer speed column - Skip TRANSFER column (10) if hidden
         if not mw.gallery_table.isColumnHidden(_Col.TRANSFER):
-            transfer_text = ""
-            current_rate_kib = float(getattr(item, 'current_kibps', 0.0) or 0.0)
-            final_rate_kib = float(getattr(item, 'final_kibps', 0.0) or 0.0)
-            try:
-                if item.status == "uploading" and current_rate_kib > 0:
-                    transfer_text = format_binary_rate(current_rate_kib, precision=2)
-                elif final_rate_kib > 0:
-                    transfer_text = format_binary_rate(final_rate_kib, precision=2)
-            except Exception:
-                rate = current_rate_kib if item.status == "uploading" else final_rate_kib
-                transfer_text = mw._format_rate_consistent(rate) if rate > 0 else ""
+            transfer_text = format_transfer_text(item, precision=2)
 
             xfer_item = QTableWidgetItem(transfer_text)
             xfer_item.setFlags(xfer_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -608,16 +616,7 @@ class TableRowManager(QObject):
         mw.gallery_table.setItem(row, _Col.SIZE, size_item)
 
         # Transfer rate (column 10)
-        try:
-            if item.status == "uploading" and hasattr(item, 'current_kibps') and item.current_kibps:
-                transfer_text = mw._format_binary_rate(float(item.current_kibps), precision=1)
-            elif hasattr(item, 'final_kibps') and item.final_kibps:
-                transfer_text = mw._format_binary_rate(float(item.final_kibps), precision=1)
-            else:
-                transfer_text = ""
-        except Exception:
-            rate = float(item.current_kibps or 0) if item.status == "uploading" else float(item.final_kibps or 0)
-            transfer_text = f"{rate:.1f} KiB/s" if rate > 0 else ""
+        transfer_text = format_transfer_text(item, precision=1)
 
         xfer_item = QTableWidgetItem(transfer_text)
         xfer_item.setFlags(xfer_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -1271,7 +1270,7 @@ class TableRowManager(QObject):
 
         status = self._row_display_status(row, status)
         try:
-            status_text = _STATUS_LABELS.get(status) or (status.capitalize() if status else "")
+            status_text = status_label(status)
             status_item = QTableWidgetItem(status_text)
             status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)

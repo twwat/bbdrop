@@ -22,12 +22,12 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import QTextOption
 
 from src.core.host_registry import get_display_name
-from src.gui.table_row_manager import _STATUS_LABELS, format_timestamp_for_display
+from src.gui.table_row_manager import format_timestamp_for_display, format_transfer_text, status_label
 from src.gui.widgets.gallery_files_panel import read_scaled_image
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.gui.widgets.video_sheet_utils import resolve_sheet_path
 from src.processing.tasks import BackgroundTask
-from src.utils.format_utils import format_binary_rate, format_binary_size
+from src.utils.format_utils import format_binary_size
 from src.utils.logger import log
 
 COVER_SIZE = 240
@@ -38,6 +38,9 @@ FIRST_IMAGE_CAPTION = "First image"
 SHEET_CAPTION = "Screenshot sheet"
 UNKNOWN = "—"
 NO_PREVIEW = "No preview"
+# set_image_host_for_galleries skips galleries in these states
+HOST_LOCKED_STATUSES = ("uploading", "completed")
+HOST_LOCKED_TOOLTIP = "The image host can't be changed once a gallery has started uploading or has completed."
 
 # Column values shown as rows, in column order. Left out: the order number, the
 # status icon (its text is the "status text" row), the progress bar, the cover
@@ -266,6 +269,11 @@ class GalleryPropertiesPanel(QWidget):
             else:
                 widget.set_value(self._format_value(name, item))
 
+        host_combo = self.value_widgets['IMAGE_HOST']
+        host_locked = getattr(item, 'status', "") in HOST_LOCKED_STATUSES
+        host_combo.setEnabled(not host_locked)
+        host_combo.setToolTip(HOST_LOCKED_TOOLTIP if host_locked else "")
+
         self._apply_more_fields()
         self._apply_sources()
         self._update_cover()
@@ -308,7 +316,7 @@ class GalleryPropertiesPanel(QWidget):
             return f"{getattr(item, 'uploaded_images', 0) or 0}/{total}" if total > 0 else ""
         if name == 'STATUS_TEXT':
             status = self._display_status(item)
-            return _STATUS_LABELS.get(status) or status.capitalize()
+            return status_label(status)
         if name == 'ADDED':
             return format_timestamp_for_display(getattr(item, 'added_time', None))[0]
         if name == 'FINISHED':
@@ -319,11 +327,7 @@ class GalleryPropertiesPanel(QWidget):
             size = getattr(item, 'total_size', 0) or 0
             return format_binary_size(size, precision=2) if size > 0 else ""
         if name == 'TRANSFER':
-            current = float(getattr(item, 'current_kibps', 0.0) or 0.0)
-            final = float(getattr(item, 'final_kibps', 0.0) or 0.0)
-            if getattr(item, 'status', "") == "uploading" and current > 0:
-                return format_binary_rate(current, precision=2)
-            return format_binary_rate(final, precision=2) if final > 0 else ""
+            return format_transfer_text(item, precision=2)
         if name == 'RENAMED':
             return UNKNOWN if self._renamed is None else ("Yes" if self._renamed else "No")
         if name == 'GALLERY_ID':
@@ -383,6 +387,7 @@ class GalleryPropertiesPanel(QWidget):
         if not name or name == getattr(self._item, 'template_name', None):
             return
         self._main_window.context_menu_helper.set_template_for_galleries([self.gallery_path], name)
+        self._resync()
 
     def _on_image_host_activated(self, index: int) -> None:
         combo = self.value_widgets['IMAGE_HOST']
@@ -390,6 +395,17 @@ class GalleryPropertiesPanel(QWidget):
         if not host_id or host_id == getattr(self._item, 'image_host_id', None):
             return
         self._main_window.set_image_host_for_galleries([self.gallery_path], host_id)
+        self._resync()
+
+    def _resync(self) -> None:
+        """Show what was really saved: a change can be refused, and then no gallery_changed follows."""
+        try:
+            current = self._main_window.queue_manager.get_item(self.gallery_path)
+        except Exception as e:
+            log(f"Could not re-read the gallery: {e}", level="debug", category="ui")
+            return
+        if current is not None:
+            self.refresh(current)
 
     # ------------------------------------------------------- cover and thumbs
 
