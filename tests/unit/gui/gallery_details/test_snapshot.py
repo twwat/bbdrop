@@ -165,3 +165,14 @@ def test_load_snapshot_video_has_no_local_files(store_with_gallery):
     os.makedirs(path)
     open(os.path.join(path, 'a.jpg'), 'wb').close()
     assert load_gallery_snapshot(store, fk, [], {}, media_type='video').local_files == []
+
+
+@pytest.mark.unit
+def test_load_snapshot_local_files_use_explorer_order(store_with_gallery):
+    """Same order the upload engine uses: case-insensitive, digit runs as numbers."""
+    store, path, fk = store_with_gallery
+    os.makedirs(path)
+    for name in ('img10.jpg', 'B.jpg', 'img2.jpg', 'a.jpg'):
+        open(os.path.join(path, name), 'wb').close()
+    snap = load_gallery_snapshot(store, fk, [], {})
+    assert [os.path.basename(f) for f in snap.local_files] == ['a.jpg', 'B.jpg', 'img2.jpg', 'img10.jpg']

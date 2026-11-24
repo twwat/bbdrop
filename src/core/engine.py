@@ -13,13 +13,10 @@ import time
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-import re
-import sys
 import threading
-from functools import cmp_to_key
-import ctypes
 from typing import Callable, Optional, Tuple, List, Dict, Any, Set
 
+from src.utils.file_sort import explorer_sort
 from src.utils.format_utils import format_binary_size, format_binary_rate
 from src.utils.logger import log
 from src.utils.log_entry import DONE, RETRY, WARN, entry, gallery_ref
@@ -280,34 +277,8 @@ class UploadEngine:
             raise FileNotFoundError(f"Folder not found: {folder_path}")
 
         # Gather image files
-        def _natural_sort_key(name: str):
-            parts = re.split(r"(\d+)", name)
-            key = []
-            for p in parts:
-                if p.isdigit():
-                    try:
-                        key.append(int(p))
-                    except Exception as e:
-                        log(f"Natural sort key parse failed: {e}", level="debug", category="engine")
-                        key.append(p)
-                else:
-                    key.append(p.lower())
-            return tuple(key)
-
-        def _explorer_sort(names: List[str]) -> List[str]:
-            """Windows Explorer (StrCmpLogicalW) ordering; fallback to natural sort on non-Windows."""
-            if sys.platform != "win32":
-                return sorted(names, key=_natural_sort_key)
-            try:
-                _cmp = ctypes.windll.shlwapi.StrCmpLogicalW
-                _cmp.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-                _cmp.restype = ctypes.c_int
-                return sorted(names, key=cmp_to_key(lambda a, b: _cmp(a, b)))
-            except Exception as e:
-                log(f"Explorer sort failed, using natural sort: {e}", level="debug", category="engine")
-                return sorted(names, key=_natural_sort_key)
         image_extensions = ('.jpg', '.jpeg', '.png', '.gif')
-        all_image_files: List[str] = _explorer_sort([
+        all_image_files: List[str] = explorer_sort([
             f for f in os.listdir(folder_path)
             if f.lower().endswith(image_extensions) and os.path.isfile(os.path.join(folder_path, f))
         ])

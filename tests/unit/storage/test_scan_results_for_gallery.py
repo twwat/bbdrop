@@ -109,3 +109,10 @@ def test_scan_inputs_image_host_matches_dashboard_shape(store_with_gallery):
     assert one['image_galleries'] == [g for g in everything['image_galleries'] if g['db_id'] == fk]
     assert one['image_galleries'][0]['image_urls'] == ['u1']
     assert one['file_uploads'] == []
+
+
+@pytest.mark.unit
+def test_scan_inputs_exclude_non_completed_upload(store_with_gallery):
+    store, path, fk = store_with_gallery
+    store.add_file_host_upload(path, 'rapidgator', status='failed')
+    assert store.get_scan_inputs_for_gallery(fk, 'rapidgator')['file_uploads'] == []

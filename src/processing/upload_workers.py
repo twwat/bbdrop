@@ -17,6 +17,7 @@ from src.utils.logger import log
 from src.utils.log_entry import FAIL, START, entry, item_ref, short_reason
 from src.core.host_registry import get_display_name
 from src.core.constants import QUEUE_STATE_UPLOAD_FAILED
+from src.utils.file_sort import explorer_sort
 from src.utils.format_utils import format_binary_size
 from src.storage.queue_manager import GalleryQueueItem
 from src.core.engine import UploadEngine, AtomicCounter, COVER_THUMBNAIL_SIZE, cover_result_from_response
@@ -1282,36 +1283,13 @@ class UploadWorker(QThread):
         paused, then resumed, this merges all images into the correct
         (Explorer-sorted) order.
         """
-        import sys
-        import ctypes
-        import re
-        from functools import cmp_to_key
-
         try:
             if not (self.current_item and self.current_item.path == folder_path):
                 return results
 
             image_extensions = ('.jpg', '.jpeg', '.png', '.gif')
 
-            def _natural_key(n: str):
-                parts = re.split(r"(\d+)", n)
-                out = []
-                for p in parts:
-                    out.append(int(p) if p.isdigit() else p.lower())
-                return tuple(out)
-
-            def _explorer_sort(names):
-                if sys.platform != 'win32':
-                    return sorted(names, key=_natural_key)
-                try:
-                    _cmp = ctypes.windll.shlwapi.StrCmpLogicalW
-                    _cmp.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-                    _cmp.restype = ctypes.c_int
-                    return sorted(names, key=cmp_to_key(lambda a, b: _cmp(a, b)))
-                except Exception:
-                    return sorted(names, key=_natural_key)
-
-            all_image_files = _explorer_sort([
+            all_image_files = explorer_sort([
                 f for f in os.listdir(folder_path)
                 if f.lower().endswith(image_extensions)
                 and os.path.isfile(os.path.join(folder_path, f))

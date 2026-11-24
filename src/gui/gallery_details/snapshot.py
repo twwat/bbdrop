@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.constants import IMAGE_EXTENSIONS
+from src.utils.file_sort import explorer_sort
 from src.storage.database import _connect
 from src.storage.forum_posting import (
     get_effective_destinations,
@@ -232,14 +233,15 @@ def attention_items(item, snapshot: GallerySnapshot) -> List[AttentionItem]:
 
 
 def _list_local_images(path: str) -> List[str]:
-    """Full paths of the image files in a folder, sorted by filename."""
+    """Full paths of the image files in a folder, in the upload engine's (Explorer) order."""
     try:
         names = os.listdir(path)
     except OSError:
         return []
-    return [os.path.join(path, n) for n in sorted(names)
-            if n.lower().endswith(IMAGE_EXTENSIONS)
-            and os.path.isfile(os.path.join(path, n))]
+    return [os.path.join(path, n) for n in explorer_sort(
+        [n for n in names
+         if n.lower().endswith(IMAGE_EXTENSIONS)
+         and os.path.isfile(os.path.join(path, n))])]
 
 
 def load_gallery_snapshot(
