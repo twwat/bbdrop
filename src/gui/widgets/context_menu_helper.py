@@ -5,6 +5,7 @@ Helps organize context menu functionality to avoid bloating main_window.py.
 
 from PyQt6.QtWidgets import QMenu
 from PyQt6.QtCore import QObject, pyqtSignal, Qt, QMutexLocker
+from src.gui.gallery_events import get_gallery_events
 from src.utils.logger import log
 
 
@@ -23,20 +24,26 @@ class GalleryContextMenuHelper(QObject):
         """Set reference to main window for accessing queue manager, etc."""
         self.main_window = main_window
     
-    def create_context_menu(self, position, selected_paths):
-        """Create and return the complete context menu"""
+    def create_context_menu(self, position, selected_paths, for_window: bool = False):
+        """Create and return the complete context menu.
+
+        for_window is True when the menu is shown from a gallery window for one
+        gallery: its actions use the given paths instead of the table's
+        selection, "Properties..." is left out, and "Move to" excludes the
+        gallery's own tab.
+        """
         menu = QMenu()
         
         if selected_paths:
             # Add all menu items for selected galleries
-            self._add_action_items(menu, selected_paths)
-            self._add_file_operations(menu, selected_paths)
+            self._add_action_items(menu, selected_paths, for_window)
+            self._add_file_operations(menu, selected_paths, for_window)
             self._add_status_operations(menu, selected_paths)
             self._add_forum_posting_items(menu, selected_paths)
             self._add_template_submenu(menu, selected_paths)
             self._add_image_host_submenu(menu, selected_paths)
             self._add_cover_submenu(menu, selected_paths)
-            self._add_move_to_submenu(menu, selected_paths)
+            self._add_move_to_submenu(menu, selected_paths, for_window)
         else:
             # No selection: offer Add Folders
             self._add_no_selection_items(menu)
@@ -81,7 +88,7 @@ class GalleryContextMenuHelper(QObject):
         if menu.actions():
             menu.exec(global_pos)
     
-    def _add_action_items(self, menu, selected_paths):
+    def _add_action_items(self, menu, selected_paths, for_window=False):
         """Add start/delete/cancel actions"""
         if not self.main_window:
             return
@@ -90,11 +97,16 @@ class GalleryContextMenuHelper(QObject):
         can_start_any = self._check_can_start(selected_paths)
         start_action = menu.addAction("Start Selected")
         start_action.setEnabled(can_start_any)
-        start_action.triggered.connect(lambda: self._delegate_to_main_window('start_selected_via_menu'))
+        # In a gallery window the table's selection is some other row, so pass
+        # the paths explicitly.
+        explicit = (list(selected_paths),) if for_window else ()
+        start_action.triggered.connect(
+            lambda: self._delegate_to_main_window('start_selected_via_menu', *explicit))
         
         # Delete
         delete_action = menu.addAction("Delete Selected")
-        delete_action.triggered.connect(lambda: self._delegate_to_main_window('delete_selected_via_menu'))
+        delete_action.triggered.connect(
+            lambda: self._delegate_to_main_window('delete_selected_via_menu', *explicit))
         
         # Cancel (for queued items)
         queued_paths = self._get_paths_by_status(selected_paths, "queued")
@@ -102,7 +114,7 @@ class GalleryContextMenuHelper(QObject):
             cancel_action = menu.addAction("Cancel Upload")
             cancel_action.triggered.connect(lambda: self._delegate_to_main_window('cancel_selected_via_menu', queued_paths))
     
-    def _add_file_operations(self, menu, selected_paths):
+    def _add_file_operations(self, menu, selected_paths, for_window=False):
         """Add file operation actions"""
         if not self.main_window:
             return
@@ -111,16 +123,17 @@ class GalleryContextMenuHelper(QObject):
         open_action = menu.addAction("Open Folder")
         open_action.triggered.connect(lambda: self._delegate_to_main_window('open_folders_via_menu', selected_paths))
         
-        # Manage Files / Rename / Preview (single selection only)
+        # Properties / Rename / Preview (single selection only)
         if len(selected_paths) == 1:
             path = selected_paths[0]
             item = self._get_queue_item(path)
             is_video = bool(item and getattr(item, 'media_type', '') == 'video')
 
-            # Manage Files is image-gallery-specific; skip for single-file video items
-            if not is_video:
-                manage_files_action = menu.addAction("Manage Files...")
-                manage_files_action.triggered.connect(lambda: self._delegate_to_main_window('manage_gallery_files', path))
+            # The window's own menu is already inside Properties
+            if not for_window:
+                properties_action = menu.addAction("Properties...")
+                properties_action.triggered.connect(
+                    lambda: self._delegate_to_main_window('open_gallery_properties', path))
 
             # Rename Gallery (single selection only)
             rename_action = menu.addAction("✏️ Rename Gallery")
@@ -243,7 +256,7 @@ class GalleryContextMenuHelper(QObject):
         except Exception:
             return None
 
-    def _add_move_to_submenu(self, menu, selected_paths):
+    def _add_move_to_submenu(self, menu, selected_paths, for_window=False):
         """Add Move to... submenu"""
         if not self.main_window or not hasattr(self.main_window, 'tab_manager'):
             return
@@ -254,7 +267,11 @@ class GalleryContextMenuHelper(QObject):
             
         available_tabs = tab_manager.get_visible_tab_names()
         current_tab = getattr(self.main_window.gallery_table, 'current_tab', 'Main')
-        
+        if for_window:
+            # The window isn't tied to the table's tab: exclude the gallery's own
+            item = self._get_queue_item(selected_paths[0]) if selected_paths else None
+            current_tab = getattr(item, 'tab_name', current_tab)
+
         # Create "Move to" submenu with tabs other than the current one and excluding "All Tabs"
         other_tabs = [tab for tab in available_tabs if tab != current_tab and tab != "All Tabs"]
         if other_tabs:
@@ -414,27 +431,28 @@ class GalleryContextMenuHelper(QObject):
         )
 
         if file_path:
-            item.cover_source_path = file_path
-            qm._schedule_debounced_save([gallery_path])
-            # Refresh the table row
-            row = self.main_window._get_row_for_path(gallery_path)
-            if row is not None:
-                self.main_window._populate_table_row(row, item)
+            self.apply_cover(gallery_path, file_path)
 
     def _clear_cover(self, gallery_path):
         """Remove cover from gallery item."""
+        self.apply_cover(gallery_path, None)
+
+    def apply_cover(self, gallery_path: str, file_path):
+        """Set the gallery's cover to file_path, or clear it when file_path is None."""
         qm = self.main_window.queue_manager
         item = qm.items.get(gallery_path)
         if not item:
             return
 
-        item.cover_source_path = None
-        item.cover_result = None
+        item.cover_source_path = file_path
+        if file_path is None:
+            item.cover_result = None
         qm._schedule_debounced_save([gallery_path])
         # Refresh the table row
         row = self.main_window._get_row_for_path(gallery_path)
         if row is not None:
             self.main_window._populate_table_row(row, item)
+        get_gallery_events().gallery_changed.emit(gallery_path)
 
     def _add_template_submenu(self, menu: QMenu, selected_paths: list):
         """Add 'Set template to...' submenu to the context menu"""
@@ -526,6 +544,9 @@ class GalleryContextMenuHelper(QObject):
                                 bbcode_regenerated += 1
                             except Exception as e:
                                 log(f"Failed to regenerate BBCode for {gallery_path}: {e}", level="error", category="ui")
+
+                        # After the in-memory item holds the new template
+                        get_gallery_events().gallery_changed.emit(gallery_path)
                                 
                 except Exception as e:
                     log(f"Error updating template for {gallery_path}: {e}", level="error", category="ui")

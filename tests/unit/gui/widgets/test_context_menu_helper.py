@@ -72,7 +72,7 @@ def mock_main_window(mock_queue_manager, mock_tab_manager):
     main_window.delete_selected_via_menu = Mock()
     main_window.cancel_selected_via_menu = Mock()
     main_window.open_folders_via_menu = Mock()
-    main_window.manage_gallery_files = Mock()
+    main_window.open_gallery_properties = Mock()
     main_window.rename_gallery = Mock()
     main_window.retry_selected_via_menu = Mock()
     main_window.rescan_additive_via_menu = Mock()
@@ -289,21 +289,21 @@ class TestFileOperations:
         action_texts = [a.text() for a in menu.actions() if not a.isSeparator()]
         assert "Open Folder" in action_texts
 
-    def test_manage_files_single_selection(self, context_menu_helper):
-        """Test Manage Files action appears for single selection"""
+    def test_properties_single_selection(self, context_menu_helper):
+        """Test Properties action appears for single selection"""
         selected_paths = ["/path/to/gallery"]
         menu = context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths)
 
         action_texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-        assert "Manage Files..." in action_texts
+        assert "Properties..." in action_texts
 
-    def test_manage_files_not_for_multiple_selection(self, context_menu_helper):
-        """Test Manage Files action does not appear for multiple selections"""
+    def test_properties_not_for_multiple_selection(self, context_menu_helper):
+        """Test Properties action does not appear for multiple selections"""
         selected_paths = ["/path/to/gallery_1", "/path/to/gallery_2"]
         menu = context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths)
 
         action_texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-        assert "Manage Files..." not in action_texts
+        assert "Properties..." not in action_texts
 
     def test_rename_gallery_single_selection(self, context_menu_helper):
         """Test Rename Gallery action appears for single selection"""

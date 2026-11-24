@@ -778,6 +778,16 @@ class GalleryQueueController(QObject):
             log(f"No valid paths found", level="debug", category="queue")
             return
 
+        self.delete_items(selected_paths, selected_names)
+
+    def delete_items(self, selected_paths: List[str], selected_names: List[str]) -> None:
+        """Confirm, then delete the given galleries from the queue.
+
+        Skips items that are currently uploading. Used by delete_selected_items
+        (the table's selection) and by the gallery window's menu (one path).
+        """
+        mw = self._main_window
+
         # Use shared confirmation method
         if not mw._confirm_removal(selected_paths, selected_names, operation_type="delete"):
             log(f"User cancelled delete", level="debug", category="ui")

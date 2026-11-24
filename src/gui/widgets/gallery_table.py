@@ -887,30 +887,56 @@ class GalleryTableWidget(QTableWidget):
             viewport_pos = event.pos()
         self.show_context_menu(viewport_pos)
 
-    def delete_selected_via_menu(self):
-        """Delete selected items via context menu"""
+    def delete_selected_via_menu(self, paths=None):
+        """Delete items via context menu.
+
+        paths=None deletes the table's selection. With paths (the gallery
+        window's menu), deletes exactly those, ignoring the selection.
+        """
         # Find the main GUI window
         widget = self
-        while widget:
-            if hasattr(widget, 'delete_selected_items'):
-                widget.delete_selected_items()
-                return
-            widget = widget.parent()
-
-    def start_selected_via_menu(self):
-        """Start selected items in their current visual order"""
-        # Determine selected rows in visual order as shown
-        selected_rows = sorted({it.row() for it in self.selectedItems()})
-        if not selected_rows:
+        if paths is None:
+            while widget:
+                if hasattr(widget, 'delete_selected_items'):
+                    widget.delete_selected_items()
+                    return
+                widget = widget.parent()
             return
-        # Gather paths from column 1 for those rows
-        paths_in_order = []
-        for row in selected_rows:
-            name_item = self.item(row, GalleryTableWidget.COL_NAME)
-            if name_item:
-                path = name_item.data(Qt.ItemDataRole.UserRole)
-                if path:
-                    paths_in_order.append(path)
+        while widget and not hasattr(widget, 'gallery_queue_controller'):
+            widget = widget.parent()
+        if not widget:
+            return
+        names = []
+        existing = []
+        for path in paths:
+            item = widget.queue_manager.get_item(path)
+            if item:
+                existing.append(path)
+                names.append(item.name)
+        if existing:
+            widget.gallery_queue_controller.delete_items(existing, names)
+
+    def start_selected_via_menu(self, paths=None):
+        """Start items in their current visual order.
+
+        paths=None starts the table's selection. With paths (the gallery
+        window's menu), starts exactly those, ignoring the selection.
+        """
+        if paths is None:
+            # Determine selected rows in visual order as shown
+            selected_rows = sorted({it.row() for it in self.selectedItems()})
+            if not selected_rows:
+                return
+            # Gather paths from column 1 for those rows
+            paths_in_order = []
+            for row in selected_rows:
+                name_item = self.item(row, GalleryTableWidget.COL_NAME)
+                if name_item:
+                    path = name_item.data(Qt.ItemDataRole.UserRole)
+                    if path:
+                        paths_in_order.append(path)
+        else:
+            paths_in_order = list(paths)
         if not paths_in_order:
             return
         # Delegate to main window to start items individually preserving order
