@@ -727,6 +727,8 @@ class GalleryFilesPanel(QWidget):
             # Moved or gone since it was listed: keep the changes, touch nothing.
             self._show_notice(f"This gallery's folder is missing: {self.gallery_path}")
             return
+        # The gallery may have uploaded since the changes were made
+        self.gallery_item = self.queue_manager.get_item(self.gallery_path) or self.gallery_item
         # The scanner holds each image open while it reads it; trashing an open
         # file fails on Windows. Unscanned rows are scanned again afterwards.
         self._halt_scanning()
@@ -776,6 +778,12 @@ class GalleryFilesPanel(QWidget):
 
         kept: List[str] = []
         for filename in sorted(self.removed_files):
+            if self._is_completed:
+                # Marked before the upload, which has since sent it: removing it now
+                # would desync the completed gallery's counts.
+                problems.append(f"{filename}: {COMPLETED_TOOLTIP}, so it wasn't removed")
+                kept.append(filename)
+                continue
             target = os.path.join(self.gallery_path, filename)
             if os.path.exists(target):
                 reason = self._move_to_trash(target)

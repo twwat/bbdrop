@@ -600,6 +600,27 @@ class TestEditability:
         trash.assert_not_called()
         assert (temp_gallery_dir / "image_0.jpg").read_bytes() == original_bytes
 
+    def test_removal_marked_before_completion_is_refused_on_apply(self, make_panel, gallery_item,
+                                                                    temp_gallery_dir, trash, msgbox,
+                                                                    mock_queue_manager):
+        """Marked while ready, the gallery uploads and completes, then Apply: nothing is trashed."""
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        assert panel.removed_files == {"image_0.jpg"}
+
+        gallery_item.status = "completed"
+        panel.apply_changes()
+
+        trash.assert_not_called()
+        mock_queue_manager.rescan_gallery_additive.assert_not_called()
+        assert (temp_gallery_dir / "image_0.jpg").exists()
+        assert panel.has_pending_changes() is False
+        assert not row(panel, "image_0.jpg").font(COL_NAME).strikeOut()
+        msgbox.warning.assert_called_once()
+        text = msgbox.warning.call_args[0][2]
+        assert "image_0.jpg: Cannot modify completed galleries, so it wasn't removed" in text
+
     def test_completed_gallery_can_drop_a_pending_add(self, make_panel, gallery_item, source_dir):
         gallery_item.status = "completed"
         panel = make_panel()
