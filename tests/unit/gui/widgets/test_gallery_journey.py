@@ -683,6 +683,14 @@ class TestRunFix:
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'filejoker', 'FileJoker', quiet=False)
 
+    def test_run_fix_reports_an_upload_that_was_not_queued(self, mw, item):
+        """The controller can bail out (folder missing, host not configured): the fix didn't run."""
+        mw.add_worker('k2s')
+        mw.file_host_controller._queue_file_host_upload.return_value = False
+        row = make_row('k2s', 'offline')
+        ok = run_fix(mw, item, row, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)
+        assert ok is False
+
     def test_run_fix_skips_a_host_that_is_not_running(self, mw, item):
         row = make_row('k2s', 'offline')
         ok = run_fix(mw, item, row, self._fix('host_offline', 'k2s', 'Reupload to Keep2Share'), True)

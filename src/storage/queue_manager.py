@@ -241,6 +241,9 @@ class QueueManager(QObject):
     # Database numbers of galleries just removed: anything held in memory
     # under them must be forgotten, so a reused number can't pick it up
     galleries_removed = pyqtSignal(list)
+    # A gallery's folder was relocated: (old path, new path). Emitted after the
+    # database row moved; the queue may still know the gallery by the old path.
+    gallery_path_changed = pyqtSignal(str, str)
     log_message = pyqtSignal(str)
     # Internal: carries (callable, delay_ms) to the GUI thread. See _call_on_main.
     _main_thread_call = pyqtSignal(object)

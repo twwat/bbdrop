@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.core.constants import IMAGE_EXTENSIONS
 from src.utils.file_sort import explorer_sort
 from src.storage.database import _connect
+from src.storage.gallery_management import check_gallery_renamed
 from src.storage.forum_posting import (
     get_effective_destinations,
     list_forum_posts_for_gallery,
@@ -74,6 +75,7 @@ class GallerySnapshot:
     local_files: List[str] = field(default_factory=list)
     forum_posts: List[Dict[str, Any]] = field(default_factory=list)
     destinations: List[Dict[str, Any]] = field(default_factory=list)
+    renamed: Optional[bool] = None  # IMX only: renamed on the host; None when unknown or not IMX
 
 
 def image_online_states(
@@ -253,11 +255,15 @@ def load_gallery_snapshot(
     display_names: Dict[str, str],
     media_type: str = 'image',
     db_path: Optional[str] = None,
+    image_host_id: Optional[str] = None,
+    gallery_id: str = '',
 ) -> GallerySnapshot:
     """Read everything the Properties window shows for one gallery.
 
     Runs on a worker thread. Forum data is read through a connection of its
     own (``store.db_path`` unless ``db_path`` is given), closed before return.
+    ``renamed`` is read (as the table's Renamed column reads it) only for an
+    IMX gallery that has a gallery id.
     """
     path = store.get_gallery_path(gallery_fk) or ''
     uploads = store.get_file_host_uploads(path) if path else []
@@ -290,4 +296,5 @@ def load_gallery_snapshot(
         local_files=local_files,
         forum_posts=forum_posts,
         destinations=destinations,
+        renamed=check_gallery_renamed(gallery_id) if image_host_id == 'imx' and gallery_id else None,
     )

@@ -12,7 +12,7 @@ from unittest.mock import Mock, MagicMock, patch
 import pytest
 from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QMenu,
-    QMessageBox, QDialog, QMainWindow
+    QMessageBox, QMainWindow
 )
 from PyQt6.QtCore import Qt, QPoint, QUrl, QMimeData
 from PyQt6.QtGui import QIcon, QKeyEvent
@@ -466,57 +466,24 @@ class TestContextMenu:
 class TestGalleryManagementActions:
     """Test gallery management operations called from context menu"""
 
-    @staticmethod
-    def _files_parent(tmp_path):
-        from src.storage.queue_manager import QueueManager, GalleryQueueItem
-        from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
-        gallery = tmp_path / "test_gallery"
-        gallery.mkdir()
-        qm = Mock(spec=QueueManager)
-        qm.get_item.return_value = GalleryQueueItem(path=str(gallery))
+    def test_manage_gallery_files(self, gallery_table):
+        """main_window.handle_view_button's entry point opens the Properties window on its Files tab"""
+        with patch.object(gallery_table, 'open_gallery_properties') as open_window:
+            gallery_table.manage_gallery_files("/tmp/test_gallery")
+        open_window.assert_called_once_with("/tmp/test_gallery", tab='files')
+
+    def test_open_gallery_properties_goes_through_the_controller(self, gallery_table):
+        """The table finds its main window and asks the controller (one window per gallery)"""
         parent_mock = Mock(spec=QMainWindow)
-        parent_mock.queue_manager = qm
-        parent_mock.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
-        return gallery, parent_mock
+        with patch.object(gallery_table, 'parent', return_value=parent_mock),                 patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
+            result = gallery_table.open_gallery_properties("/tmp/test_gallery", 'overview', 'keep2share')
+        open_window.assert_called_once_with(parent_mock, "/tmp/test_gallery", 'overview', 'keep2share')
+        assert result is open_window.return_value
 
-    def test_manage_gallery_files(self, gallery_table, tmp_path):
-        """Opens the interim Manage Files dialog hosting the Files panel, and shuts the panel down after"""
-        from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
-        gallery, parent_mock = self._files_parent(tmp_path)
-
-        with patch.object(gallery_table, 'parent', return_value=parent_mock):
-            with patch.object(QDialog, 'exec', return_value=0) as mock_exec, \
-                    patch.object(GalleryFilesPanel, 'shutdown') as mock_shutdown:
-                gallery_table.manage_gallery_files(str(gallery))
-
-        mock_exec.assert_called_once()
-        mock_shutdown.assert_called_once()
-
-    def test_files_dialog_hosts_panel_with_signals_connected(self, gallery_table, tmp_path):
-        """Interim dialog: title, size, Apply/Close, and the panel wired as the Properties window will"""
-        from PyQt6.QtWidgets import QDialogButtonBox
-        from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
-        gallery, parent_mock = self._files_parent(tmp_path)
-
-        dialog, panel = gallery_table._build_files_dialog(str(gallery), parent_mock)
-        try:
-            assert isinstance(panel, GalleryFilesPanel)
-            assert dialog.windowTitle() == "Manage Files - test_gallery"
-            assert (dialog.width(), dialog.height()) == (800, 600)
-            buttons = dialog.findChild(QDialogButtonBox)
-            assert buttons.button(QDialogButtonBox.StandardButton.Apply) is not None
-            assert buttons.button(QDialogButtonBox.StandardButton.Close) is not None
-
-            cover = str(gallery / "c.jpg")
-            panel.cover_requested.emit(cover)
-            parent_mock.context_menu_helper.apply_cover.assert_called_once_with(str(gallery), cover)
-
-            panel.preview_sheet_requested.emit()
-            parent_mock.context_menu_helper._delegate_to_main_window.assert_called_once_with(
-                'preview_screenshot_sheet', str(gallery))
-        finally:
-            panel.shutdown()
-            dialog.deleteLater()
+    def test_open_gallery_properties_without_a_main_window(self, gallery_table):
+        with patch.object(gallery_table, 'parent', return_value=None),                 patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
+            assert gallery_table.open_gallery_properties("/tmp/test_gallery") is None
+        open_window.assert_not_called()
 
     def test_rename_gallery_success(self, gallery_table, mock_queue_manager, sample_gallery_item, monkeypatch):
         """Test successful gallery rename"""
@@ -942,43 +909,40 @@ class TestMouseKeyboardEvents:
         gallery_table.mousePressEvent(event)
         # Focus should be set (hard to verify without actual widget display)
 
+    @staticmethod
+    def _double_click(gallery_table, column):
+        from PyQt6.QtGui import QMouseEvent
+        from PyQt6.QtCore import QPointF
+        index = gallery_table.model().index(0, column)
+        gallery_table.scrollTo(index)
+        pos = QPointF(gallery_table.visualRect(index).center())
+        return QMouseEvent(
+            QMouseEvent.Type.MouseButtonDblClick, pos,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        )
+
+    def _one_row(self, gallery_table):
+        gallery_table.insertRow(0)
+        name_item = QTableWidgetItem("Test")
+        name_item.setData(Qt.ItemDataRole.UserRole, "/tmp/test")
+        gallery_table.setItem(0, GalleryTableWidget.COL_NAME, name_item)
+
     def test_double_click_event(self, gallery_table):
-        """Test double-click calls handler"""
-        gallery_table.insertRow(0)
-        name_item = QTableWidgetItem("Test")
-        name_item.setData(Qt.ItemDataRole.UserRole, "/tmp/test")
-        gallery_table.setItem(0, GalleryTableWidget.COL_NAME, name_item)
-        gallery_table.setCurrentCell(0, GalleryTableWidget.COL_NAME)
+        """Double-click on a row opens its Properties window"""
+        self._one_row(gallery_table)
+        with patch.object(gallery_table, 'open_gallery_properties') as open_window:
+            gallery_table.mouseDoubleClickEvent(self._double_click(gallery_table, GalleryTableWidget.COL_NAME))
+        open_window.assert_called_once_with("/tmp/test")
 
-        with patch.object(gallery_table, 'handle_enter_or_double_click') as mock_handler:
-            from PyQt6.QtGui import QMouseEvent
-            from PyQt6.QtCore import QPointF
-            event = QMouseEvent(
-                QMouseEvent.Type.MouseButtonDblClick,
-                QPointF(10, 10),
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier
-            )
-
-            gallery_table.mouseDoubleClickEvent(event)
-            mock_handler.assert_called_once()
-
-    def test_handle_enter_or_double_click(self, gallery_table, mock_queue_manager):
-        """Test enter/double-click handler"""
-        gallery_table.insertRow(0)
-        name_item = QTableWidgetItem("Test")
-        name_item.setData(Qt.ItemDataRole.UserRole, "/tmp/test")
-        gallery_table.setItem(0, GalleryTableWidget.COL_NAME, name_item)
-        gallery_table.setCurrentCell(0, GalleryTableWidget.COL_NAME)
-
-        parent_mock = Mock(spec=QMainWindow)
-        parent_mock.handle_view_button = Mock()
-        parent_mock.queue_manager = mock_queue_manager
-
-        with patch.object(gallery_table, 'parent', return_value=parent_mock):
-            gallery_table.handle_enter_or_double_click()
-            parent_mock.handle_view_button.assert_called_once_with("/tmp/test")
+    @pytest.mark.parametrize("column", [GalleryTableWidget.COL_CUSTOM1, GalleryTableWidget.COL_CUSTOM4,
+                                        GalleryTableWidget.COL_EXT1, GalleryTableWidget.COL_EXT4])
+    def test_double_click_on_custom_and_ext_cells_edits_in_place(self, gallery_table, column):
+        self._one_row(gallery_table)
+        gallery_table.setColumnHidden(column, False)
+        gallery_table.setItem(0, column, QTableWidgetItem("note"))
+        with patch.object(gallery_table, 'open_gallery_properties') as open_window:
+            gallery_table.mouseDoubleClickEvent(self._double_click(gallery_table, column))
+        open_window.assert_not_called()
 
 
 # ============================================================================

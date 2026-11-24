@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QStyledItemDelegate, QStyleOptionViewItem, QMessageBox, QFileDialog,
-    QDialog, QApplication, QInputDialog, QVBoxLayout, QDialogButtonBox
+    QApplication, QInputDialog
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QUrl, QMimeData, QTimer, QModelIndex
 from PyQt6.QtGui import (
@@ -32,7 +32,6 @@ from src.utils.logger import log
 from src.gui.widgets.custom_widgets import TableProgressWidget, ActionButtonWidget
 from src.gui.icon_manager import get_icon_manager
 
-from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
 from src.storage.gallery_management import copy_files_into_gallery
 
 # Import dialogs
@@ -383,8 +382,7 @@ class GalleryTableWidget(QTableWidget):
 
                     return  # Event handled
 
-            # For other columns, use default Enter behavior (commented out above)
-            # self.handle_enter_or_double_click()
+            # For other columns, use default Enter behavior
         elif event.modifiers() == Qt.KeyboardModifier.ControlModifier and event.key() == Qt.Key.Key_C:
             # Handle Ctrl+C for copying BBCode
             self.handle_copy_bbcode()
@@ -392,10 +390,22 @@ class GalleryTableWidget(QTableWidget):
 
         super().keyPressEvent(event)
 
+    # Cells edited in place on double-click (everywhere else, double-click opens the gallery)
+    _INLINE_EDIT_COLUMNS = frozenset(range(COL_CUSTOM1, COL_CUSTOM4 + 1)) | frozenset(range(COL_EXT1, COL_EXT4 + 1))
+
     def mouseDoubleClickEvent(self, event):
-        """Handle double-click events"""
+        """Double-click opens the gallery's Properties window, whatever its status.
+
+        Custom1-4 and Ext1-4 cells keep their inline editing. A double-click on a
+        File Hosts icon then reaches the icon's delegate, which focuses that host.
+        """
         if event.button() == Qt.MouseButton.LeftButton:
-            self.handle_enter_or_double_click()
+            index = self.indexAt(event.position().toPoint())
+            if index.isValid() and index.column() not in self._INLINE_EDIT_COLUMNS:
+                name_item = self.item(index.row(), GalleryTableWidget.COL_NAME)
+                path = name_item.data(Qt.ItemDataRole.UserRole) if name_item else None
+                if path:
+                    self.open_gallery_properties(path)
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event):
@@ -509,22 +519,6 @@ class GalleryTableWidget(QTableWidget):
         super().resizeEvent(event)
         # Removed auto-resize logic to maintain Excel-like independent column behavior
         # Columns now stay at their user-defined widths regardless of window size
-
-    def handle_enter_or_double_click(self):
-        """Handle Enter key or double-click for viewing items (BBCode for completed, file manager for others)"""
-        current_row = self.currentRow()
-        if current_row >= 0:
-            name_item = self.item(current_row, GalleryTableWidget.COL_NAME)
-            if name_item:
-                path = name_item.data(Qt.ItemDataRole.UserRole)
-                if path:
-                    # Find the main GUI window and use the smart view handler
-                    widget = self
-                    while widget:
-                        if hasattr(widget, 'handle_view_button'):
-                            widget.handle_view_button(path)
-                            return
-                        widget = widget.parent()
 
     def handle_copy_bbcode(self):
         """Handle Ctrl+C for copying BBCode for all selected completed items"""
@@ -643,58 +637,20 @@ class GalleryTableWidget(QTableWidget):
 
 
     def manage_gallery_files(self, path: str):
-        """Open a gallery's files in a dialog (interim host of the Files panel until the
-        Properties window takes it over)."""
-        # Find the parent BBDropGUI window
+        """The Properties window on its Files tab (main_window.handle_view_button's entry point)."""
+        return self.open_gallery_properties(path, tab='files')
+
+    def open_gallery_properties(self, path: str, tab: str = 'overview', host_id: Optional[str] = None):
+        """Open (or bring to the front) the gallery's Properties window."""
         from PyQt6.QtWidgets import QMainWindow
-        parent_window = self
-        while parent_window and not isinstance(parent_window, QMainWindow):
-            parent_window = parent_window.parent()
-
-        if parent_window:
-            dialog, panel = self._build_files_dialog(path, parent_window)
-            try:
-                dialog.exec()
-            finally:
-                panel.shutdown()
-                dialog.deleteLater()
-
-    def _build_files_dialog(self, path: str, parent_window):
-        """A plain dialog hosting GalleryFilesPanel, wired as the Properties window wires it.
-
-        Close leaves pending changes unapplied (the panel's discard).
-        """
-        dialog = QDialog(self)
-        dialog.setWindowTitle(f"Manage Files - {os.path.basename(path)}")
-        dialog.resize(800, 600)
-        layout = QVBoxLayout(dialog)
-
-        panel = GalleryFilesPanel(path, parent_window.queue_manager, dialog)
-        layout.addWidget(panel)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Close
-        )
-        apply_btn = buttons.button(QDialogButtonBox.StandardButton.Apply)
-        apply_btn.setEnabled(False)
-        apply_btn.clicked.connect(panel.apply_changes)
-        panel.pending_changed.connect(apply_btn.setEnabled)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-
-        helper = getattr(parent_window, 'context_menu_helper', None)
-        if helper is not None:
-            panel.cover_requested.connect(lambda file_path: helper.apply_cover(path, file_path))
-            panel.preview_sheet_requested.connect(
-                lambda: helper._delegate_to_main_window('preview_screenshot_sheet', path))
-        if hasattr(parent_window, 'refresh_filter'):
-            panel.changes_applied.connect(parent_window.refresh_filter)
-
-        item = parent_window.queue_manager.get_item(path)
-        if item is not None:
-            panel.set_image_links(list(getattr(item, 'uploaded_images_data', None) or []))
-        panel.load()
-        return dialog, panel
+        from src.gui.gallery_properties_controller import open_gallery_properties
+        main_window = self
+        while main_window and not isinstance(main_window, QMainWindow):
+            main_window = main_window.parent()
+        if main_window is None:
+            log("No main window to open the gallery's Properties window from", level="warning", category="ui")
+            return None
+        return open_gallery_properties(main_window, path, tab, host_id)
 
     def rename_gallery(self, path: str):
         """Handle gallery rename from context menu"""

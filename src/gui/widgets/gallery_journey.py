@@ -72,7 +72,8 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
     ``quiet`` skips the per-upload "Upload Queued" box, for a caller that runs
     several fixes and reports once. Returns True when an action was started,
     False when there was nothing to run (offline images have no fix, a host
-    whose worker isn't running would only queue an upload that never starts).
+    whose worker isn't running would only queue an upload that never starts)
+    or the file host controller didn't queue the upload.
     """
     kind = attention_item.kind
     if kind in ('host_offline', 'host_failed'):
@@ -81,9 +82,9 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
             log(f"Fix skipped: {host_id} isn't running", level="warning", category="ui")
             return False
         display_name = snapshot_row_or_none.display_name if snapshot_row_or_none else get_display_name(host_id)
-        main_window.file_host_controller._queue_file_host_upload(
-            item.path, host_id, display_name, quiet=quiet)
-        return True
+        # False when the controller bailed out (folder missing, host not configured)
+        return bool(main_window.file_host_controller._queue_file_host_upload(
+            item.path, host_id, display_name, quiet=quiet))
 
     if kind == 'gallery_failed':
         method = 'rescan_additive_via_menu' if item.status == 'scan_failed' else 'retry_selected_via_menu'

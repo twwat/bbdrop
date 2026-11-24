@@ -184,3 +184,30 @@ def test_load_snapshot_local_files_use_explorer_order(store_with_gallery):
         open(os.path.join(path, name), 'wb').close()
     snap = load_gallery_snapshot(store, fk, [], {})
     assert [os.path.basename(f) for f in snap.local_files] == ['a.jpg', 'B.jpg', 'img2.jpg', 'img10.jpg']
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("host, gallery_id, checked, expected", [
+    ('imx', 'abc123', True, True),
+    ('imx', 'abc123', False, False),
+    ('imx', '', None, None),          # not created on IMX yet
+    ('turbo', 'abc123', None, None),  # renaming is IMX-only
+])
+def test_load_snapshot_renamed_for_imx_galleries(store_with_gallery, host, gallery_id, checked, expected):
+    """Renamed is read off the GUI thread, only for an IMX gallery that has a gallery id."""
+    from unittest.mock import patch
+    from src.gui.gallery_details import snapshot as snapshot_module
+    store, path, fk = store_with_gallery
+    with patch.object(snapshot_module, 'check_gallery_renamed', return_value=checked) as check:
+        snap = load_gallery_snapshot(store, fk, [], {}, image_host_id=host, gallery_id=gallery_id)
+    assert snap.renamed is expected
+    if expected is None:
+        check.assert_not_called()
+    else:
+        check.assert_called_once_with(gallery_id)
+
+
+@pytest.mark.unit
+def test_snapshot_renamed_defaults_to_unknown(store_with_gallery):
+    store, path, fk = store_with_gallery
+    assert load_gallery_snapshot(store, fk, [], {}).renamed is None

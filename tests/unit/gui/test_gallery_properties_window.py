@@ -1,0 +1,748 @@
+#!/usr/bin/env python3
+"""
+pytest-qt tests for the gallery Properties window and its controller, and for
+every way into it: table double-click, "Properties..." / Manage Files, and the
+File Hosts column icons.
+
+Nothing here reads the real database, uploads, checks a link or logs in: the
+snapshot loader is a fake, the main window's collaborators are spec'd mocks with
+real Qt signals where the controller listens, and the link checker is a fake
+with the real method signatures. Every test force-closes its windows, so no
+window, scanner thread or pool task outlives it.
+"""
+
+import io
+import os
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock, create_autospec, patch
+
+import pytest
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QApplication, QDialog, QMainWindow, QMessageBox, QTableWidgetItem,
+)
+
+from src.gui import gallery_properties_controller as controller_module
+from src.gui.dialogs import gallery_properties_window as window_module
+from src.gui.dialogs.gallery_properties_window import GalleryPropertiesWindow
+from src.gui.file_host_controller import FileHostController
+from src.gui.forum_controller import ForumController
+from src.gui.gallery_details.snapshot import GallerySnapshot, HostRow
+from src.gui.gallery_events import get_gallery_events
+from src.gui.gallery_properties_controller import open_gallery_properties
+from src.gui.gallery_table_controller import GalleryTableController
+from src.gui.progress_tracker import ProgressTracker
+from src.gui.widgets import gallery_files_panel, gallery_journey
+from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
+from src.gui.widgets.gallery_table import GalleryTableWidget
+from src.processing.file_host_worker_manager import FileHostWorkerManager
+from src.processing.file_host_workers import FileHostWorker
+from src.storage.database import QueueStore
+from src.storage.queue_manager import GalleryQueueItem, QueueManager
+from src.utils.forum_signals import get_signal_hub
+
+LOCKED_REASON = "Files can't change while the gallery is uploading"
+
+
+def _write_jpeg(path, size=(32, 24)):
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new('RGB', size, color='red').save(buf, format='JPEG')
+    path.write_bytes(buf.getvalue())
+    return path
+
+
+class _Signals(QObject):
+    """Real signals standing in for the ones the controller connects to."""
+    galleries_removed = pyqtSignal(list)
+    gallery_path_changed = pyqtSignal(str, str)
+    upload_started = pyqtSignal(int, str, str)
+    upload_progress = pyqtSignal(int, str, object, object, float, str)
+    upload_completed = pyqtSignal(int, str, dict, str)
+    upload_failed = pyqtSignal(int, str, str, str)
+    forum_post_changed = pyqtSignal(int)
+    aboutToQuit = pyqtSignal()
+
+
+class FakeChecker(QObject):
+    """SingleLinkChecker's public surface, with its real signatures and signals."""
+    busy_changed = pyqtSignal(bool)
+    refused = pyqtSignal(str, str, str)
+    finished = pyqtSignal(str, dict)
+
+    def is_busy(self):
+        return False
+
+    def can_check_image(self, host_id):
+        return True
+
+    def check(self, gallery_fk, gallery_path, host_type, host_id):
+        return 'started'
+
+
+class FakeMainWindow(QMainWindow):
+    """A real QMainWindow (so the table finds it as its window) whose collaborators are spec'd."""
+
+    def __init__(self, sig):
+        super().__init__()
+        self.sig = sig
+        self.items = {}
+        self.queue_manager = Mock(spec=QueueManager)
+        self.queue_manager.get_item.side_effect = lambda p: self.items.get(os.path.normpath(p))
+        self.queue_manager.galleries_removed = sig.galleries_removed
+        self.queue_manager.gallery_path_changed = sig.gallery_path_changed
+        self.queue_manager.store = Mock(spec=QueueStore)
+
+        self.file_host_manager = Mock(spec=FileHostWorkerManager)
+        for name in ('upload_started', 'upload_progress', 'upload_completed', 'upload_failed'):
+            setattr(self.file_host_manager, name, getattr(sig, name))
+        self.workers = {}
+        self.file_host_manager.get_worker.side_effect = lambda host_id: self.workers.get(host_id)
+
+        self.file_host_controller = create_autospec(FileHostController, instance=True)
+        self.file_host_controller._queue_file_host_upload.return_value = True
+        self.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
+        self._forum_controller = Mock(spec=ForumController)
+        self._forum_controller.forum_post_changed = sig.forum_post_changed
+
+        # The properties panel reads column visibility from the main window's gallery table
+        self.gallery_table = Mock(spec=GalleryTableWidget)
+        self.gallery_table.isColumnHidden.return_value = False
+        self.gallery_table_controller = Mock(spec=GalleryTableController)
+        self.progress_tracker = Mock(spec=ProgressTracker)
+        self.progress_tracker.display_status.side_effect = lambda item: item.status
+        self.set_image_host_for_galleries = create_autospec(
+            GalleryTableController, instance=True).set_image_host_for_galleries
+
+        # What the journey calls (left unspec'd here: the journey's own tests pin them)
+        self.start_single_item = Mock()
+        self.copy_bbcode_to_clipboard = Mock()
+        self.regenerate_bbcode_for_gallery = Mock()
+        self.view_bbcode_files = Mock()
+        self.update_forum_post_from_ui = Mock()
+        self.open_forum_composer = Mock()
+        self.refresh_filter = Mock()
+
+        self.table = GalleryTableWidget()
+        self.setCentralWidget(self.table)
+
+    def add_item(self, item):
+        self.items[os.path.normpath(item.path)] = item
+        return item
+
+    def add_worker(self, host_id):
+        worker = Mock(spec=FileHostWorker)
+        worker.current_db_id = None
+        self.workers[host_id] = worker
+        return worker
+
+    def add_table_row(self, item):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        name = QTableWidgetItem(item.name)
+        name.setData(Qt.ItemDataRole.UserRole, item.path)
+        self.table.setItem(row, GalleryTableWidget.COL_NAME, name)
+        return row
+
+
+class FakeLoader:
+    """Stands in for load_gallery_snapshot: records each call's gallery_fk, can hold a call back."""
+
+    def __init__(self):
+        self.calls = []
+        self.snapshots = {}       # gallery_fk -> snapshot
+        self.per_call = {}        # call number -> snapshot (overrides)
+        self.gates = {}           # call number -> threading.Event to wait on
+        self._lock = threading.Lock()
+
+    def __call__(self, store, gallery_fk, *args, **kwargs):
+        with self._lock:
+            number = len(self.calls)
+            self.calls.append(gallery_fk)
+            gate = self.gates.get(number)
+        if gate is not None:
+            gate.wait(5)
+        if number in self.per_call:
+            return self.per_call[number]
+        return self.snapshots[gallery_fk]
+
+
+def make_row(host_id, display_name, state, **kw):
+    values = dict(host_id=host_id, display_name=display_name, state=state, sent_ts=1100,
+                  checked_ts=1200, download_url=f'https://{host_id}.example/file/abc', error='',
+                  progress=None, file_size=None, part_count=1)
+    values.update(kw)
+    return HostRow(**values)
+
+
+def make_snapshot(item, rows=(), **kw):
+    values = dict(path=item.path, gallery_fk=item.db_id, host_rows=list(rows), image_scan=None,
+                  images=[], local_files=[], forum_posts=[], destinations=[])
+    values.update(kw)
+    return GallerySnapshot(**values)
+
+
+@pytest.fixture
+def env(qtbot, tmp_path):
+    sig = _Signals()
+    mw = FakeMainWindow(sig)
+    qtbot.addWidget(mw)
+    loader = FakeLoader()
+    fake_app = SimpleNamespace(instance=lambda: SimpleNamespace(aboutToQuit=sig.aboutToQuit))
+
+    def add_gallery(name='Summer', db_id=7, status='completed', rows=(), files=0, **kw):
+        folder = tmp_path / name
+        folder.mkdir(exist_ok=True)
+        for i in range(files):
+            _write_jpeg(folder / f"img{i}.jpg")
+        item = GalleryQueueItem(path=os.path.normpath(str(folder)), name=name, status=status,
+                                db_id=db_id, total_images=files, uploaded_images=files,
+                                image_host_id='imx', gallery_id='', finished_time=1000.0, **kw)
+        mw.add_item(item)
+        loader.snapshots[db_id] = make_snapshot(item, rows)
+        return item
+
+    def wait_loaded(window):
+        qtbot.waitUntil(lambda: window.snapshot is not None, timeout=5000)
+
+    with patch.object(window_module, 'load_gallery_snapshot', loader), \
+            patch.object(controller_module, 'QApplication', fake_app), \
+            patch.object(gallery_journey, 'get_single_link_checker', return_value=FakeChecker()), \
+            patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("[b]x[/b]", 'database')):
+        yield SimpleNamespace(mw=mw, sig=sig, loader=loader, add_gallery=add_gallery,
+                              wait_loaded=wait_loaded, tmp_path=tmp_path)
+        for gate in loader.gates.values():
+            gate.set()
+        controller = getattr(mw, '_gallery_properties_controller', None)
+        if controller is not None:
+            controller.shutdown()
+
+
+def controller_of(env):
+    return env.mw._gallery_properties_controller
+
+
+def open_windows(env):
+    controller = getattr(env.mw, '_gallery_properties_controller', None)
+    return [] if controller is None else controller.windows()
+
+
+def double_click_cell(qtbot, table, row, column):
+    """What the platform delivers for a double-click: click, press, then the double-click event."""
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+    index = table.model().index(row, column)
+    table.scrollTo(index)
+    pos = table.visualRect(index).center()
+    viewport = table.viewport()
+    qtbot.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=pos)
+    qtbot.mousePress(viewport, Qt.MouseButton.LeftButton, pos=pos)
+    event = QMouseEvent(QMouseEvent.Type.MouseButtonDblClick, QPointF(pos),
+                        QPointF(viewport.mapToGlobal(pos)), Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(viewport, event)
+    qtbot.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=pos)
+
+
+# ------------------------------------------------------------------ entry points
+
+class TestDoubleClick:
+    @pytest.mark.parametrize("status", ['ready', 'completed', 'failed', 'uploading'])
+    def test_double_click_opens_window_for_any_status(self, qtbot, env, status):
+        item = env.add_gallery(status=status)
+        row = env.mw.add_table_row(item)
+        env.mw.show()
+
+        double_click_cell(qtbot, env.mw.table, row, GalleryTableWidget.COL_NAME)
+
+        window = controller_of(env).window_for(item.path)
+        assert isinstance(window, GalleryPropertiesWindow)
+        assert window.isVisible()
+        assert window.windowTitle() == item.name
+        # Double-click no longer starts an upload or opens the BBCode viewer
+        env.mw.start_single_item.assert_not_called()
+        env.mw.view_bbcode_files.assert_not_called()
+
+    def test_double_click_custom_cell_edits_not_opens(self, qtbot, env):
+        item = env.add_gallery()
+        row = env.mw.add_table_row(item)
+        table = env.mw.table
+        table.setColumnHidden(GalleryTableWidget.COL_CUSTOM1, False)
+        table.setItem(row, GalleryTableWidget.COL_CUSTOM1, QTableWidgetItem("note"))
+        env.mw.show()
+
+        double_click_cell(qtbot, table, row, GalleryTableWidget.COL_CUSTOM1)
+
+        assert open_windows(env) == []
+        assert table.state() == QAbstractItemView.State.EditingState
+
+    def test_manage_gallery_files_alias_opens_files_tab(self, env):
+        item = env.add_gallery(status='failed')
+        env.mw.add_table_row(item)
+
+        env.mw.table.manage_gallery_files(item.path)
+
+        window = controller_of(env).window_for(item.path)
+        assert window is not None
+        assert window.current_tab() == 'files'
+
+    def test_properties_menu_target_exists_on_the_table(self, env):
+        """The menu's "Properties..." delegates 'open_gallery_properties' (path) to the table."""
+        item = env.add_gallery()
+        env.mw.table.open_gallery_properties(item.path)
+        window = controller_of(env).window_for(item.path)
+        assert window is not None and window.current_tab() == 'overview'
+
+    def test_unknown_path_opens_nothing(self, env):
+        assert open_gallery_properties(env.mw, os.path.join(str(env.tmp_path), 'nope')) is None
+
+
+class TestHostIcons:
+    def test_host_icon_click_opens_window_at_host(self, env):
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'online')])
+        fhc = FileHostController(env.mw)
+
+        with patch.object(QDialog, 'exec') as dialog_exec, \
+                patch.object(GalleryPropertiesWindow, 'focus_host', autospec=True) as focus:
+            fhc._on_file_host_icon_clicked(item.path, 'keep2share')
+
+        window = controller_of(env).window_for(item.path)
+        focus.assert_called_once_with(window, 'keep2share')
+        dialog_exec.assert_not_called()
+        dialogs = [w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()]
+        assert dialogs == [window]
+
+    def test_host_icon_double_click_same_as_click(self, qtbot, env):
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')])
+        env.mw.add_table_row(item)
+        fhc = FileHostController(env.mw)
+
+        with patch.object(fhc, '_queue_file_host_upload') as queue:
+            # What Qt delivers for a double-click on an icon: the click, the
+            # table's double-click, then the delegate's double-click.
+            fhc._on_file_host_icon_clicked(item.path, 'keep2share')
+            env.mw.table.open_gallery_properties(item.path)
+            fhc._on_file_host_icon_double_clicked(item.path, 'keep2share')
+
+            window = controller_of(env).window_for(item.path)
+            env.wait_loaded(window)
+            qtbot.waitUntil(
+                lambda: window.journey.host_row('keep2share').property('focused') == 'true', timeout=3000)
+        queue.assert_not_called()
+        assert window.current_tab() == 'overview'
+        assert len(open_windows(env)) == 1
+
+
+# ------------------------------------------------------------- one per gallery
+
+class TestOnePerGallery:
+    def test_same_gallery_brings_existing_window_to_front(self, env):
+        item = env.add_gallery()
+        first = open_gallery_properties(env.mw, item.path)
+        second = open_gallery_properties(env.mw, item.path, 'files')
+        assert first is second
+        assert open_windows(env) == [first]
+        assert second.current_tab() == 'files'
+
+    def test_two_galleries_two_windows(self, env):
+        a = env.add_gallery('A', db_id=7)
+        b = env.add_gallery('B', db_id=8)
+        wa = open_gallery_properties(env.mw, a.path)
+        wb = open_gallery_properties(env.mw, b.path)
+        assert wa is not wb
+        assert sorted(w.windowTitle() for w in open_windows(env)) == ['A', 'B']
+
+    def test_window_is_non_modal_and_deletes_on_close(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        assert not window.isModal()
+        assert window.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+
+# ---------------------------------------------------------------- live updates
+
+class TestRouting:
+    def test_progress_for_other_gallery_ignored(self, env):
+        item = env.add_gallery()
+        other = os.path.join(str(env.tmp_path), 'Other')
+        window = open_gallery_properties(env.mw, item.path)
+
+        with patch.object(window.journey, 'set_progress') as progress, \
+                patch.object(window.journey, 'set_host_progress') as host_progress:
+            get_gallery_events().gallery_progress.emit(other, 3, 10)
+            env.sig.upload_progress.emit(99, 'keep2share', 1, 2, 3.0, other)
+            progress.assert_not_called()
+            host_progress.assert_not_called()
+
+            get_gallery_events().gallery_progress.emit(item.path, 3, 10)
+            env.sig.upload_progress.emit(item.db_id, 'keep2share', 1, 2, 3.0, '')
+        progress.assert_called_once_with(3, 10)
+        host_progress.assert_called_once_with('keep2share', 1, 2, 3.0)
+
+    def test_host_upload_events_reload_by_db_id_or_path(self, qtbot, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        before = len(env.loader.calls)
+        env.sig.upload_completed.emit(item.db_id, 'keep2share', {}, '')
+        qtbot.waitUntil(lambda: len(env.loader.calls) == before + 1, timeout=3000)
+        env.sig.upload_failed.emit(0, 'keep2share', 'boom', item.path)
+        qtbot.waitUntil(lambda: len(env.loader.calls) == before + 2, timeout=3000)
+
+    def test_removed_gallery_closes_window(self, qtbot, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        with qtbot.waitSignal(window.closed, timeout=3000):
+            env.sig.galleries_removed.emit([item.db_id])
+        assert controller_of(env).window_for(item.path) is None
+
+    def test_removed_other_gallery_keeps_window(self, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.sig.galleries_removed.emit([item.db_id + 100])
+        assert controller_of(env).window_for(item.path) is window
+        assert window.isVisible()
+
+    def test_removed_gallery_with_pending_changes_discards_and_writes_nothing(self, qtbot, env):
+        item = env.add_gallery(status='ready', files=2)
+        outside = _write_jpeg(env.tmp_path / 'new.jpg')
+        window = open_gallery_properties(env.mw, item.path)
+        window.select_tab('files')
+        panel = window.files_panel
+        panel.add_paths([str(outside)])
+        assert panel.has_pending_changes()
+        before = sorted(os.listdir(item.path))
+
+        with patch.object(gallery_files_panel, 'copy_files_into_gallery') as copy, \
+                patch.object(gallery_files_panel.QFile, 'moveToTrash') as trash, \
+                patch.object(QMessageBox, 'question') as question, \
+                qtbot.waitSignal(window.closed, timeout=3000):
+            env.sig.galleries_removed.emit([item.db_id])
+
+        copy.assert_not_called()
+        trash.assert_not_called()
+        question.assert_not_called()
+        env.mw.queue_manager.rescan_gallery_additive.assert_not_called()
+        assert sorted(os.listdir(item.path)) == before
+        assert controller_of(env).window_for(item.path) is None
+
+    def test_relocated_gallery_reloads_and_keeps_working(self, qtbot, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        env.loader.calls.clear()
+        new_path = os.path.join(str(env.tmp_path), 'Moved')
+
+        env.sig.gallery_path_changed.emit(item.path, new_path)
+
+        qtbot.waitUntil(lambda: env.loader.calls == [item.db_id], timeout=3000)
+        # The queue doesn't know the gallery by its new path, so the key stays
+        assert controller_of(env).window_for(item.path) is window
+        assert window.isVisible()
+
+    def test_relocated_gallery_rekeys_when_the_queue_knows_the_new_path(self, qtbot, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        new_path = os.path.normpath(os.path.join(str(env.tmp_path), 'Moved'))
+        moved = GalleryQueueItem(path=new_path, name=item.name, status=item.status, db_id=item.db_id)
+        env.mw.add_item(moved)
+
+        env.sig.gallery_path_changed.emit(item.path, new_path)
+
+        assert controller_of(env).window_for(new_path) is window
+        assert window.gallery_path == new_path
+
+    def test_bbcode_regenerated_reloads_matching_window(self, qtbot, env):
+        a = env.add_gallery('A', db_id=7)
+        b = env.add_gallery('B', db_id=8)
+        wa = open_gallery_properties(env.mw, a.path)
+        wb = open_gallery_properties(env.mw, b.path)
+        env.wait_loaded(wa)
+        env.wait_loaded(wb)
+        env.loader.calls.clear()
+
+        get_signal_hub().bbcode_regenerated.emit(7, 'template_edit')
+
+        qtbot.waitUntil(lambda: env.loader.calls == [7], timeout=3000)
+        qtbot.wait(300)
+        assert env.loader.calls == [7]
+
+    def test_forum_post_changed_reloads_every_window(self, qtbot, env):
+        wa = open_gallery_properties(env.mw, env.add_gallery('A', db_id=7).path)
+        wb = open_gallery_properties(env.mw, env.add_gallery('B', db_id=8).path)
+        env.wait_loaded(wa)
+        env.wait_loaded(wb)
+        env.loader.calls.clear()
+        env.sig.forum_post_changed.emit(3)
+        qtbot.waitUntil(lambda: sorted(env.loader.calls) == [7, 8], timeout=3000)
+
+    def test_scan_results_for_everyone_reload_every_window(self, qtbot, env):
+        wa = open_gallery_properties(env.mw, env.add_gallery('A', db_id=7).path)
+        wb = open_gallery_properties(env.mw, env.add_gallery('B', db_id=8).path)
+        env.wait_loaded(wa)
+        env.wait_loaded(wb)
+        env.loader.calls.clear()
+        get_gallery_events().scan_results_changed.emit('')
+        qtbot.waitUntil(lambda: sorted(env.loader.calls) == [7, 8], timeout=3000)
+
+    def test_reloads_are_debounced(self, qtbot, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        env.loader.calls.clear()
+        for _ in range(5):
+            get_gallery_events().gallery_changed.emit(item.path)
+        qtbot.waitUntil(lambda: env.loader.calls == [item.db_id], timeout=3000)
+        qtbot.wait(300)
+        assert env.loader.calls == [item.db_id]
+
+    def test_stale_snapshot_dropped(self, qtbot, env):
+        item = env.add_gallery()
+        older = make_snapshot(item, [make_row('keep2share', 'Keep2Share', 'offline')])
+        newer = make_snapshot(item, [make_row('keep2share', 'Keep2Share', 'online')])
+        env.loader.per_call = {1: older, 2: newer}
+        env.loader.gates[1] = threading.Event()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+
+        window.reload_snapshot()
+        qtbot.waitUntil(lambda: len(env.loader.calls) == 2, timeout=3000)  # the older one is held
+        window.reload_snapshot()
+        qtbot.waitUntil(lambda: window.snapshot is newer, timeout=3000)
+
+        env.loader.gates[1].set()  # the older load finishes last
+        qtbot.waitUntil(lambda: window.pending_loads() == 0, timeout=3000)
+        qtbot.wait(50)
+        assert window.snapshot is newer
+
+    def test_app_quit_force_closes_windows(self, qtbot, env):
+        a = env.add_gallery('A', db_id=7, status='ready', files=1)
+        wa = open_gallery_properties(env.mw, a.path)
+        wb = open_gallery_properties(env.mw, env.add_gallery('B', db_id=8).path)
+        wa.select_tab('files')
+        wa.files_panel.add_paths([str(_write_jpeg(env.tmp_path / 'extra.jpg'))])
+
+        with patch.object(QMessageBox, 'question') as question, \
+                qtbot.waitSignals([wa.closed, wb.closed], timeout=3000):
+            env.sig.aboutToQuit.emit()
+        question.assert_not_called()
+        assert open_windows(env) == []
+
+
+# ------------------------------------------------------------------- the window
+
+class TestWindow:
+    def test_tabs_and_layout(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        assert window.tab_names() == ["Overview", "Files"]
+        # 800x600 unless the contents need more (the offscreen platform's stand-in font is wide)
+        least = window.minimumSizeHint()
+        assert (window.width(), window.height()) == (max(800, least.width()), max(600, least.height()))
+
+    def test_files_tab_loads_lazily(self, qtbot, env):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        panel = window.files_panel
+        assert panel.scanner is None
+        assert panel.file_list.topLevelItemCount() == 0
+
+        window.select_tab('files')
+
+        assert panel.file_list.topLevelItemCount() == 1
+        assert panel.scanner is not None
+
+    def test_files_tab_loads_when_its_tab_is_clicked(self, env):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        window.tabs.setCurrentIndex(1)
+        assert window.files_panel.file_list.topLevelItemCount() == 1
+
+    def test_show_files_requests_open_the_files_tab(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        window.properties_panel.show_files_requested.emit()
+        assert window.current_tab() == 'files'
+        window.select_tab('overview')
+        window.journey.show_files_requested.emit()
+        assert window.current_tab() == 'files'
+
+    def test_offline_images_link_selects_them_in_files(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        with patch.object(window.files_panel, 'select_offline') as select_offline:
+            window.attention_bar.show_offline_images_requested.emit()
+        assert window.current_tab() == 'files'
+        select_offline.assert_called_once_with()
+
+    def test_files_panel_signals_reach_the_existing_paths(self, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        cover = os.path.join(item.path, 'img0.jpg')
+        window.files_panel.cover_requested.emit(cover)
+        env.mw.context_menu_helper.apply_cover.assert_called_once_with(item.path, cover)
+        window.files_panel.preview_sheet_requested.emit()
+        env.mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
+            'preview_screenshot_sheet', item.path)
+
+    def test_snapshot_reaches_every_part(self, env):
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')])
+        snap = env.loader.snapshots[item.db_id]
+        snap.renamed = True
+        snap.local_files = [os.path.join(item.path, 'a.jpg')]
+        window = open_gallery_properties(env.mw, item.path)
+        with patch.object(window.properties_panel, 'set_renamed') as panel_renamed, \
+                patch.object(window.properties_panel, 'set_thumbnail_sources') as sources, \
+                patch.object(window.journey, 'set_renamed') as journey_renamed:
+            env.wait_loaded(window)
+        panel_renamed.assert_called_with(True)
+        journey_renamed.assert_called_with(True)
+        sources.assert_called_with(snap.local_files)
+        assert window.journey.host_ids() == ['keep2share']
+        assert window.attention_bar.isVisibleTo(window)
+        assert window.attention_bar.fix_button.text() == "Reupload to Keep2Share"
+
+    @pytest.mark.parametrize("status", ['uploading', 'queued'])
+    def test_files_locked_while_uploading(self, env, status):
+        item = env.add_gallery(status=status, files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        window.select_tab('files')
+        assert not window.files_panel.add_btn.isEnabled()
+        assert window.files_panel.add_btn.toolTip() == LOCKED_REASON
+
+        item.status = 'ready'
+        get_gallery_events().gallery_changed.emit(item.path)
+        assert window.files_panel.add_btn.isEnabled()
+
+    def test_ellipsis_menu_is_window_mode(self, env):
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        window.more_button.click()
+        env.mw.context_menu_helper.create_context_menu.assert_called_once_with(
+            None, [item.path], for_window=True)
+
+    def test_geometry_is_saved_on_close(self, qtbot, env):
+        from PyQt6.QtCore import QSettings
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        least = window.minimumSizeHint()
+        # Restoring clamps to the screen, and the offscreen screen is small: change the height
+        wanted = (least.width(), least.height() + 140)
+        assert wanted[1] != 600
+        window.resize(*wanted)
+        with qtbot.waitSignal(window.closed, timeout=3000):
+            window.close()
+        assert QSettings("BBDropUploader", "BBDropGUI").value("GalleryPropertiesWindow/geometry") is not None
+
+        again = open_gallery_properties(env.mw, item.path)
+        assert (again.width(), again.height()) == wanted
+
+
+class TestClosing:
+    def _pending(self, env):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        window.select_tab('files')
+        window.files_panel.add_paths([str(_write_jpeg(env.tmp_path / 'extra.jpg'))])
+        assert window.files_panel.has_pending_changes()
+        return item, window
+
+    def test_close_with_pending_changes_cancel_keeps_open(self, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as q:
+            assert window.close() is False
+        assert "Apply changes to the files before closing?" in q.call_args.args[2]
+        assert window.isVisible()
+        assert window.files_panel.has_pending_changes()
+        assert controller_of(env).window_for(item.path) is window
+
+    def test_escape_with_pending_changes_asks_too(self, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as q:
+            window.reject()
+        q.assert_called_once()
+        assert window.isVisible()
+
+    def test_close_with_pending_changes_discard_closes_without_writing(self, qtbot, env):
+        item, window = self._pending(env)
+        before = sorted(os.listdir(item.path))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard), \
+                patch.object(window.files_panel, 'shutdown', wraps=window.files_panel.shutdown) as shutdown, \
+                qtbot.waitSignal(window.closed, timeout=3000):
+            window.close()
+        shutdown.assert_called()
+        assert sorted(os.listdir(item.path)) == before
+        env.mw.queue_manager.rescan_gallery_additive.assert_not_called()
+
+    def test_close_with_pending_changes_apply_applies(self, qtbot, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Apply), \
+                qtbot.waitSignal(window.closed, timeout=3000):
+            window.close()
+        assert 'extra.jpg' in os.listdir(item.path)
+        env.mw.queue_manager.rescan_gallery_additive.assert_called_once_with(item.path)
+
+    def test_close_without_changes_does_not_ask(self, qtbot, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        with patch.object(QMessageBox, 'question') as q, qtbot.waitSignal(window.closed, timeout=3000):
+            window.close()
+        q.assert_not_called()
+
+    def test_apply_bar_follows_pending_changes(self, env):
+        item, window = self._pending(env)
+        assert window.apply_bar.isVisibleTo(window)
+        window.discard_button.click()
+        assert not window.files_panel.has_pending_changes()
+        assert not window.apply_bar.isVisibleTo(window)
+
+
+# ------------------------------------------------------------------------ fixes
+
+class TestFixes:
+    def _two_problems(self, env):
+        rows = [make_row('keep2share', 'Keep2Share', 'offline', file_size=417_438_106),
+                make_row('filejoker', 'FileJoker', 'failed', error='timeout')]
+        item = env.add_gallery(rows=rows)
+        env.mw.add_worker('keep2share')
+        env.mw.add_worker('filejoker')
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        return item, window
+
+    def test_fix_many_asks_first_and_lists_each_action(self, env):
+        item, window = self._two_problems(env)
+        queue = env.mw.file_host_controller._queue_file_host_upload
+        assert window.attention_bar.fix_button.text() == "Fix 2"
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as q:
+            window.attention_bar.fix_button.click()
+        text = q.call_args.args[2]
+        assert q.call_args.args[1] == "Run these fixes?"
+        assert "Reupload to Keep2Share (398.1 MiB)" in text
+        assert "Retry FileJoker" in text
+        queue.assert_not_called()
+
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            window.attention_bar.fix_button.click()
+        assert sorted(c.args[1] for c in queue.call_args_list) == ['filejoker', 'keep2share']
+        assert all(c.kwargs['quiet'] is True for c in queue.call_args_list)
+        assert env.mw.statusBar().currentMessage() == "Queued 2 fixes"
+
+    def test_fix_many_reports_what_could_not_run(self, env):
+        item, window = self._two_problems(env)
+        queue = env.mw.file_host_controller._queue_file_host_upload
+        queue.side_effect = lambda path, host, name, quiet=False: host == 'keep2share'
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            window.attention_bar.fix_button.click()
+        assert env.mw.statusBar().currentMessage() == "Queued 1 fix. Couldn't run: Retry FileJoker"
+
+    def test_fix_one_runs_without_confirmation(self, env):
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline', file_size=1024)])
+        env.mw.add_worker('keep2share')
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        assert window.attention_bar.fix_button.text() == "Reupload to Keep2Share"
+
+        with patch.object(QMessageBox, 'question') as q:
+            window.attention_bar.fix_button.click()
+        q.assert_not_called()
+        env.mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'keep2share', 'Keep2Share', quiet=False)

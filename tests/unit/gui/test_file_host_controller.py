@@ -3,6 +3,8 @@
 Unit tests for FileHostController - file host upload operations.
 """
 
+from contextlib import contextmanager
+
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 
@@ -550,3 +552,108 @@ class TestRefreshFileHostWidgetsErrorHandling:
                 if 'Failed to load' in str(call[0])
             )
             assert error_log_found, f"Expected log call with level='error', got: {log_calls}"
+
+
+class TestFileHostIconsOpenTheGalleryWindow:
+    """A File Hosts icon opens the gallery's Properties window at that host (no ad-hoc dialog)."""
+
+    @pytest.fixture
+    def controller(self):
+        return FileHostController(Mock())
+
+    def test_click_opens_the_window_at_the_host(self, controller):
+        with patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window:
+            controller._on_file_host_icon_clicked('/g/summer', 'keep2share')
+        open_window.assert_called_once_with(controller._main_window, '/g/summer', 'overview', 'keep2share')
+
+    def test_click_reads_nothing_and_queues_nothing(self, controller):
+        with patch('src.gui.gallery_properties_controller.open_gallery_properties'), \
+                patch.object(controller, '_queue_file_host_upload') as queue:
+            controller._on_file_host_icon_clicked('/g/summer', 'keep2share')
+        queue.assert_not_called()
+        controller._main_window.queue_manager.store.get_file_host_uploads.assert_not_called()
+
+    def test_double_click_is_the_same_as_a_click(self, controller):
+        with patch('src.gui.gallery_properties_controller.open_gallery_properties') as open_window, \
+                patch.object(controller, '_queue_file_host_upload') as queue:
+            controller._on_file_host_icon_double_clicked('/g/summer', 'keep2share')
+        open_window.assert_called_once_with(controller._main_window, '/g/summer', 'overview', 'keep2share')
+        queue.assert_not_called()
+
+
+class TestRelocationTellsOpenWindows:
+    """After the database row moves, QueueManager.gallery_path_changed(old, new) is emitted."""
+
+    @pytest.fixture
+    def main_window(self, qtbot):
+        from PyQt6.QtWidgets import QMainWindow
+        from src.storage.database import QueueStore
+        from src.storage.queue_manager import QueueManager
+        mw = QMainWindow()
+        qtbot.addWidget(mw)
+        mw.queue_manager = Mock(spec=QueueManager)
+        mw.queue_manager.store = Mock(spec=QueueStore)
+        mw.queue_manager.store.update_gallery_path.return_value = True
+        mw.queue_manager.store.get_galleries_by_parent_folder.return_value = []
+        mw._rebuild_path_mappings = Mock()
+        mw._initialize_table_from_queue = Mock()
+        return mw
+
+    @staticmethod
+    @contextmanager
+    def _user_browses_to(new_path):
+        """The "folder not found" box answers Browse... and the folder picker returns new_path."""
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        real_add = QMessageBox.addButton
+        buttons = []
+
+        def add_button(self, *args):
+            button = real_add(self, *args)
+            buttons.append(button)  # "Browse..." is added first
+            return button
+
+        with patch.object(QMessageBox, 'addButton', add_button), \
+                patch.object(QMessageBox, 'clickedButton', lambda self: buttons[0]), \
+                patch.object(QFileDialog, 'getExistingDirectory', return_value=str(new_path)):
+            yield
+
+    def test_relocating_a_missing_folder_emits(self, main_window, tmp_path):
+        controller = FileHostController(main_window)
+        old = str(tmp_path / 'gone' / 'summer')
+        new = tmp_path / 'found' / 'summer'
+        new.mkdir(parents=True)
+
+        with self._user_browses_to(new):
+            result = controller._handle_missing_gallery_folder(old, 'keep2share')
+
+        assert result == str(new)
+        main_window.queue_manager.gallery_path_changed.emit.assert_called_once_with(old, str(new))
+
+    def test_failed_relocation_emits_nothing(self, main_window, tmp_path):
+        main_window.queue_manager.store.update_gallery_path.return_value = False
+        controller = FileHostController(main_window)
+        new = tmp_path / 'found' / 'summer'
+        new.mkdir(parents=True)
+
+        with self._user_browses_to(new):
+            controller._handle_missing_gallery_folder(str(tmp_path / 'gone' / 'summer'), 'keep2share')
+
+        main_window.queue_manager.gallery_path_changed.emit.assert_not_called()
+
+    def test_relocating_siblings_emits_for_each(self, main_window, tmp_path):
+        from PyQt6.QtWidgets import QDialog
+        old_parent = tmp_path / 'gone'
+        new_parent = tmp_path / 'found'
+        for name in ('a', 'b'):
+            (new_parent / name).mkdir(parents=True)
+        main_window.queue_manager.store.get_galleries_by_parent_folder.return_value = [
+            {'path': str(old_parent / 'a'), 'name': 'a'},
+            {'path': str(old_parent / 'b'), 'name': 'b'},
+        ]
+        controller = FileHostController(main_window)
+        with patch.object(QDialog, 'exec', return_value=QDialog.DialogCode.Accepted):
+            controller._check_sibling_galleries(str(old_parent), str(new_parent), str(old_parent / 'x'))
+
+        emitted = [c.args for c in main_window.queue_manager.gallery_path_changed.emit.call_args_list]
+        assert emitted == [(str(old_parent / 'a'), str(new_parent / 'a')),
+                           (str(old_parent / 'b'), str(new_parent / 'b'))]

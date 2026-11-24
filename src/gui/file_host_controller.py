@@ -1,7 +1,8 @@
 """File host upload controller for BBDrop GUI.
 
-Handles all file host upload operations: triggering uploads, managing icons,
-showing detail dialogs, handling missing folders, and sibling gallery detection.
+Handles all file host upload operations: triggering uploads, managing icons
+(a click opens the gallery's Properties window at that host), handling missing
+folders, and sibling gallery detection.
 """
 
 import os
@@ -144,117 +145,11 @@ class FileHostController(QObject):
             return False
 
     def _on_file_host_icon_clicked(self, gallery_path: str, host_name: str):
-        """Handle file host icon click — show details dialog with actions."""
-        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QApplication
-        from PyQt6.QtCore import Qt
-        from src.core.host_registry import get_display_name
-        from datetime import datetime
-
-        log(f"File host icon clicked: {host_name} for {os.path.basename(gallery_path)}", level="debug", category="file_hosts")
-
-        try:
-            uploads = self._main_window.queue_manager.store.get_file_host_uploads(gallery_path)
-            upload = next((u for u in uploads if u['host_name'] == host_name), None)
-        except Exception as e:
-            log(f"Error loading upload data: {e}", level="error", category="file_hosts")
-            return
-
-        display_name = get_display_name(host_name)
-
-        # If not yet uploaded, queue upload directly
-        if not upload or upload['status'] not in ('completed', 'failed'):
-            if not upload:
-                self._queue_file_host_upload(gallery_path, host_name, display_name)
-            return
-
-        # Build details dialog
-        dlg = QDialog(self._main_window)
-        dlg.setWindowTitle(f"{display_name} — {os.path.basename(gallery_path)}")
-        dlg.setMinimumWidth(550)
-        layout = QVBoxLayout(dlg)
-
-        # Status info
-        status = upload.get('status', 'unknown')
-        download_url = upload.get('download_url', '')
-
-        # Upload date
-        finished_ts = upload.get('finished_ts')
-        if finished_ts:
-            try:
-                upload_date = datetime.fromtimestamp(int(finished_ts)).strftime('%Y-%m-%d %H:%M')
-            except (ValueError, OSError):
-                upload_date = 'Unknown'
-        else:
-            upload_date = 'Unknown'
-
-        # Scan status
-        scan_data = getattr(self._main_window, '_scan_status_cache', {}).get((gallery_path, host_name))
-        if scan_data:
-            checked_ts = scan_data.get('checked_ts')
-            try:
-                checked_date = datetime.fromtimestamp(int(checked_ts)).strftime('%Y-%m-%d %H:%M')
-            except (ValueError, OSError):
-                checked_date = 'Unknown'
-            online_status = scan_data.get('status', 'unknown').title()
-        else:
-            checked_date = 'Never'
-            online_status = 'Unknown'
-
-        # Info labels
-        info_text = f"<b>Status:</b> {status.title()}<br>"
-        info_text += f"<b>Uploaded:</b> {upload_date}<br>"
-        info_text += f"<b>Last checked:</b> {checked_date}<br>"
-        info_text += f"<b>Online status:</b> {online_status}"
-        info_label = QLabel(info_text)
-        info_label.setTextFormat(Qt.TextFormat.RichText)
-        layout.addWidget(info_label)
-
-        # Download link (selectable)
-        if download_url:
-            link_label = QLabel(download_url)
-            link_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            link_label.setWordWrap(False)
-            layout.addWidget(link_label)
-
-        # Error message for failed uploads
-        if status == 'failed':
-            error_msg = upload.get('error_message', 'Unknown error')
-            error_label = QLabel(f"<b>Error:</b> {error_msg}")
-            error_label.setTextFormat(Qt.TextFormat.RichText)
-            error_label.setWordWrap(True)
-            layout.addWidget(error_label)
-
-        # Action buttons
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-
-        if download_url:
-            copy_btn = QPushButton("Copy Link")
-            copy_btn.clicked.connect(lambda: (
-                QApplication.clipboard().setText(download_url),
-                log(f"Copied {host_name} link to clipboard", level="info", category="file_hosts"),
-                dlg.accept()
-            ))
-            btn_layout.addWidget(copy_btn)
-
-        check_btn = QPushButton("Check Status")
-        check_btn.clicked.connect(lambda: self._live_check_file_host(
-            gallery_path, host_name, display_name, dlg))
-        btn_layout.addWidget(check_btn)
-
-        reupload_btn = QPushButton("Reupload")
-        reupload_btn.clicked.connect(lambda: (
-            self._queue_file_host_upload(gallery_path, host_name, display_name),
-            dlg.accept()
-        ))
-        btn_layout.addWidget(reupload_btn)
-
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(dlg.reject)
-        btn_layout.addWidget(close_btn)
-
-        layout.addLayout(btn_layout)
-        dlg.exec()
+        """A File Hosts icon: open the gallery's Properties window at that host's row."""
+        from src.gui.gallery_properties_controller import open_gallery_properties
+        log(f"File host icon clicked: {host_name} for {os.path.basename(gallery_path)}",
+            level="debug", category="file_hosts")
+        open_gallery_properties(self._main_window, gallery_path, 'overview', host_name)
 
     def _queue_file_host_upload(self, gallery_path: str, host_name: str, display_name: str,
                                 quiet: bool = False) -> bool:
@@ -427,6 +322,7 @@ class FileHostController(QObject):
 
                 if success:
                     log(f"User relocated gallery: {gallery_path} -> {new_path}", level="info", category="file_hosts")
+                    self._main_window.queue_manager.gallery_path_changed.emit(gallery_path, new_path)
 
                     # Rebuild table from queue since gallery path changed in DB
                     self._main_window._rebuild_path_mappings()
@@ -522,6 +418,7 @@ class FileHostController(QObject):
                     old_path, new_path = cb.property("paths")
                     if self._main_window.queue_manager.store.update_gallery_path(old_path, new_path):
                         updated += 1
+                        self._main_window.queue_manager.gallery_path_changed.emit(old_path, new_path)
 
             if updated > 0:
                 log(f"Batch relocated {updated} sibling galleries", level="info", category="file_hosts")
@@ -616,10 +513,8 @@ class FileHostController(QObject):
         menu.exec(global_pos)
 
     def _on_file_host_icon_double_clicked(self, gallery_path: str, host_name: str):
-        """Double-click on file host icon triggers reupload directly."""
-        from src.core.host_registry import get_display_name
-        display_name = get_display_name(host_name)
-        self._queue_file_host_upload(gallery_path, host_name, display_name)
+        """Same as a click: a double-click also delivers the click, so it can't mean "reupload"."""
+        self._on_file_host_icon_clicked(gallery_path, host_name)
 
     def _handle_file_host_click(self, path: str, host_name: str) -> None:
         """Handle file host icon clicks from delegate.
