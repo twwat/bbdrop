@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - A sibling's missing MD5 is fetched before a hash copy gives up
 - **Checked database backups**: Backups use SQLite's own backup function and are verified. The database is upgraded before the main window opens; if the upgrade fails, the database is left unchanged, BBDrop warns once, starts normally and tries again at the next start
 - **New app icons**: Blue drop for bbdrop.exe and the splash screen, green drop for bbdrop-cli.exe
+- **Gallery Properties window**: Double-click a gallery, choose **Properties...**, or click one of its File Hosts icons to open one window with everything about that gallery
+  - **Overview**: the gallery's values from the table, hidden columns too, editable template, image host and custom fields, the cover and thumbnails, and the gallery's steps from images to forum post, each with its own actions: upload, retry or reupload to a host, check its links, copy any link in full, copy or regenerate the BBCode, post or update the forum post
+  - A bar at the top lists what needs attention (an offline or failed host, a failed gallery, an out-of-date post, offline images) with a button to fix it; several fixes are listed and confirmed first
+  - **Files**: the old Manage Files dialog, with online status and links per image, **Select Offline**, and a preview side panel. Changes wait for **Apply**; removed files go to the Recycle Bin
+  - **Check Online Status** on a file host now checks that gallery's link on that host
 
 ### Changed
 - **Log redesign**: Every entry is one line, in the log file and in every view
@@ -28,9 +33,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Storage bar label**: Shortens to fit a narrow column ("49.9 GiB Free", "49.9 GiB", "49.9 G") instead of being cut off at both ends
 - **Quick settings**: The **File Mgr** button is gone; the **Files** button opens the same File Manager
 - **Gallery numbers**: Each gallery's number comes from the database and is never reused
+- **Double-click a gallery**: Opens its Properties window instead of the BBCode viewer or starting the upload. BBCode is still in the right-click menu, Ctrl+C and the window
+- **Manage Files** is now **Properties...** in the right-click menu, and shows for videos too
+- **File Hosts icons**: A click or double-click opens the gallery's Properties window at that host; a double-click no longer starts a reupload
+- **Files dropped on a gallery row** never replace a file with the same name; BBDrop says which files it skipped
 
 ### Fixed
 - **Filedot and Katfile domain moves**: Logins and file manager links follow the sites to their new domains (and back again)
+- **Domain move announced on every start**: A site's move to a new domain is logged once, at debug level
 - **FileJoker login refused with 503**: A login FileJoker answered with its captcha page used to count as signed in, and the immediate re-login got a 503; answering the captcha too quickly did the same. The captcha is now answered after the 15-second wait, and FileJoker's "too many login requests" reason is shown when it happens
 - **Window freezes during logins**: Test Connection for a disabled host and the File Manager no longer log in on the window's thread; the File Manager says the host "is still signing in" until its upload worker has a session
 - **Redirect safety**: Shared file host requests follow redirects only to the same site, and keys, tokens and user info are kept out of redirect errors
