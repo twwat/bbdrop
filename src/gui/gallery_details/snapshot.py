@@ -153,7 +153,8 @@ def build_host_rows(
     display_names: Dict[str, str],
 ) -> List[HostRow]:
     """One row per file host: every host with an upload record (parts
-    aggregated), then enabled hosts with no record as 'not_sent'."""
+    aggregated) and every enabled host with no record ('not_sent'), sorted
+    by host id ignoring case, as the File Hosts column orders its icons."""
     by_host: Dict[str, List[Dict[str, Any]]] = {}
     for up in uploads:
         by_host.setdefault(up['host_name'], []).append(up)
@@ -199,6 +200,7 @@ def build_host_rows(
             sent_ts=None, checked_ts=None, download_url='', error='',
             progress=None, file_size=None, part_count=1,
         ))
+    rows.sort(key=lambda r: r.host_id.lower())
     return rows
 
 

@@ -84,7 +84,15 @@ def test_host_rows_cover_records_and_enabled_hosts():
     rows = build_host_rows([_up('rapidgator', 'completed')], ['rapidgator', 'filedot'],
                            {'rapidgator': {'status': 'offline', 'checked_ts': 20}},
                            {'rapidgator': 'Rapidgator', 'filedot': 'Filedot'})
-    assert [(r.host_id, r.state) for r in rows] == [('rapidgator', 'offline'), ('filedot', 'not_sent')]
+    # In the File Hosts column's order (host id, ignoring case), records or not
+    assert [(r.host_id, r.state) for r in rows] == [('filedot', 'not_sent'), ('rapidgator', 'offline')]
+
+
+@pytest.mark.unit
+def test_host_rows_sorted_like_the_file_hosts_column():
+    rows = build_host_rows([_up('rapidgator', 'completed'), _up('Gofile', 'completed')],
+                           ['keep2share', 'filedot'], {}, {})
+    assert [r.host_id for r in rows] == ['filedot', 'Gofile', 'keep2share', 'rapidgator']
 
 
 @pytest.mark.unit
