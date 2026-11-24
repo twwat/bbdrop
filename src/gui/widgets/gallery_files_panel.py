@@ -617,11 +617,15 @@ class GalleryFilesPanel(QWidget):
         if not self._can_edit():
             return
         batch: Dict[str, str] = {}
+        refused: List[str] = []
         for source in paths:
             filename = os.path.basename(source)
             dest = os.path.join(self.gallery_path, filename)
             if os.path.normcase(os.path.abspath(source)) == os.path.normcase(os.path.abspath(dest)):
                 continue  # already this gallery's file
+            if self._is_completed and filename in self.original_files:
+                refused.append(filename)  # replacing an uploaded file would desync the gallery
+                continue
             if filename in self.original_files or filename in self.added_files or filename in batch:
                 reply = QMessageBox.question(
                     self,
@@ -633,6 +637,12 @@ class GalleryFilesPanel(QWidget):
                     continue
             batch[filename] = source
 
+        if refused:
+            QMessageBox.information(
+                self,
+                "Not Replaced",
+                f"{COMPLETED_TOOLTIP}, so these files weren't replaced:\n" + "\n".join(refused)
+            )
         if not batch:
             return
         for filename, source in batch.items():
@@ -713,6 +723,10 @@ class GalleryFilesPanel(QWidget):
             # Locked (the gallery is uploading): the changes stay pending.
             log(f"Files of {self.gallery_path} are locked; changes not applied yet", level="info", category="ui")
             return
+        if not os.path.isdir(self.gallery_path):
+            # Moved or gone since it was listed: keep the changes, touch nothing.
+            self._show_notice(f"This gallery's folder is missing: {self.gallery_path}")
+            return
         # The scanner holds each image open while it reads it; trashing an open
         # file fails on Windows. Unscanned rows are scanned again afterwards.
         self._halt_scanning()
@@ -724,19 +738,21 @@ class GalleryFilesPanel(QWidget):
         replaced: Set[str] = set()
         for filename, source in list(self.added_files.items()):
             if filename in self.original_files:
+                if self._is_completed:
+                    problems.append(f"{filename}: {COMPLETED_TOOLTIP}, so it wasn't replaced")
+                    del self.added_files[filename]
+                    self._forget_scan(filename)
+                    continue
                 dest = os.path.join(self.gallery_path, filename)
                 if os.path.exists(dest):
-                    ok, trash_path = QFile.moveToTrash(dest)
-                    if not ok:
-                        problems.append(f"{filename}: the existing file couldn't be moved to the "
-                                        "Recycle Bin, so it wasn't replaced")
+                    reason = self._move_to_trash(dest)
+                    if reason:
+                        problems.append(f"{filename}: the existing file {reason}, so it wasn't replaced")
                         del self.added_files[filename]
                         self._forget_scan(filename)
                         continue
                     changed = True
                     replaced.add(filename)
-                    log(f"Moved {dest} to the Recycle Bin ({trash_path}) to replace it",
-                        level="info", category="ui")
             to_copy[filename] = source
 
         if to_copy:
@@ -762,13 +778,11 @@ class GalleryFilesPanel(QWidget):
         for filename in sorted(self.removed_files):
             target = os.path.join(self.gallery_path, filename)
             if os.path.exists(target):
-                ok, trash_path = QFile.moveToTrash(target)
-                if not ok:
-                    problems.append(f"{filename}: couldn't be moved to the Recycle Bin "
-                                    "(it may be open in another program)")
+                reason = self._move_to_trash(target)
+                if reason:
+                    problems.append(f"{filename}: {reason}")
                     kept.append(filename)
                     continue
-                log(f"Moved {target} to the Recycle Bin ({trash_path})", level="info", category="ui")
             self.original_files.discard(filename)
             self._drop_row(filename)
             changed = True
@@ -787,6 +801,21 @@ class GalleryFilesPanel(QWidget):
 
         if problems:
             QMessageBox.warning(self, "Some changes weren't applied", "\n".join(problems))
+
+    @staticmethod
+    def _move_to_trash(path: str) -> Optional[str]:
+        """Move one file to the Recycle Bin. Returns None when it went, else why not.
+
+        Qt can report success while the shell cancelled the delete (a drive with
+        no Recycle Bin), so the file must also be gone from its place.
+        """
+        ok, trash_path = QFile.moveToTrash(path)
+        if not ok:
+            return "couldn't be moved to the Recycle Bin (it may be open in another program)"
+        if os.path.exists(path):
+            return "couldn't be moved to the Recycle Bin (this drive may not have one); nothing was deleted"
+        log(f"Moved {path} to the Recycle Bin ({trash_path})", level="info", category="ui")
+        return None
 
     # -------------------------------------------------------- edit locking
 

@@ -79,11 +79,13 @@ def generate_gallery_id():
     return ''.join(secrets.choice(alphabet) for _ in range(10))
 
 def copy_files_into_gallery(gallery_path: str, sources: List[str]) -> Tuple[List[str], List[Tuple[str, str]]]:
-    """Copy each source file into the gallery folder with ``shutil.copy2``.
+    """Copy each source file into the gallery folder, never over an existing file.
 
-    Never overwrites: a name already in the folder is reported as a failure
-    (a caller replacing a file moves the old one to the Recycle Bin first).
-    A source that already is that file in the folder counts as copied.
+    Never overwrites: the destination is created exclusively (``'xb'``), so a
+    name already in the folder, even one that appears just before the copy, is
+    reported as a failure. A caller replacing a file moves the old one to the
+    Recycle Bin first. A source that already is that file in the folder counts
+    as copied. Contents, then metadata (``shutil.copystat``), as ``copy2`` does.
 
     Returns (copied filenames, [(filename, error), ...] for the failures).
     """
@@ -93,13 +95,26 @@ def copy_files_into_gallery(gallery_path: str, sources: List[str]) -> Tuple[List
         filename = os.path.basename(source)
         dest = os.path.join(gallery_path, filename)
         try:
-            if os.path.exists(dest):
-                if os.path.exists(source) and os.path.samefile(source, dest):
-                    copied.append(filename)
-                else:
-                    failed.append((filename, "a file with this name is already in the gallery folder"))
+            if os.path.exists(dest) and os.path.exists(source) and os.path.samefile(source, dest):
+                copied.append(filename)
                 continue
-            shutil.copy2(source, dest)
+            with open(source, 'rb') as fsrc:
+                try:
+                    fdst = open(dest, 'xb')
+                except FileExistsError:
+                    failed.append((filename, "a file with this name is already in the gallery folder"))
+                    continue
+                try:
+                    with fdst:
+                        shutil.copyfileobj(fsrc, fdst)
+                except BaseException:
+                    # This call created dest ('xb'), so the partial copy is ours to remove
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+                    raise
+            shutil.copystat(source, dest)
             copied.append(filename)
         except Exception as e:
             failed.append((filename, str(e)))

@@ -1,6 +1,7 @@
 """copy_files_into_gallery: the copy step shared by the Files panel and gallery-table drops."""
 
 import os
+from unittest.mock import patch
 
 import pytest
 
@@ -70,3 +71,43 @@ def test_failure_reports_name_and_error(gallery, source):
     assert failed[0][0] == "gone.jpg"
     assert failed[0][1]
     assert not os.path.exists(gallery / "gone.jpg")
+
+
+def test_dest_appearing_after_the_check_is_never_overwritten(gallery, source):
+    """Even if the exists() check misses it, the exclusive create refuses an existing file."""
+    (gallery / "a.jpg").write_bytes(b"original")
+    src = source / "a.jpg"
+    src.write_bytes(b"newer")
+    real_exists = os.path.exists
+
+    def blind_to_dest(path):
+        return False if os.path.normcase(str(path)) == os.path.normcase(str(gallery / "a.jpg")) else real_exists(path)
+
+    with patch('os.path.exists', side_effect=blind_to_dest):
+        copied, failed = copy_files_into_gallery(str(gallery), [str(src)])
+
+    assert copied == []
+    assert failed == [("a.jpg", "a file with this name is already in the gallery folder")]
+    assert (gallery / "a.jpg").read_bytes() == b"original"
+
+
+def test_failed_copy_leaves_no_partial_file(gallery, source):
+    src = source / "a.jpg"
+    src.write_bytes(b"data")
+
+    with patch('shutil.copyfileobj', side_effect=OSError("disk full")):
+        copied, failed = copy_files_into_gallery(str(gallery), [str(src)])
+
+    assert copied == []
+    assert failed == [("a.jpg", "disk full")]
+    assert not (gallery / "a.jpg").exists()
+
+
+def test_copy_keeps_modification_time(gallery, source):
+    src = source / "a.jpg"
+    src.write_bytes(b"data")
+    os.utime(src, (1_600_000_000, 1_600_000_000))
+
+    copy_files_into_gallery(str(gallery), [str(src)])
+
+    assert int((gallery / "a.jpg").stat().st_mtime) == 1_600_000_000

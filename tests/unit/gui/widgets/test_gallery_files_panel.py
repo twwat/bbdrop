@@ -42,9 +42,22 @@ def _write_jpeg(path: Path, size=(1, 1)) -> Path:
 # Test Fixtures
 
 @pytest.fixture(autouse=True)
-def trash():
-    """Patch QFile.moveToTrash for every test: nothing reaches the real Recycle Bin."""
-    with patch.object(QFile, 'moveToTrash', return_value=(True, 'C:/$Recycle.Bin/x')) as mock_trash:
+def trash(tmp_path_factory):
+    """Patch QFile.moveToTrash for every test: nothing reaches the real Recycle Bin.
+
+    The fake moves the file into a tmp "trash" folder and answers like PyQt6,
+    (True, path_in_trash). Tests change its behaviour through side_effect;
+    ``trash.move(path)`` is the default fake, for side effects that record and then move.
+    """
+    fake_bin = tmp_path_factory.mktemp("fake_recycle_bin")
+
+    def move(path):
+        dest = fake_bin / f"{len(os.listdir(fake_bin))}_{os.path.basename(path)}"
+        os.replace(path, dest)
+        return True, str(dest)
+
+    with patch.object(QFile, 'moveToTrash', side_effect=move) as mock_trash:
+        mock_trash.move = move
         yield mock_trash
 
 
@@ -353,12 +366,62 @@ class TestFileOperations:
         panel.apply_changes()
 
         trash.assert_called_once_with(str(target))
+        assert not target.exists()
         assert row(panel, "image_0.jpg") is None
         assert panel.has_pending_changes() is False
 
+    def test_trash_success_but_file_still_there_is_a_failure(self, make_panel, temp_gallery_dir, trash,
+                                                             msgbox, mock_queue_manager):
+        """Qt can answer (True, '') when the shell cancelled the delete (a drive without a Recycle Bin)."""
+        panel = make_panel()
+        trash.side_effect = lambda path: (True, '')
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        panel.apply_changes()
+
+        assert (temp_gallery_dir / "image_0.jpg").exists()
+        assert row(panel, "image_0.jpg") is not None
+        assert "image_0.jpg" in panel.original_files
+        text = msgbox.warning.call_args[0][2]
+        assert "image_0.jpg" in text and "nothing was deleted" in text
+        mock_queue_manager.rescan_gallery_additive.assert_not_called()
+
+    def test_replace_when_trash_leaves_original_is_skipped(self, make_panel, temp_gallery_dir, source_dir,
+                                                           trash, msgbox):
+        panel = make_panel()
+        original_bytes = (temp_gallery_dir / "image_0.jpg").read_bytes()
+        replacement = _write_jpeg(source_dir / "image_0.jpg", size=(4, 4))
+        add_with_dialog(panel, [replacement])
+        trash.side_effect = lambda path: (True, '')
+
+        panel.apply_changes()
+
+        assert (temp_gallery_dir / "image_0.jpg").read_bytes() == original_bytes
+        text = msgbox.warning.call_args[0][2]
+        assert "image_0.jpg" in text and "nothing was deleted" in text
+        assert "is in the Recycle Bin" not in text
+        assert row(panel, "image_0.jpg").text(COL_NAME) == "image_0.jpg"
+
+    def test_apply_with_folder_gone_keeps_changes(self, make_panel, temp_gallery_dir, tmp_path, trash,
+                                                  mock_queue_manager, msgbox):
+        panel = make_panel()
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        os.replace(temp_gallery_dir, tmp_path / "moved_away")
+
+        panel.apply_changes()
+
+        trash.assert_not_called()
+        mock_queue_manager.rescan_gallery_additive.assert_not_called()
+        assert panel.has_pending_changes() is True
+        assert "image_0.jpg" in panel.removed_files
+        assert panel.notice_label.isVisibleTo(panel)
+        assert panel.notice_label.text() == f"This gallery's folder is missing: {temp_gallery_dir}"
+        msgbox.warning.assert_not_called()
+
     def test_trash_failure_warns_and_keeps_row(self, make_panel, trash, msgbox):
         panel = make_panel()
-        trash.return_value = (False, None)
+        trash.side_effect = lambda path: (False, None)
         select(panel, "image_0.jpg")
         panel.remove_selected()
         panel.apply_changes()
@@ -387,7 +450,7 @@ class TestFileOperations:
         add_with_dialog(panel, [replacement])
 
         order = []
-        trash.side_effect = lambda path: order.append(('trash', path)) or (True, 'trashed')
+        trash.side_effect = lambda path: order.append(('trash', path)) or trash.move(path)
 
         def fake_copy(gallery_path, sources):
             order.append(('copy', list(sources)))
@@ -405,7 +468,7 @@ class TestFileOperations:
         panel = make_panel()
         replacement = _write_jpeg(source_dir / "image_0.jpg", size=(4, 4))
         add_with_dialog(panel, [replacement])
-        trash.return_value = (False, None)
+        trash.side_effect = lambda path: (False, None)
 
         with patch.object(panel_module, 'copy_files_into_gallery', return_value=([], [])) as copy:
             panel.apply_changes()
@@ -443,14 +506,35 @@ class TestFileOperations:
         assert panel.file_status["fresh.jpg"] == (True, "")
 
     def test_adding_two_files_keeps_running_scan(self, qtbot, make_panel, source_dir):
-        panel = make_panel(wait=False)
+        import threading
+        import PIL.Image
         a = _write_jpeg(source_dir / "a_new.jpg")
         b = _write_jpeg(source_dir / "b_new.jpg")
-        with patch.object(FileScanner, 'stop') as stop, patch.object(FileScanner, 'terminate') as terminate:
-            add_with_dialog(panel, [a, b])
-            wait_scanned(qtbot, panel)
-            stop.assert_not_called()
-            terminate.assert_not_called()
+        gate = threading.Event()
+        real_open = PIL.Image.open
+
+        def held_open(*args, **kwargs):
+            gate.wait(5)  # hold the first scan until both files are queued
+            return real_open(*args, **kwargs)
+
+        try:
+            with patch.object(PIL.Image, 'open', side_effect=held_open), \
+                    patch.object(FileScanner, 'stop') as stop, \
+                    patch.object(FileScanner, 'terminate') as terminate:
+                panel = make_panel(wait=False)
+                first_scanner = panel.scanner
+                assert first_scanner is not None and first_scanner.isRunning()
+
+                add_with_dialog(panel, [a, b])
+
+                assert panel.scanner is first_scanner and first_scanner.isRunning()
+                assert set(panel._scan_backlog) == {"a_new.jpg", "b_new.jpg"}
+                gate.set()
+                wait_scanned(qtbot, panel)
+                stop.assert_not_called()
+                terminate.assert_not_called()
+        finally:
+            gate.set()
         expected = {f"image_{i}.jpg" for i in range(5)} | {"a_new.jpg", "b_new.jpg"}
         assert set(panel.file_status) == expected
 
@@ -481,7 +565,7 @@ class TestFileOperations:
         panel = make_panel()
         new_file = _write_jpeg(source_dir / "test.jpg")
         add_with_dialog(panel, [new_file])
-        with patch('shutil.copy2', side_effect=PermissionError("Access denied")):
+        with patch('shutil.copyfileobj', side_effect=PermissionError("Access denied")):
             panel.apply_changes()
         msgbox.warning.assert_called_once()
         text = msgbox.warning.call_args[0][2]
@@ -498,6 +582,23 @@ class TestEditability:
         assert panel.add_btn.isEnabled()
         assert not panel.remove_btn.isEnabled()
         assert panel.remove_btn.toolTip() == "Cannot modify completed galleries"
+
+    def test_completed_gallery_refuses_replace(self, make_panel, gallery_item, temp_gallery_dir,
+                                               source_dir, msgbox, trash):
+        gallery_item.status = "completed"
+        panel = make_panel()
+        original_bytes = (temp_gallery_dir / "image_0.jpg").read_bytes()
+        add_with_dialog(panel, [_write_jpeg(source_dir / "image_0.jpg", size=(4, 4))])
+
+        msgbox.question.assert_not_called()
+        msgbox.information.assert_called_once()
+        text = msgbox.information.call_args[0][2]
+        assert "Cannot modify completed galleries" in text and "image_0.jpg" in text
+        assert panel.added_files == {}
+        assert panel.has_pending_changes() is False
+        panel.apply_changes()
+        trash.assert_not_called()
+        assert (temp_gallery_dir / "image_0.jpg").read_bytes() == original_bytes
 
     def test_completed_gallery_can_drop_a_pending_add(self, make_panel, gallery_item, source_dir):
         gallery_item.status = "completed"
