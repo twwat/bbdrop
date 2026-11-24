@@ -257,8 +257,11 @@ class FileHostController(QObject):
         dlg.exec()
 
     def _queue_file_host_upload(self, gallery_path: str, host_name: str, display_name: str,
-                                quiet: bool = False):
+                                quiet: bool = False) -> bool:
         """Queue a file host upload for a gallery.
+
+        Returns True when the upload was added, False when it bailed out (folder
+        missing and not relocated, or the host isn't configured).
 
         ``quiet`` skips the "Upload Queued" message box, for callers that queue
         several uploads in one go and show their own feedback.
@@ -270,14 +273,14 @@ class FileHostController(QObject):
             if new_path:
                 gallery_path = new_path
             else:
-                return
+                return False
 
         from src.core.file_host_config import get_config_manager
         config_manager = get_config_manager()
         host_config = config_manager.get_host(host_name)
         if not host_config:
             QMessageBox.warning(self._main_window, "Error", f"Host configuration not found: {host_name}")
-            return
+            return False
 
         # Manual single-host queue: no family designation needed. If this host is
         # in a backend family, the worker's pre-upload family-mirror path will
@@ -295,6 +298,7 @@ class FileHostController(QObject):
         if not quiet:
             QMessageBox.information(self._main_window, "Upload Queued",
                 f"Gallery queued for upload to {display_name}.\nThe upload will begin shortly.")
+        return True
 
     def _describe_queued_upload(self, gallery_path: str, host_name: str,
                                 upload_id: Optional[int]) -> str:

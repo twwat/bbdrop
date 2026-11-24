@@ -399,6 +399,30 @@ class TestQueueFileHostUpload:
         # Quiet or not, the upload is queued
         mock_main_window.queue_manager.store.add_file_host_upload.assert_called_once()
 
+    @patch('os.path.exists', return_value=True)
+    def test_returns_true_when_it_queued(self, mock_exists, controller, mock_main_window):
+        host = Mock()
+        host.name = "Filedot"
+        cfg = Mock()
+        cfg.get_host.return_value = host
+        with patch('src.gui.file_host_controller.log'),              patch('src.core.file_host_config.get_config_manager', return_value=cfg),              patch('PyQt6.QtWidgets.QMessageBox'):
+            assert controller._queue_file_host_upload("/test/gallery", "filedot", "Filedot", quiet=True) is True
+
+    @patch('os.path.exists', return_value=True)
+    def test_returns_false_for_an_unknown_host(self, mock_exists, controller, mock_main_window):
+        cfg = Mock()
+        cfg.get_host.return_value = None
+        with patch('src.gui.file_host_controller.log'),              patch('src.core.file_host_config.get_config_manager', return_value=cfg),              patch('PyQt6.QtWidgets.QMessageBox'):
+            assert controller._queue_file_host_upload("/test/gallery", "nope", "Nope") is False
+        mock_main_window.queue_manager.store.add_file_host_upload.assert_not_called()
+
+    @patch('os.path.exists', return_value=False)
+    def test_returns_false_when_the_folder_is_missing_and_not_relocated(self, mock_exists, controller,
+                                                                        mock_main_window):
+        with patch.object(controller, '_handle_missing_gallery_folder', return_value=None):
+            assert controller._queue_file_host_upload("/test/gallery", "filedot", "Filedot") is False
+        mock_main_window.queue_manager.store.add_file_host_upload.assert_not_called()
+
     def _queue(self, controller, host_display="Filedot"):
         host = Mock()
         host.name = host_display

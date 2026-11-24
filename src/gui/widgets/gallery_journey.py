@@ -162,26 +162,34 @@ class _HostRow(QFrame):
         outer.setContentsMargins(8, 6, 8, 6)
         outer.setSpacing(4)
 
+        # Three short lines so the row reflows in a narrow column: who and how it is,
+        # when, then the buttons.
         top = QHBoxLayout()
         top.setSpacing(6)
         self._logo_holder = QHBoxLayout()
         self._logo_holder.setContentsMargins(0, 0, 0, 0)
         top.addLayout(self._logo_holder)
-        self.status_label = _label(role='status', wrap=False)
+        self.status_label = _label(role='status')
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
         top.addWidget(self.status_label)
-        self.times_label = _label(role='times')
-        top.addWidget(self.times_label, 1)
+        top.addStretch(1)
+        outer.addLayout(top)
 
+        self.times_label = _label(role='times')
+        outer.addWidget(self.times_label)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         self.action_button = QPushButton()
         self.action_button.clicked.connect(lambda: self._emit_action('upload'))
-        top.addWidget(self.action_button)
+        buttons.addWidget(self.action_button)
+        buttons.addStretch(1)
         self.copy_button = _tool_button("⧉", "Copy link")
         self.copy_button.clicked.connect(lambda: self._emit_action('copy'))
-        top.addWidget(self.copy_button)
+        buttons.addWidget(self.copy_button)
         self.cancel_button = _tool_button("✕", "Cancel this upload")
         self.cancel_button.clicked.connect(lambda: self._emit_action('cancel'))
-        top.addWidget(self.cancel_button)
+        buttons.addWidget(self.cancel_button)
         self.more_button = _tool_button("⋯", "More")
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.more_button)
@@ -191,21 +199,22 @@ class _HostRow(QFrame):
             act.triggered.connect(lambda _=False, n=name: self._emit_action(n))
             self._actions[text] = act
         self.more_button.setMenu(self.menu)
-        top.addWidget(self.more_button)
-        outer.addLayout(top)
+        buttons.addWidget(self.more_button)
+        outer.addLayout(buttons)
 
         self.link_label = _wrapped_text('link')
         outer.addWidget(self.link_label)
         self.error_label = _wrapped_text('error')
         outer.addWidget(self.error_label)
 
-        bar_row = QHBoxLayout()
+        bar_row = QVBoxLayout()
+        bar_row.setSpacing(2)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setProperty('status', 'uploading')
         self.progress_bar.setFixedHeight(10)
-        bar_row.addWidget(self.progress_bar, 1)
+        bar_row.addWidget(self.progress_bar)
         self._live_progress = None  # (uploaded, total, speed) last reported live
         self.progress_label = _label(role='progress')
         bar_row.addWidget(self.progress_label)
@@ -336,6 +345,8 @@ class _HostRow(QFrame):
         return " · ".join(parts)
 
     def set_progress(self, uploaded: int, total: int, speed_bps: float) -> None:
+        if self.data is None or self.data.state != STATE_UPLOADING:
+            return  # a late signal from an earlier upload must not colour the next one
         self._live_progress = (uploaded, total, speed_bps)
         self._show_progress(uploaded, total, speed_bps)
 
@@ -851,9 +862,10 @@ class GalleryJourney(QWidget):
         data = row.data
         if action == 'upload':
             # quiet: the row flips to Pending, so the modal "Upload Queued" box adds nothing here
-            self._mw.file_host_controller._queue_file_host_upload(
+            queued = self._mw.file_host_controller._queue_file_host_upload(
                 item.path, host_id, data.display_name, quiet=True)
-            self._show_status(f"Queued upload to {data.display_name}.")
+            self._show_status(f"Queued upload to {data.display_name}." if queued
+                              else f"Couldn't queue an upload to {data.display_name}.")
         elif action == 'cancel':
             worker = self._mw.file_host_manager.get_worker(host_id)
             if worker is not None and worker.current_db_id == item.db_id:

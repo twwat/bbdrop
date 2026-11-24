@@ -61,6 +61,7 @@ class FakeMainWindow:
 
     def __init__(self):
         self.file_host_controller = create_autospec(FileHostController, instance=True)
+        self.file_host_controller._queue_file_host_upload.return_value = True
         self.file_host_manager = Mock(spec=FileHostWorkerManager)
         self.workers = {}
         self.file_host_manager.get_worker.side_effect = lambda host_id: self.workers.get(host_id)
@@ -793,7 +794,7 @@ class TestLongLinks:
     def test_long_error_wraps_too(self, make_journey, qtbot):
         reason = "x" * 300
         j = make_journey(rows=[make_row(state='failed', error=reason)])
-        j.resize(440, 500)  # the row's fixed controls (logo, status, Retry, icons) need about this much
+        j.resize(340, 500)
         j.show()
         qtbot.waitExposed(j)
         qtbot.wait(100)
@@ -819,3 +820,62 @@ class TestProgressSurvivesRefresh:
         j.refresh(item, make_snapshot(item, [make_row('k2s', 'online')]))
         j.refresh(item, make_snapshot(item, [make_row('k2s', 'uploading', progress=(0, 1000))]))
         assert "KiB/s" not in j.host_row('k2s').progress_text()
+
+
+class TestQueueOutcome:
+    def test_status_says_queued_only_when_the_controller_queued(self, make_journey, mw, item):
+        mw.add_worker('k2s')
+        mw.file_host_controller._queue_file_host_upload.return_value = False
+        j = make_journey(rows=[make_row(state='not_sent')])
+        j.host_row('k2s').button("Upload").click()
+        mw.status_bar.showMessage.assert_called_once_with("Couldn't queue an upload to Keep2Share.", 5000)
+
+    def test_status_says_queued_when_it_queued(self, make_journey, mw):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row(state='not_sent')])
+        j.host_row('k2s').button("Upload").click()
+        mw.status_bar.showMessage.assert_called_once_with("Queued upload to Keep2Share.", 5000)
+
+
+class TestLiveProgressOnlyWhileUploading:
+    def test_progress_for_a_row_that_is_not_uploading_is_not_kept(self, make_journey, mw, item):
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row('k2s', 'online')])
+        j.set_host_progress('k2s', 900, 1000, 4096.0)  # a late signal from an earlier upload
+        j.refresh(item, make_snapshot(item, [make_row('k2s', 'uploading', progress=(0, 1000))]))
+        row = j.host_row('k2s')
+        assert row.progress_bar.value() == 0
+        assert "KiB/s" not in row.progress_text()
+
+    def test_progress_while_uploading_is_still_kept(self, make_journey, mw, item):
+        mw.add_worker('k2s')
+        row = make_row('k2s', 'uploading', progress=(0, 1000))
+        j = make_journey(rows=[row])
+        j.set_host_progress('k2s', 500, 1000, 2048.0)
+        j.refresh(item, make_snapshot(item, [row]))
+        assert "2.0" + chr(160) + "KiB/s" in j.host_row('k2s').progress_text()
+
+
+class TestRowFitsNarrowColumn:
+    @pytest.mark.parametrize("state", ['not_sent', 'pending', 'uploading', 'online', 'offline', 'failed',
+                                       'done_unchecked'])
+    def test_every_state_fits_in_320_px_with_nothing_clipped(self, make_journey, mw, item, qtbot, state):
+        from PyQt6.QtWidgets import QAbstractButton
+        mw.add_worker('k2s', current_db_id=item.db_id)
+        url = "https://files.example/" + "a1b2c3d4e5" * 12
+        row = make_row('k2s', state, download_url=url if state != 'not_sent' else '',
+                       error="Server answered 503 for part 2 of 3" if state == 'failed' else '',
+                       progress=(100, 400) if state == 'uploading' else None)
+        j = make_journey(rows=[row])
+        j.resize(340, 700)
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(100)
+        assert j._content.minimumSizeHint().width() <= 320
+        host = j.host_row('k2s')
+        assert host.width() <= j.width()
+        buttons = [b for b in host.findChildren(QAbstractButton) if b.isVisibleTo(j)]
+        assert buttons
+        for b in buttons:
+            right = b.mapTo(j, b.rect().bottomRight()).x()
+            assert right <= j.width(), f"{b.text()!r} is clipped ({right} > {j.width()})"
