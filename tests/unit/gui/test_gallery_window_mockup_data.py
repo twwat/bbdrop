@@ -76,6 +76,68 @@ GEOMETRY_KEY = "GalleryPropertiesWindow/geometry"
 SENTINEL = QByteArray(b"not a real geometry")  # restoreGeometry refuses it, as it would any junk
 
 
+def _require_file_backed(settings, root) -> None:
+    """Refuse to go on unless these settings live in an INI file under `root` (never the registry)."""
+    from pathlib import Path
+
+    from PyQt6.QtCore import QSettings
+    in_root = Path(settings.fileName()).resolve().is_relative_to(Path(root).resolve())
+    if settings.format() != QSettings.Format.IniFormat or not in_root:
+        pytest.fail(f"refusing to write settings kept outside {root}: {settings.fileName()!r}", pytrace=False)
+
+
+@pytest.fixture
+def app_settings(qapp, tmp_path):
+    """The app's own settings (BBDropUploader/BBDropGUI), backed by a temp file made here.
+
+    Does not rely on tests/conftest.py: it redirects QSettings itself, and checks that it worked
+    before anything is written. Returns a function that opens the app's settings.
+    """
+    from contextlib import ExitStack
+
+    from tests.visual import render_gallery_window as harness
+    # Import first what binds QSettings at import time: a module first imported while the
+    # redirect is on would keep the redirected class after the test, which patches can't undo
+    import src.gui.dialogs.gallery_properties_window  # noqa: F401
+    import src.gui.icon_manager  # noqa: F401
+    import src.gui.theme_manager  # noqa: F401
+
+    root = tmp_path / "app-settings"
+    with ExitStack() as stack:
+        harness.isolate_settings(stack, str(root))
+
+        def open_settings():
+            from PyQt6.QtCore import QSettings  # looked up now, after the redirect
+            settings = QSettings("BBDropUploader", "BBDropGUI")
+            _require_file_backed(settings, root)
+            return settings
+
+        open_settings()  # fails the test here, before any value is written
+        yield open_settings
+
+
+def test_the_file_backed_guard_refuses_the_registry():
+    from PyQt6.QtCore import QSettings
+
+    class RegistrySettings:  # what QSettings looks like when it is the Windows registry
+        def format(self):
+            return QSettings.Format.NativeFormat
+
+        def fileName(self):
+            return r"HKEY_CURRENT_USER\Software\BBDropUploader\BBDropGUI"
+
+    with pytest.raises(pytest.fail.Exception):
+        _require_file_backed(RegistrySettings(), "C:/tmp/anywhere")
+
+
+def test_the_file_backed_guard_refuses_an_ini_file_outside_the_root(tmp_path):
+    from PyQt6.QtCore import QSettings
+
+    elsewhere = QSettings(str(tmp_path / "elsewhere.ini"), QSettings.Format.IniFormat)
+    with pytest.raises(pytest.fail.Exception):
+        _require_file_backed(elsewhere, tmp_path / "root")
+
+
 def _open_and_close_window(qapp, folder, isolate: bool, tmp_path):
     """Open and close a Properties window the way the harness does, with or without its isolation."""
     from contextlib import ExitStack
@@ -104,46 +166,36 @@ def empty_folder(tmp_path):
     return str(folder)
 
 
-def test_harness_window_run_leaves_the_apps_settings_alone(qapp, tmp_path, empty_folder):
-    from PyQt6.QtCore import QSettings
-
-    app_settings = QSettings("BBDropUploader", "BBDropGUI")  # the suite routes this to a temp file
-    app_settings.setValue(GEOMETRY_KEY, SENTINEL)
-    app_settings.setValue("ui/show_worker_logos", False)
-    app_settings.sync()
+def test_harness_window_run_leaves_the_apps_settings_alone(qapp, tmp_path, empty_folder, app_settings):
+    app_settings().setValue(GEOMETRY_KEY, SENTINEL)
 
     _open_and_close_window(qapp, empty_folder, isolate=True, tmp_path=tmp_path)
 
-    after = QSettings("BBDropUploader", "BBDropGUI")
-    assert bytes(after.value(GEOMETRY_KEY)) == bytes(SENTINEL)
+    assert bytes(app_settings().value(GEOMETRY_KEY)) == bytes(SENTINEL)
     # the window's own size went to the harness's file instead
     assert (tmp_path / "render-settings" / "BBDropUploader" / "BBDropGUI.ini").exists()
 
 
-def test_the_window_does_write_the_apps_settings_without_the_harness_isolation(qapp, tmp_path, empty_folder):
-    """The control: without isolate_settings the same run overwrites the size, so the test above bites."""
-    from PyQt6.QtCore import QSettings
+def test_the_window_does_write_the_apps_settings_without_the_harness_isolation(
+        qapp, tmp_path, empty_folder, app_settings):
+    """The control: without isolate_settings the same run overwrites the size, so the test above bites.
 
-    app_settings = QSettings("BBDropUploader", "BBDropGUI")
-    app_settings.setValue(GEOMETRY_KEY, SENTINEL)
-    app_settings.sync()
+    It writes only to the stand-in the app_settings fixture made, never to the real settings."""
+    app_settings().setValue(GEOMETRY_KEY, SENTINEL)
 
     _open_and_close_window(qapp, empty_folder, isolate=False, tmp_path=tmp_path)
 
-    assert bytes(QSettings("BBDropUploader", "BBDropGUI").value(GEOMETRY_KEY)) != bytes(SENTINEL)
+    assert bytes(app_settings().value(GEOMETRY_KEY)) != bytes(SENTINEL)
 
 
-def test_harness_shows_host_logos_whatever_the_users_setting(qapp):
+def test_harness_shows_host_logos_whatever_the_users_setting(app_settings):
     from contextlib import ExitStack
 
-    from PyQt6.QtCore import QSettings
-
-    from src.gui.icon_manager import should_show_host_logos
+    from src.gui import icon_manager
     from tests.visual import render_gallery_window as harness
 
-    QSettings("BBDropUploader", "BBDropGUI").setValue("ui/show_worker_logos", False)
-    assert should_show_host_logos() is False
+    app_settings().setValue("ui/show_worker_logos", False)
+    assert icon_manager.should_show_host_logos() is False
     with ExitStack() as stack:
         harness.theme_patches(stack, "dark")
-        from src.gui.icon_manager import should_show_host_logos as patched
-        assert patched() is True
+        assert icon_manager.should_show_host_logos() is True
