@@ -37,6 +37,13 @@ ICON_BUTTON_SIZE = 22
 # and ⧉ ⟳ ↻ ⤢ a size smaller.
 GLYPH_FONTS = {"⋯": 'math', "✕": 'symbol', "⧉": 'math', "⟳": 'math', "↻": 'math', "⤢": 'math'}
 
+# Glyphs the mockup's browser sets off-centre in their box: the theme QSS pads the box on the
+# other side (glyphNudge) so the ink lands where the mockup's does. ⧉ sits 2 px left everywhere;
+# the Image host row's ↗ sits 5 px left and 2 px up (the row sets 'arrow' itself: the Forum's ↗
+# is centred, as Qt draws it).
+GLYPH_NUDGE_PROPERTY = 'glyphNudge'
+GLYPH_NUDGES = {"⧉": 'copy'}
+
 # Keys for set_status_color: the first three from get_online_status_colors, the
 # last two from the theme QSS (text.secondary and text.muted)
 _ONLINE_KEYS = ('online', 'partial', 'offline')
@@ -75,6 +82,9 @@ def icon_button(glyph: str, tooltip: str) -> QToolButton:
     font = GLYPH_FONTS.get(glyph)
     if font:
         button.setProperty(GLYPH_FONT_PROPERTY, font)
+    nudge = GLYPH_NUDGES.get(glyph)
+    if nudge:
+        button.setProperty(GLYPH_NUDGE_PROPERTY, nudge)
     button.setFixedSize(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button

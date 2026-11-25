@@ -296,6 +296,9 @@ QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:disabled { color:
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphFont="symbol"] { font-family: "Segoe UI Symbol"; }
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphFont="math"] { font-family: "Cambria Math"; }
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]::menu-indicator { image: none; width: 0px; }
+/* Glyphs the mockup sets off-centre in their 22 px box (gallery_style.GLYPH_NUDGES): padding on the far side moves the ink */
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrow"] { padding: 0px 10px 4px 0px; }
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="copy"] { padding: 0px 4px 0px 0px; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"] { color: $colors.light.accent.primary; font-size: 8.625pt; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"]:disabled { color: $colors.light.text.secondary; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.light.text.secondary; }
@@ -332,7 +335,7 @@ QWidget#galleryAttentionBar QLabel#attentionText { color: $colors.light.text.pri
    The timeline's line is painted by the journey in lineColor; the circles' fills and the row sentence's
    colours are set per widget from Python (status colours), so only their shape and type live here.
    Ruling R8: Qt draws whole pixels, so the step title and summary (12.5 px) are 9pt and the row text
-   (11.5 px) 8.5pt, the header links (11.5 px) 8.25pt: the sizes whose boxes land closest to the mockup's. */
+   (11.5 px) 8.5pt: the sizes whose boxes land closest to the mockup's. Header links keep the links' 8.625pt. */
 QWidget#galleryJourney { qproperty-lineColor: $colors.light.border.light; }
 QWidget#galleryJourney QFrame[journeyRole="stepCard"] { background-color: $colors.light.background.primary; border: 1px solid $colors.light.border.light; border-radius: 5px; }
 QWidget#galleryJourney QLabel[journeyRole="circle"] { color: #ffffff; border: none; border-radius: 10px; padding-bottom: 1px; font-size: 8.25pt; font-weight: bold; }
@@ -340,16 +343,15 @@ QWidget#galleryJourney QLabel[journeyRole="circle"] { color: #ffffff; border: no
 QWidget#galleryJourney QLabel[journeyRole="circle"][journeyCircle="done"], QWidget#galleryJourney QLabel[journeyRole="circle"][journeyCircle="posted"] { font-family: "Segoe UI Symbol"; font-size: 9pt; }
 QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { color: $colors.light.text.primary; font-size: 9pt; font-weight: bold; }
 QWidget#galleryJourney QLabel[journeyRole="summary"] { color: $colors.light.text.secondary; font-size: 9pt; font-weight: normal; }
-QWidget#galleryJourney QWidget[journeyRole="headerActions"] QLabel[galleryStyle="link"] { font-size: 8.25pt; font-weight: bold; }
+QWidget#galleryJourney QWidget[journeyRole="headerActions"] QLabel[galleryStyle="link"] { font-weight: bold; }
 QWidget#galleryJourney QTextEdit[journeyRole] { background: transparent; border: none; padding: 0px; color: $colors.light.text.primary; }
-QWidget#galleryJourney QTextEdit[journeyRole="status"] { font-size: 8.5pt; }
+QWidget#galleryJourney QTextEdit[journeyRole="status"] { color: $colors.light.text.secondary; font-size: 8.5pt; }
 QWidget#galleryJourney QTextEdit[journeyRole="link"] { color: $colors.light.accent.primary; font-family: Consolas; font-size: 8.25pt; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="offline"] QTextEdit[journeyRole="link"] { color: $colors.light.text.muted; }
 QWidget#galleryJourney QTextEdit[journeyRole="error"] { color: $colors.light.status.error; font-size: 8.5pt; }
 QWidget#galleryJourney QTextEdit[journeyRole="preview"] { background-color: $colors.light.background.input; border: 1px solid $colors.light.border.default; border-radius: 3px; padding: 4px; color: $colors.light.text.secondary; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"] { background: transparent; border: none; border-top: 1px solid $colors.light.border.light; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.light.background.hover; }
-QWidget#galleryJourney QProgressBar[journeyRole="bar"] { background-color: $colors.light.border.light; border: none; border-radius: 3px; min-height: 5px; max-height: 5px; }
-QWidget#galleryJourney QProgressBar[journeyRole="bar"]::chunk { background-color: $colors.light.progress.uploading; border: none; border-radius: 3px; }
+QWidget#galleryJourney QProgressBar[journeyRole="bar"] { qproperty-trackColor: $colors.light.border.light; qproperty-fillColor: $colors.light.progress.uploading; }
 QWidget#galleryJourney QPushButton[flat="true"] { background: transparent; border: none; color: $colors.light.accent.primary; }
 QWidget#galleryJourney QPushButton[flat="true"]:hover { color: $colors.light.accent.highlight; }

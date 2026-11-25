@@ -1152,7 +1152,7 @@ class TestImageHostRow:
         j.shutdown()
 
     def test_image_host_row_offline_and_unchecked(self, make_journey):
-        from src.gui.theme_manager import get_color_token, get_online_status_colors
+        from src.gui.theme_manager import get_online_status_colors
         images = [(f"{i}.jpg", {'image_url': f"https://i/{i}", 'thumb_url': f"https://t/{i}"})
                   for i in range(87)]
         scan = {'checked_ts': int(time.time()) - 600, 'status': 'partial', 'online_count': 84,
@@ -1166,7 +1166,7 @@ class TestImageHostRow:
         j2 = make_journey(images=images, image_scan=None)
         text = j2.image_host_row.status_label.text()
         assert "● not checked" in text
-        assert get_color_token('text.secondary').name() in text
+        assert "color" not in text  # text.secondary: the label's own colour, from the theme QSS
 
     @pytest.mark.parametrize("status, kind", [('uploading', 'active'), ('upload_failed', 'todo'),
                                               ('paused', 'todo')])
@@ -1275,3 +1275,78 @@ class TestIconButtons:
         for button in j.findChildren(QToolButton):
             assert button.property('galleryStyle') == 'ic', button.text()
             assert button.accessibleName(), button.text()
+
+
+class TestFixRound1:
+    def test_row_details_follow_a_theme_switch(self, make_journey, qtbot):
+        """The details carry no colour of their own: the label's QSS colour (text.secondary) shows."""
+        from PyQt6.QtGui import QPalette
+        from src.gui.theme_manager import get_online_status_colors
+        j = make_journey(rows=[make_row('k2s', 'online')])
+        j.show()
+        qtbot.waitExposed(j)
+        label = j.host_row('k2s').status_label
+        assert label.text().count('color:') == 1  # only "● Online", in the online colour
+        assert get_online_status_colors()['online'].name() in label.text()
+        fragments = []
+        it = label.document().firstBlock().begin()
+        while not it.atEnd():
+            fragments.append(it.fragment())
+            it += 1
+        details = [f for f in fragments if 'sent' in f.text()]
+        assert details and all(f.charFormat().foreground().style() == Qt.BrushStyle.NoBrush for f in details)
+        for colour in ('#123456', '#654321'):  # one theme, then another
+            j.setStyleSheet(f'QTextEdit[journeyRole="status"] {{ color: {colour}; }}')
+            label.ensurePolished()
+            assert label.palette().color(QPalette.ColorRole.Text).name() == colour
+
+    def test_theme_gives_the_row_text_its_secondary_colour(self):
+        for name in ('light', 'dark'):
+            with open(os.path.join(THEMES, f'{name}.qss'), encoding='utf-8') as f:
+                text = f.read()
+            assert (f'QTextEdit[journeyRole="status"] {{ color: $colors.{name}.text.secondary;' in text)
+
+    def test_bar_is_painted_with_round_ends(self, make_journey, mw, item, qtbot):
+        from PyQt6.QtGui import QColor, QImage
+        from src.gui.theme_manager import get_color_token
+        mw.add_worker('k2s', current_db_id=item.db_id)
+        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(42, 100))])
+        j.resize(600, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        bar = j.host_row('k2s').progress_bar
+        assert (bar.width(), bar.height()) == (230, 5) and bar.value() == 42
+        image = QImage(bar.size(), QImage.Format.Format_ARGB32)
+        image.fill(QColor('white'))
+        bar.render(image)
+        track, fill = get_color_token('border.light'), get_color_token('progress.uploading')
+        pixel = lambda x, y: image.pixelColor(x, y).name()  # noqa: E731
+        assert pixel(0, 0) not in (track.name(), fill.name())      # the left end is rounded
+        assert pixel(229, 0) not in (track.name(), fill.name())    # so is the right
+        assert pixel(50, 0) == fill.name() and pixel(200, 2) == track.name()
+        end = int(230 * 0.42)
+        assert pixel(end - 2, 2) == fill.name() and pixel(end + 1, 2) == track.name()  # a square leading edge
+
+    def test_step_text_has_no_hidden_copies(self, make_journey):
+        j = make_journey(rows=[make_row('filejoker', 'failed', error="Login captcha not answered",
+                                        download_url='')])
+        assert j.step_text("File hosts").count("Login captcha not answered") == 1
+
+    @pytest.mark.parametrize("glyph, nudge", [("⧉", 'copy'), ("↗", None), ("⋯", None)])
+    def test_off_centre_glyphs_are_nudged(self, glyph, nudge):
+        from src.gui.widgets.gallery_style import icon_button
+        assert icon_button(glyph, "x").property('glyphNudge') == nudge
+
+    def test_image_host_arrow_is_nudged_but_not_the_forums(self, make_journey):
+        """The mockup sets the Image host's ↗ left of centre, and the Forum's ↗ centred."""
+        j = make_journey(forum_posts=[dict(id=11, forum_fk=3, kind='thread', target_id='9', status='posted',
+                                           posted_url='https://forum.example/t/9', posted_ts=1_700_000_000,
+                                           last_error=None)])
+        assert j.open_gallery_button.property('glyphNudge') == 'arrow'
+        assert j.forum_open_buttons()[0].property('glyphNudge') is None
+
+    def test_nudge_rules_exist_in_both_themes(self):
+        for name in ('light.qss', 'dark.qss'):
+            with open(os.path.join(THEMES, name), encoding='utf-8') as f:
+                text = f.read()
+            assert '[glyphNudge="arrow"]' in text and '[glyphNudge="copy"]' in text

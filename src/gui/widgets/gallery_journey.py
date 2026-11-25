@@ -18,8 +18,10 @@ import html
 import os
 from typing import Callable, Dict, List, Optional
 
-from PyQt6.QtCore import QRect, Qt, QThreadPool, QTimer, QUrl, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QPainter, QTextBlockFormat, QTextCursor
+from PyQt6.QtCore import QRect, QRectF, Qt, QThreadPool, QTimer, QUrl, pyqtProperty, pyqtSignal
+from PyQt6.QtGui import (
+    QColor, QDesktopServices, QPainter, QPainterPath, QTextBlockFormat, QTextCursor,
+)
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar,
     QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -37,7 +39,7 @@ from src.gui.single_link_check import (
 )
 from src.gui.widgets.gallery_properties_panel import _ValueText
 from src.gui.widgets.gallery_style import (
-    icon_button, link_label, repolish as _repolish, set_status_color, styled_button,
+    GLYPH_NUDGE_PROPERTY, icon_button, link_label, repolish as _repolish, set_status_color, styled_button,
 )
 from src.gui.table_row_manager import format_timestamp_for_display, status_label
 from src.gui.theme_manager import get_color_token, get_online_status_colors
@@ -69,7 +71,7 @@ ROW_GAP = 10
 ROW_PADDING = 5
 ROW_LINE = 15            # the row text's line box: Segoe UI 11.5 px at line-height normal
 ACTIONS_HEIGHT = 24      # buttons sit in a 24 px line box there (22 px .ic / .b on the text's baseline)
-BAR_WIDTH, BAR_HEIGHT, BAR_GAP = 230, 5, 5
+BAR_WIDTH, BAR_HEIGHT, BAR_GAP, BAR_RADIUS = 230, 5, 5, 3
 FOCUS_MS = 1500
 PREVIEW_LINES = 6
 STATUS_MS = 5000
@@ -147,16 +149,60 @@ def _timestamp(ts) -> str:
     return format_timestamp_for_display(ts)[0] if ts else ""
 
 
-def _color_name(key: str) -> str:
-    """A status colour ('online', 'partial', 'offline') or text.secondary ('secondary'), as #rrggbb."""
-    if key == 'secondary':
-        return get_color_token('text.secondary').name()
-    return get_online_status_colors()[key].name()
+_STATUS_KEYS = ('online', 'partial', 'offline')
+
+
+class _Bar(QProgressBar):
+    """The mockup's .bar2, painted: QSS drops the 3 px radius on a 5 px bar and leaves square ends.
+
+    A rounded border.light track with the progress.uploading fill clipped to it, so the fill's
+    left end is round and its leading edge square, as the browser draws it. The theme QSS sets
+    both colours (qproperty-trackColor, qproperty-fillColor), so a theme switch reaches them at once.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._track = get_color_token('border.light')
+        self._fill = get_color_token('progress.uploading')
+
+    def _get_track(self) -> QColor:
+        return self._track
+
+    def _set_track(self, color: QColor) -> None:
+        self._track = QColor(color)
+        self.update()
+
+    def _get_fill(self) -> QColor:
+        return self._fill
+
+    def _set_fill(self, color: QColor) -> None:
+        self._fill = QColor(color)
+        self.update()
+
+    trackColor = pyqtProperty(QColor, fget=_get_track, fset=_set_track)
+    fillColor = pyqtProperty(QColor, fget=_get_fill, fset=_set_fill)
+
+    def paintEvent(self, event) -> None:
+        rect = QRectF(self.rect())
+        radius = min(BAR_RADIUS, rect.height() / 2)  # CSS shrinks a radius the box can't hold
+        track = QPainterPath()
+        track.addRoundedRect(rect, radius, radius)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(track, self._track)
+        span = self.maximum() - self.minimum()
+        done = (self.value() - self.minimum()) / span if span > 0 else 0.0
+        if done > 0:
+            painter.setClipPath(track)
+            # Whole pixels, as the browser lays out the fill: a crisp leading edge
+            painter.fillRect(QRectF(rect.x(), rect.y(), round(rect.width() * min(done, 1.0)), rect.height()),
+                             self._fill)
+        painter.end()
 
 
 def _bar() -> QProgressBar:
-    """The mockup's .bar2: 5 px high, a border.light track and a progress.uploading fill (theme QSS)."""
-    bar = QProgressBar()
+    """The mockup's .bar2: 5 px high, a rounded border.light track and a progress.uploading fill."""
+    bar = _Bar()
     bar.setRange(0, 100)
     bar.setTextVisible(False)
     bar.setProperty('journeyRole', 'bar')
@@ -286,6 +332,7 @@ class _HostRow(QFrame):
         self.action_button = styled_button("", primary=True)
         self.action_button.clicked.connect(lambda: self._emit_action('upload'))
         self.open_button = icon_button("↗", "Open gallery")
+        self.open_button.setProperty(GLYPH_NUDGE_PROPERTY, 'arrow')  # the mockup's ↗ sits left of centre here
         self.open_button.clicked.connect(lambda: self._emit_action('open'))
         self.copy_button = icon_button("⧉", "Copy link")
         self.copy_button.clicked.connect(lambda: self._emit_action('copy'))
@@ -356,17 +403,22 @@ class _HostRow(QFrame):
         self._logo_holder.insertWidget(0, logo)
 
     def _render(self) -> None:
-        """The sentence: ``● word`` in its colour, then `` · details`` in text.secondary."""
+        """The sentence: ``● word`` in its colour, then `` · details`` in text.secondary.
+
+        Only the online, partial and offline colours are written into the text (they exist only in
+        Python); the rest is the label's own colour, text.secondary from the theme QSS, so it
+        follows a theme switch at once.
+        """
         word, key = self._status
         parts = list(self._parts)
         if self.data is not None and self.data.state == STATE_UPLOADING and self._progress_text:
             parts.append(self._progress_text)
         details = "".join(f" · {part}" for part in parts if part)
         self.times_label.setText(details)
-        markup = f'<span style="color:{_color_name(key)}">● {html.escape(word)}</span>'
-        if details:
-            markup += f'<span style="color:{_color_name("secondary")}">{html.escape(details)}</span>'
-        self.status_label.set_html(markup)
+        status = f"● {html.escape(word)}"
+        if key in _STATUS_KEYS:
+            status = f'<span style="color:{get_online_status_colors()[key].name()}">{status}</span>'
+        self.status_label.set_html(status + html.escape(details))
 
     def update_row(self, row: HostRow, *, running: bool, mine_uploading: bool, busy: bool) -> None:
         self.data = row
@@ -603,8 +655,9 @@ class _Step(QWidget):
         self.circle.setStyleSheet(f"background-color: {color.name()};")
 
     def text(self) -> str:
-        parts = [l.text() for l in self.findChildren(QLabel) if l.text()]
-        parts += [w.value() for w in self.findChildren(_ValueText) if w.value()]
+        """Every text the step shows (hidden holders such as a row's times_label left out)."""
+        parts = [l.text() for l in self.findChildren(QLabel) if l.text() and l.isVisibleTo(self)]
+        parts += [w.value() for w in self.findChildren(_ValueText) if w.value() and w.isVisibleTo(self)]
         return "\n".join(parts)
 
     def clear_body(self) -> None:
@@ -728,6 +781,7 @@ class GalleryJourney(QWidget):
         self.folder_button = icon_button("📂", "Open folder")
         self.folder_button.clicked.connect(lambda: self._delegate('open_folders_via_menu'))
         self.see_files_link = link_label("See files")
+        self.see_files_link.setContentsMargins(0, 0, 0, 2)  # on the title's baseline, as in the mockup
         self.see_files_link.linkActivated.connect(lambda _text: self.show_files_requested.emit())
         # One of Start / Retry / Rescan at most, then 📂 (.ic's 2 px margin) and the link right after it
         actions.setSpacing(0)
