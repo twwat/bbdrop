@@ -439,7 +439,8 @@ class _HostRow(QFrame):
             status = f'<span style="color:{get_online_status_colors()[key].name()}">{status}</span>'
         self.status_label.set_html(status + html.escape(details))
 
-    def update_row(self, row: HostRow, *, running: bool, mine_uploading: bool, busy: bool) -> None:
+    def update_row(self, row: HostRow, *, running: bool, mine_uploading: bool, busy: bool,
+                   switched_off: bool = False) -> None:
         self.data = row
         state = row.state
         self._set_logo(row.display_name, image_host=False)
@@ -485,7 +486,7 @@ class _HostRow(QFrame):
         self._actions["Show error"].setVisible(bool(row.error))
         self.more_button.setVisible(any(a.isVisible() for a in self._actions.values()))
         self._render()
-        self.apply_context(running, mine_uploading, busy)
+        self.apply_context(running, mine_uploading, busy, switched_off=switched_off)
 
     def set_image_host(self, host_id: str, display_name: str, status: str, color_key: str,
                        details: List[str], *, can_open: bool, can_check: bool) -> None:
@@ -513,13 +514,24 @@ class _HostRow(QFrame):
                                     QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
         self.action_button.parentWidget().layout().invalidate()
 
-    def apply_context(self, running: bool, mine_uploading: bool, busy: bool) -> None:
-        """Enable what depends on the host's worker and the link checker."""
+    def apply_context(self, running: bool, mine_uploading: bool, busy: bool,
+                      switched_off: bool = False) -> None:
+        """Enable what depends on the host's worker and the link checker.
+
+        ``switched_off``: the host is off in Settings, so its button points to the one way to
+        switch it on from here.
+        """
         if self.data is None:
             return
         name = self.data.display_name
         self.action_button.setEnabled(running)
-        self.action_button.setToolTip("" if running else f"{name} isn't running")
+        if running:
+            tip = ""
+        elif switched_off:
+            tip = f"{name} is switched off: use “{SEND_LINK_TEXT}”"
+        else:
+            tip = f"{name} isn't running"
+        self.action_button.setToolTip(tip)
         can_cancel = running and mine_uploading
         self.cancel_button.setEnabled(can_cancel)
         self.cancel_button.setToolTip(
@@ -761,9 +773,6 @@ class GalleryJourney(QWidget):
         self._scroll_timer.timeout.connect(self._scroll_to_focused)
         self._focused_row: Optional[_HostRow] = None
         self._scroll: Optional[QScrollArea] = None
-        # "+ Send to another host": hosts this journey switched on, queued once each has started
-        self._pending_sends: List[str] = []
-        self._spinup_source = None  # the worker manager whose spinup_complete this journey listens to
 
         self._build_ui()
 
@@ -991,8 +1000,6 @@ class GalleryJourney(QWidget):
 
     def shutdown(self) -> None:
         """Stop background reads and timers. The window calls this whenever it closes."""
-        self._pending_sends = []
-        self._stop_listening_for_spinup()
         self._preview_gen += 1
         self._focus_timer.stop()
         self._scroll_timer.stop()
@@ -1143,7 +1150,8 @@ class GalleryJourney(QWidget):
             self._hosts_layout.removeWidget(row)
             self._hosts_layout.insertWidget(index, row)
             running, mine = self._worker_state(data.host_id)
-            row.update_row(data, running=running, mine_uploading=mine, busy=busy)
+            row.update_row(data, running=running, mine_uploading=mine, busy=busy,
+                           switched_off=self._switched_off(data.host_id))
 
         step.summary.setText(self._file_hosts_summary(rows))
         self.send_link.setVisible(_get_manager(self._mw) is not None and bool(self.send_to_another_host_hosts()))
@@ -1198,9 +1206,19 @@ class GalleryJourney(QWidget):
         switched_on = set(enabled)
         return sorted((h for h in configured if h not in switched_on), key=str.lower)
 
+    def _switched_off(self, host_id: str) -> bool:
+        """Off in Settings, by the snapshot's list (False while that is unknown)."""
+        enabled = self._snapshot.enabled_host_ids if self._snapshot is not None else None
+        return enabled is not None and host_id not in enabled
+
     def pending_sends(self) -> List[str]:
-        """Hosts this journey switched on and will upload to once they have started."""
-        return list(self._pending_sends)
+        """Hosts switched on for this gallery that it will be uploaded to once they have started.
+
+        The file host controller holds them, so a send survives the window closing.
+        """
+        if self._item is None:
+            return []
+        return self._mw.file_host_controller.pending_sends_for(self._item.path)
 
     def send_menu(self) -> QMenu:
         """One entry per switched-off host; picking one asks, then switches it on and uploads."""
@@ -1219,66 +1237,17 @@ class GalleryJourney(QWidget):
         menu.deleteLater()  # a new one each time: the switched-off hosts may have changed
 
     def send_to_host(self, host_id: str) -> None:
-        """Ask, then switch the host on as Settings does and queue the upload once it has started.
-
-        The worker re-reads the INI before every upload, so the host is switched on for good
-        (persist=True), and the upload waits for the manager's spinup_complete, which comes after
-        the setting is saved.
-        """
+        """Ask, then hand the send to the file host controller (send_after_spinup), which switches
+        the host on as Settings does and queues the upload once it has started."""
         item = self._item
-        manager = _get_manager(self._mw)
-        if item is None or manager is None:
+        if item is None or _get_manager(self._mw) is None:
             return
         name = get_display_name(host_id)
         answer = QMessageBox.question(
             self, "Send to another host", f"Switch on {name} and upload this gallery to it?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        if manager.get_worker(host_id) is not None:
-            # Switched on in Settings since the snapshot was read: running, no start-up will come
-            self._queue_send(host_id)
-            return
-        if host_id not in self._pending_sends:
-            self._pending_sends.append(host_id)
-        self._listen_for_spinup(manager)
-        self._show_status(f"Starting {name}; the upload is queued once it is running.")
-        manager.enable_host(host_id, persist=True)
-
-    def _listen_for_spinup(self, manager) -> None:
-        if self._spinup_source is manager:
-            return
-        self._stop_listening_for_spinup()
-        manager.spinup_complete.connect(self._on_spinup_complete)
-        self._spinup_source = manager
-
-    def _stop_listening_for_spinup(self) -> None:
-        source, self._spinup_source = self._spinup_source, None
-        if source is not None:
-            try:
-                source.spinup_complete.disconnect(self._on_spinup_complete)
-            except (TypeError, RuntimeError):
-                pass  # already gone with the manager
-
-    def _on_spinup_complete(self, host_id: str, error: str) -> None:
-        """Only for a host this journey switched on, and only once."""
-        if host_id not in self._pending_sends:
-            return
-        self._pending_sends.remove(host_id)
-        if not self._pending_sends:
-            self._stop_listening_for_spinup()
-        if error:
-            self._show_status(f"{get_display_name(host_id)} couldn't start: {error}")
-            return
-        self._queue_send(host_id)
-
-    def _queue_send(self, host_id: str) -> None:
-        item = self._item
-        if item is None:
-            return
-        name = get_display_name(host_id)
-        queued = self._mw.file_host_controller._queue_file_host_upload(item.path, host_id, name, quiet=True)
-        self._show_status(f"Queued upload to {name}." if queued else f"Couldn't queue an upload to {name}.")
+        if answer == QMessageBox.StandardButton.Yes:
+            self._mw.file_host_controller.send_after_spinup(item.path, host_id)
 
     def _on_host_action(self, host_id: str, action: str) -> None:
         row = self._rows.get(host_id)
@@ -1369,7 +1338,7 @@ class GalleryJourney(QWidget):
             if row.data is None:
                 continue
             running, mine = self._worker_state(host_id)
-            row.apply_context(running, mine, busy)
+            row.apply_context(running, mine, busy, switched_off=self._switched_off(host_id))
 
         host_id = item.image_host_id or 'imx'
         can = self._checker.can_check_image(host_id)

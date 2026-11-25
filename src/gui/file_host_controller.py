@@ -9,7 +9,7 @@ import os
 import queue
 import threading
 import traceback
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional, Set
 
 from PyQt6.QtCore import QObject, Qt
 
@@ -33,6 +33,9 @@ class FileHostController(QObject):
         self._forget_queue = None
         self._wired_link_checker = None
         self._link_check_label = None
+        # send_after_spinup: host id -> gallery paths to queue once that host has started
+        self._sends_after_spinup: Dict[str, Set[str]] = {}
+        self._spinup_source = None  # the worker manager whose spinup_complete is connected
         removed = getattr(getattr(main_window, 'queue_manager', None), 'galleries_removed', None)
         if removed is not None:
             removed.connect(self._forget_galleries)
@@ -196,6 +199,53 @@ class FileHostController(QObject):
             QMessageBox.information(self._main_window, "Upload Queued",
                 f"Gallery queued for upload to {display_name}.\nThe upload will begin shortly.")
         return True
+
+    def send_after_spinup(self, gallery_path: str, host_id: str) -> None:
+        """Switch a host on for good, as Settings does, and queue the gallery once it has started.
+
+        The Properties window's "+ Send to another host" calls this after the user said Yes. The
+        pending send lives here, not in the window, so closing the window during the start-up
+        doesn't drop it. The worker re-reads the INI before every upload, so the upload waits for
+        the manager's spinup_complete, which comes after the setting is saved. A failed start
+        queues nothing for that host and says why on the status bar.
+        """
+        from src.core.host_registry import get_display_name
+        name = get_display_name(host_id)
+        manager = getattr(self._main_window, 'file_host_manager', None)
+        if manager is None:
+            self._show_status(f"Couldn't switch on {name}: the file hosts aren't running.")
+            return
+        if manager.get_worker(host_id) is not None:
+            # Already running (switched on in Settings meanwhile): no start-up will come
+            self._queue_sent(gallery_path, host_id)
+            return
+        self._sends_after_spinup.setdefault(host_id, set()).add(gallery_path)
+        if self._spinup_source is not manager:
+            manager.spinup_complete.connect(self._on_spinup_for_send)
+            self._spinup_source = manager
+        self._show_status(f"Starting {name}; the upload is queued once it is running.")
+        manager.enable_host(host_id, persist=True)
+
+    def pending_sends_for(self, gallery_path: str) -> List[str]:
+        """Hosts a send_after_spinup for this gallery is still waiting on, sorted."""
+        return sorted(h for h, paths in self._sends_after_spinup.items() if gallery_path in paths)
+
+    def _on_spinup_for_send(self, host_id: str, error: str) -> None:
+        paths = self._sends_after_spinup.pop(host_id, None)
+        if not paths:
+            return
+        if error:
+            from src.core.host_registry import get_display_name
+            self._show_status(f"{get_display_name(host_id)} couldn't start: {error}")
+            return
+        for path in sorted(paths):
+            self._queue_sent(path, host_id)
+
+    def _queue_sent(self, gallery_path: str, host_id: str) -> None:
+        from src.core.host_registry import get_display_name
+        name = get_display_name(host_id)
+        queued = self._queue_file_host_upload(gallery_path, host_id, name, quiet=True)
+        self._show_status(f"Queued upload to {name}." if queued else f"Couldn't queue an upload to {name}.")
 
     def _describe_queued_upload(self, gallery_path: str, host_name: str,
                                 upload_id: Optional[int]) -> str:

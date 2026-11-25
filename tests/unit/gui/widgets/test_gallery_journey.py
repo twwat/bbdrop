@@ -1544,8 +1544,13 @@ class TestFileHostsMockup:
 class TestSendToAnotherHost:
     @pytest.fixture
     def manager(self, mw):
+        """The real FileHostController holds the pending sends (it outlives the window); only its
+        queue path is mocked."""
         manager = FakeWorkerManager(mw.workers)
         mw.file_host_manager = manager
+        controller = FileHostController(mw)
+        controller._queue_file_host_upload = Mock(return_value=True)
+        mw.file_host_controller = controller
         return manager
 
     def test_send_to_another_host_flow(self, make_journey, mw, item, manager, configured_hosts):
@@ -1606,12 +1611,17 @@ class TestSendToAnotherHost:
         with patch.object(gallery_journey.QMessageBox, 'question',
                           return_value=QMessageBox.StandardButton.Yes):
             asking.send_to_host('katfile')
-        assert asking.pending_sends() == ['katfile'] and other.pending_sends() == []
+            other.send_to_host('tezfiles')
+        assert asking.pending_sends() == ['katfile'] and other.pending_sends() == ['tezfiles']
         manager.spinup_complete.emit('katfile', '')
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'katfile', 'Katfile', quiet=True)
         assert asking.pending_sends() == []
-        assert other.pending_sends() == []
+        assert other.pending_sends() == ['tezfiles']  # still waiting for its own host
+        manager.spinup_complete.emit('tezfiles', '')
+        mw.file_host_controller._queue_file_host_upload.assert_called_with(
+            other_item.path, 'tezfiles', 'TezFiles', quiet=True)
+        assert mw.file_host_controller._queue_file_host_upload.call_count == 2
 
     def test_send_to_a_host_already_running_queues_at_once(self, make_journey, mw, item, manager,
                                                            configured_hosts):
@@ -1626,15 +1636,20 @@ class TestSendToAnotherHost:
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'katfile', 'Katfile', quiet=True)
 
-    def test_shutdown_stops_listening(self, make_journey, mw, manager, configured_hosts):
+    def test_a_confirmed_send_survives_closing_the_window(self, make_journey, mw, item, manager,
+                                                         configured_hosts):
+        """The host is switched on for good and the status bar promised the upload: closing the
+        window during the start-up must not drop it."""
         from PyQt6.QtWidgets import QMessageBox
         j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
         with patch.object(gallery_journey.QMessageBox, 'question',
                           return_value=QMessageBox.StandardButton.Yes):
             j.send_to_host('katfile')
         j.shutdown()
+        j.deleteLater()
         manager.spinup_complete.emit('katfile', '')
-        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'katfile', 'Katfile', quiet=True)
 
     def test_send_link_hidden_when_all_on(self, make_journey, manager, configured_hosts):
         j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=list(CONFIGURED_HOSTS))
@@ -1780,3 +1795,24 @@ class TestFileHostsCircle:
         rows = [make_row(f'host{i}', s, progress=(1, 2) if s == 'uploading' else None)
                 for i, s in enumerate(states)]
         assert make_journey(rows=rows).step_widget("File hosts").circle_kind == kind
+
+
+class TestSwitchedOffTooltip:
+    def test_disabled_button_of_a_switched_off_host_points_to_send(self, make_journey, mw):
+        j = make_journey(rows=[make_row('k2s', 'failed', download_url=''),
+                               make_row('filejoker', 'offline'), make_row('rapidgator', 'not_sent')],
+                         enabled_host_ids=['rapidgator'])
+        for host, label in (('k2s', "Retry"), ('filejoker', "Reupload")):
+            button = j.host_row(host).button(label)
+            assert not button.isEnabled()
+            name = j.host_row(host).data.display_name
+            assert button.toolTip() == f"{name} is switched off: use “+ Send to another host”"
+        # Switched on but not running: the old reason
+        assert j.host_row('rapidgator').button("Upload").toolTip() == "Rapidgator isn't running"
+
+    def test_the_tooltip_follows_the_worker_coming_up(self, make_journey, mw):
+        j = make_journey(rows=[make_row('k2s', 'failed', download_url='')], enabled_host_ids=['rapidgator'])
+        mw.add_worker('k2s')
+        j._apply_enablement()
+        button = j.host_row('k2s').button("Retry")
+        assert button.isEnabled() and button.toolTip() == ""

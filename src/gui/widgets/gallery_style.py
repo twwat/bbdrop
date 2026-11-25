@@ -128,6 +128,8 @@ class _LinkLabel(QLabel):
 def link_label(text: str) -> QLabel:
     """A blue label link (.link): emits ``linkActivated`` when clicked."""
     label = _LinkLabel(text)
+    # Fully hinted, unlike the buttons: measured against the mockup, vertical-only hinting drew the bold
+    # 8.625 pt "+ Send to another host" 129 px wide (mockup 124, hinted 127) and "See files" 46 (44, 47)
     label.setProperty(STYLE_PROPERTY, 'link')
     return label
 

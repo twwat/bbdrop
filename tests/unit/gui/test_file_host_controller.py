@@ -667,3 +667,79 @@ class TestRelocationTellsOpenWindows:
         emitted = [c.args for c in main_window.queue_manager.gallery_path_changed.emit.call_args_list]
         assert emitted == [(str(old_parent / 'a'), str(new_parent / 'a')),
                            (str(old_parent / 'b'), str(new_parent / 'b'))]
+
+
+
+class TestSendAfterSpinup:
+    """A send from the Properties window's "+ Send to another host": the controller (which outlives
+    the window) switches the host on and queues the gallery once the host has started."""
+
+    @pytest.fixture
+    def env(self, qapp):
+        from PyQt6.QtCore import QObject, pyqtSignal
+
+        class Manager(QObject):
+            spinup_complete = pyqtSignal(str, str)
+
+            def __init__(self):
+                super().__init__()
+                self.workers = {}
+                self.enable_host = Mock()
+
+            def get_worker(self, host_id):
+                return self.workers.get(host_id)
+
+        mw = Mock()
+        mw.queue_manager = None
+        mw.file_host_manager = Manager()
+        controller = FileHostController(mw)
+        controller._queue_file_host_upload = Mock(return_value=True)
+        return controller, mw
+
+    def test_switches_on_and_queues_after_the_start_up(self, env):
+        controller, mw = env
+        controller.send_after_spinup('/g/a', 'katfile')
+        mw.file_host_manager.enable_host.assert_called_once_with('katfile', persist=True)
+        controller._queue_file_host_upload.assert_not_called()
+        assert controller.pending_sends_for('/g/a') == ['katfile']
+        mw.file_host_manager.spinup_complete.emit('katfile', '')
+        controller._queue_file_host_upload.assert_called_once_with('/g/a', 'katfile', 'Katfile', quiet=True)
+        mw.statusBar.return_value.showMessage.assert_called_with("Queued upload to Katfile.", 5000)
+        assert controller.pending_sends_for('/g/a') == []
+        mw.file_host_manager.spinup_complete.emit('katfile', '')  # once only
+        assert controller._queue_file_host_upload.call_count == 1
+
+    def test_queues_only_the_paths_waiting_for_that_host(self, env):
+        controller, mw = env
+        controller.send_after_spinup('/g/a', 'katfile')
+        controller.send_after_spinup('/g/b', 'katfile')
+        controller.send_after_spinup('/g/c', 'tezfiles')
+        mw.file_host_manager.spinup_complete.emit('katfile', '')
+        queued = sorted(c.args[0] for c in controller._queue_file_host_upload.call_args_list)
+        assert queued == ['/g/a', '/g/b']
+        assert controller.pending_sends_for('/g/c') == ['tezfiles']
+
+    def test_a_failed_start_queues_nothing_and_says_why(self, env):
+        controller, mw = env
+        controller.send_after_spinup('/g/a', 'katfile')
+        mw.file_host_manager.spinup_complete.emit('katfile', 'no credentials')
+        controller._queue_file_host_upload.assert_not_called()
+        mw.statusBar.return_value.showMessage.assert_called_with("Katfile couldn't start: no credentials", 5000)
+        assert controller.pending_sends_for('/g/a') == []
+        mw.file_host_manager.spinup_complete.emit('katfile', '')  # a later start-up isn't this send's
+        controller._queue_file_host_upload.assert_not_called()
+
+    def test_a_running_host_is_queued_at_once(self, env):
+        controller, mw = env
+        mw.file_host_manager.workers['katfile'] = Mock()
+        controller.send_after_spinup('/g/a', 'katfile')
+        mw.file_host_manager.enable_host.assert_not_called()
+        controller._queue_file_host_upload.assert_called_once_with('/g/a', 'katfile', 'Katfile', quiet=True)
+
+    def test_without_a_worker_manager_nothing_happens_but_a_message(self, env):
+        controller, mw = env
+        mw.file_host_manager = None
+        controller.send_after_spinup('/g/a', 'katfile')
+        controller._queue_file_host_upload.assert_not_called()
+        mw.statusBar.return_value.showMessage.assert_called_with(
+            "Couldn't switch on Katfile: the file hosts aren't running.", 5000)
