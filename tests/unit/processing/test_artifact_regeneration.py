@@ -332,14 +332,28 @@ def test_each_copy_starts_from_its_own_file(env):
         assert _images(_get(directory))["a.jpg"]["width"] == 4032
 
 
-@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def _bad_sections(**override):
+    return json.dumps({**_full_record(), **override})
+
+
+@pytest.mark.parametrize("damage", [
+    None,                                               # missing
+    "{not json",                                        # corrupt
+    "[1, 2]",                                           # not an object
+    _bad_sections(meta=None),
+    _bad_sections(settings=None),
+    _bad_sections(stats=[]),
+    _bad_sections(images=None),
+    _bad_sections(images=["a.jpg"]),
+], ids=["missing", "corrupt", "not-an-object", "meta-null", "settings-null",
+        "stats-list", "images-null", "image-not-object"])
 def test_a_missing_or_corrupt_copy_starts_from_the_loaded_record(env, damage):
     mine = _full_record()
     mine["failures"] = [{"filename": "x.jpg", "failed_at": "t1", "reason": "uploaded copy"}]
     _put(_uploaded(env), mine)
-    if damage == "corrupt":
+    if damage is not None:
         with open(_record_path(env.central), "w", encoding="utf-8") as f:
-            f.write("{not json")
+            f.write(damage)
 
     _regenerate_real(env, _real_item(env))
 
@@ -472,7 +486,7 @@ def test_queue_regeneration_logs_failures():
         handler._regen_executor.shutdown(wait=True)
 
     messages = [c.args[0] for c in log.call_args_list]
-    assert any("Auto-regen failed" in m and "locked" in m for m in messages)
+    assert any("Auto-regen failed" in m and "locked" in m and "/g" in m for m in messages)
 
 
 def test_queue_regeneration_after_shutdown_is_quiet():

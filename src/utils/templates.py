@@ -403,6 +403,19 @@ _RECORD_TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 _IMAGE_FACTS = ('width', 'height', 'size_bytes', 'uploaded_ts')
 
 
+def _record_sections_ok(record) -> bool:
+    """A record whose sections regeneration writes into have the expected types:
+    a JSON object, dict meta/settings/stats when present, and a list of objects
+    for images when present."""
+    if not isinstance(record, dict):
+        return False
+    for key in ('meta', 'settings', 'stats'):
+        if key in record and not isinstance(record[key], dict):
+            return False
+    images = record.get('images', [])
+    return isinstance(images, list) and all(isinstance(entry, dict) for entry in images)
+
+
 def _fill_missing_image_facts(images: Optional[list], db_images: Optional[list]) -> None:
     """Fill each record image's missing (0 or absent) width, height, size_bytes and
     uploaded_ts from the gallery's DB rows (``QueueStore.get_uploaded_images``),
@@ -718,7 +731,7 @@ def save_gallery_artifacts(
             'gallery_url': results.get('gallery_url', ''),
             'status': 'completed',
             'started_at': results.get('started_at') or None,
-            'finished_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            'finished_at': datetime.now().strftime(_RECORD_TIME_FORMAT),
             'uploader_version': __version__,
             'media_type': results.get('media_type', 'image'),
             'image_host': image_host_id or '',
@@ -752,7 +765,7 @@ def save_gallery_artifacts(
         'failures': [
             {
                 'filename': fname,
-                'failed_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                'failed_at': datetime.now().strftime(_RECORD_TIME_FORMAT),
                 'reason': reason,
             }
             for fname, reason in results.get('failed_details', [])
@@ -769,8 +782,8 @@ def save_gallery_artifacts(
         try:
             with open(json_path, 'r', encoding='utf-8') as jf:
                 record = json.load(jf)
-            if not isinstance(record, dict):
-                raise ValueError("not a JSON object")
+            if not _record_sections_ok(record):
+                raise ValueError("not a record with the expected sections")
         except (OSError, ValueError):
             record = copy.deepcopy(existing_record)
         meta = record.setdefault('meta', {})

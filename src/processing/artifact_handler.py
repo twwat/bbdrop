@@ -456,8 +456,12 @@ class ArtifactHandler(QObject):
         regeneration. _auto_regen_background acts only on completed galleries,
         honours auto_regenerate_bbcode and logs a failure.
         """
+        self._submit_auto_regen(0, gallery_path)
+
+    def _submit_auto_regen(self, db_id: int, gallery_path: str) -> None:
+        """Hand one automatic regeneration to the serial regen executor."""
         try:
-            self._regen_executor.submit(self._auto_regen_background, 0, gallery_path)
+            self._regen_executor.submit(self._auto_regen_background, db_id, gallery_path)
         except RuntimeError:
             # Executor already shut down — app is tearing down, skip.
             pass
@@ -471,11 +475,7 @@ class ArtifactHandler(QObject):
         timer = self._pending_regen_timers.pop(db_id, None)
         if timer is not None:
             timer.deleteLater()
-        try:
-            self._regen_executor.submit(self._auto_regen_background, db_id, gallery_path)
-        except RuntimeError:
-            # Executor already shut down — app is tearing down, skip.
-            pass
+        self._submit_auto_regen(db_id, gallery_path)
 
     def _auto_regen_background(self, db_id: int, gallery_path: str = ""):
         """Regenerate artifacts for the gallery (worker thread).
@@ -483,6 +483,7 @@ class ArtifactHandler(QObject):
         gallery_path from the worker signal is authoritative; db_id
         resolution against item.db_id is a legacy fallback only.
         """
+        path = gallery_path
         try:
             path = gallery_path or self._db_id_to_path.get(db_id)
             if not path:
@@ -498,7 +499,7 @@ class ArtifactHandler(QObject):
             if self.should_auto_regenerate_bbcode(path):
                 self.regenerate_bbcode_for_gallery(path, force=False)
         except Exception as e:
-            log(f"Auto-regen failed for #{db_id}: {e}",
+            log(f"Auto-regen failed for #{db_id} ({path or 'no path'}): {e}",
                 level="warning", category="artifact")
 
     def _get_regen_debounce_ms(self) -> int:
