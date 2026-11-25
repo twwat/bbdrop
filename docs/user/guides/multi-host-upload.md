@@ -61,13 +61,17 @@ Gofile reports no total, so BBDrop shows no storage bar for Gofile. Its **Test C
 
 ## Seeing and Fixing a Gallery's File Host Uploads
 
-The **File Hosts** column in the queue shows one icon for each host that has an upload record for the gallery or is enabled. Click an icon to open the gallery's Properties window at that host's row. Double-clicking an icon does the same. The window's **File hosts** step shows one row for each host with its status, when it was sent and last checked, and the full download link. Each row has at most one labelled button for its state:
+The **File Hosts** column in the queue shows one icon for each host that has an upload record for the gallery or is enabled. Click an icon to open the gallery's Properties window at that host's row. Double-clicking an icon does the same. The window's **File hosts** step shows one row for each enabled host, and for each host with an upload record, with its status, when it was sent and last checked, and the full download link. Each row has at most one labelled button for its state:
 
 - **Upload** — the host has no upload yet
 - **Retry** — the upload failed (the row shows the reason)
 - **Reupload** — the host reports the upload as offline
 
-A row's **⋯** menu shows what applies to its state: **Check now** checks this one gallery on that host (once it's sent), **Reupload** (for online or not-yet-checked uploads), **Copy link** and **Open link** (when there's a link), and **Show error** (when there's an error). When a host fails or reports an upload offline, the window's attention bar offers the fix. If several hosts need fixing, **Fix N** lists each action and asks before it starts. See [Queue Management](queue-management.md#gallery-properties-window) for the whole window.
+A row's **⋯** menu shows what applies to its state: **Check now** checks this one gallery on that host (once it's sent), **Reupload** (for online or not-yet-checked uploads), **Copy link** and **Open link** (when there's a link), and **Show error** (when there's an error). When a host fails or reports an upload offline, the window's attention bar offers the fix. If several hosts need fixing, the button reads **Fix both** or **Fix all N** and asks **Run these fixes?** before it starts, listing each action. See [Queue Management](queue-management.md#gallery-properties-window) for the whole window.
+
+### Sending a gallery to another host
+
+The step's **+ Send to another host** link lists the hosts you've switched off in **Settings**. Pick one and confirm **Switch on <host> and upload this gallery to it?**. BBDrop switches the host on, as **Settings** does, and queues the gallery's upload once the host's worker has started. Closing the window doesn't cancel it. If the host can't start, BBDrop queues nothing and the status bar says "<host> couldn't start: <error>".
 
 Right-click an icon in the column for **Copy Link**, **Check Online Status** and **Reupload to** the host.
 

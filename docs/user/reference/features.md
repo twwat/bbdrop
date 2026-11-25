@@ -1737,28 +1737,32 @@ DUPLICATE_DETECTION = {
 **Tabs:** **Overview** and **Files**. The **⋯** button opens the gallery's right-click menu for this one gallery (**Start Selected**, **Delete Selected** and the rest act on this gallery).
 
 **Overview tab:**
-- **Attention bar**: Lists offline or failed file hosts, a failed gallery, out-of-date forum posts and offline images, with one fix button. One fix is labelled with the fix; several read **Fix N** and ask first, listing each action. Offline images have no fix and link to the Files tab.
-- **Left column**: Cover (or **First image** / **Screenshot sheet**), thumbnails with a **+N** tile, the values of the folder or source, tab, name, uploaded count, status, added and finished times, size, transfer speed, renamed state, template, image host, gallery ID, Custom 1-4, Ext 1-4, IMX.to online status and media type (hidden columns included; columns that only draw something, such as progress, cover, action and file host columns, are covered by the steps instead), and editable **Template**, **Image host** and Custom/Ext fields. The image host is locked once a gallery has started uploading or has completed.
+- **Attention bar**: Lists offline or failed file hosts, a failed gallery and offline images, with one fix button. One fix is labelled with the fix; two read **Fix both** and more read **Fix all N**, and several fixes ask **Run these fixes?** first, listing each action. Offline images have no fix; that part of the sentence links to the Files tab.
+- **Left column**: The cover (captioned "cover · <file>", "first image · <file>" or "screenshot sheet · <file>"; **No preview** without one), a strip of five thumbnails whose **+N** tile opens the Files tab, and a **Properties** list: **Folder**, **Added**, **Finished**, **Size**, **Avg speed**, **Template**, **Image host**, **Renamed** (IMX.to galleries with an ID only: **Yes** or **Pending**), **Custom 1-4**, **Ext 1-4** and **More** (empty Custom and Ext fields whose columns are hidden fold under it). **Template**, **Image host** and the Custom/Ext fields are editable in place. The image host is locked once a gallery has started uploading or has completed.
 - **Right column**: Five steps in the order things happen.
 
 | Step | Contents |
 |---|---|
-| **Images** | Uploaded count, progress, **Start** / **Retry** / **Rescan** (scan-failed galleries), **See files**, **Folder** |
-| **Image host** | Logo, online count and last check, gallery ID, renamed state (IMX.to), open, copy link, check now |
-| **File hosts** | One row per host with a record or enabled: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), a copy-link button, and a **⋯** menu (**Check now** for sent uploads, **Reupload** for online or unchecked uploads, **Copy link**, **Open link**, **Show error**) |
-| **BBCode** | Preview, template used, **Copy**, regenerate, full view |
-| **Forum** | One line per post with its status, **Update post** for stale posts, open, **+ Post somewhere else**, **Post** when none |
+| **Images** | Uploaded count, progress and speed, **Start** / **Retry** / **Rescan** (scan-failed galleries), the **See files** link, the 📂 **Open folder** button |
+| **Image host** | Logo, online count, gallery ID and last check, **Open gallery**, **Copy link**, **Check now** |
+| **File hosts** | One row per enabled host and per host with a record: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), a copy-link button, and a **⋯** menu (**Check now** for sent uploads, **Reupload** for online or unchecked uploads, **Copy link**, **Open link**, **Show error**). The header shows "N of M good · one archive, <size>" and the **+ Send to another host** link |
+| **BBCode** | First three lines, template used, **Copy**, **↻** (**Regenerate**), **⤢** (**Open full**) |
+| **Forum** | One line per post (board and section, when posted, status), **Update post** for stale posts, **↗** (**Open the post**), **+ Post somewhere else**, **Not posted** with **Post** when none |
 
 **Check now** in a file host row's **⋯** menu runs a real check of this one gallery on that host and stores the result.
 
+**+ Send to another host** lists the hosts that are switched off in **Settings**. After you confirm **Switch on <host> and upload this gallery to it?**, `FileHostController.send_after_spinup()` switches the host on and queues the upload once the host's worker reports it has started. The controller holds the send, so closing the window doesn't cancel it. A host that fails to start queues nothing, and the status bar says "<host> couldn't start: <error>".
+
 **Files tab:**
-- **Columns**: Name, Dimensions, Size, On image host, Uploaded
-- **Details**: Preview, full path, dimensions, size, image and thumbnail links, **Set as cover**, **Copy link**, **Open**, **Show in folder**
-- **Add Files...**, **Remove Selected**, **Select All**, **Select Invalid**, **Select Offline**, and drag and drop
-- **Changes wait for Apply**: added files are marked new and removed files are struck through. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting, or starting the upload from the window, asks **Apply**, **Discard** or **Cancel**; if **Apply** can't apply them, the **Files** tab shows why.
+- **Toolbar**: **Add files**, **Remove**, and "Select: all, invalid (N), offline on <host> (N)" (a link with a count of 0 is disabled), with a summary at the right
+- **Columns**: **Name** (with a thumbnail, and a "cover" badge on the cover), **Dimensions**, **Size**, **On <host>** (for example **On IMX.to**: **● Online**, **● Offline** or **Not checked**) and **Uploaded** (the upload time, or **Pending**, **Failed** or **Invalid**)
+- **Details pane**: Preview, filename, **Path**, **Dimensions**, **Size**, **Image**, **Thumbnail** and, for an invalid file or a failed upload, **Problem**; **Set as cover** and the **⧉** (copy image link), **↗** (open) and **📂** (show in folder) buttons
+- Drag and drop onto the list adds files
+- **Changes wait for Apply**: added files are marked new and removed files are struck through. The pending strip under the toolbar shows how many, with **Apply** and **Discard**. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting, or starting the upload from the window, asks **Apply**, **Discard** or **Cancel**; if **Apply** can't apply them, the **Files** tab shows why.
 - A file with the same name as an existing one is replaced only after you confirm, and never in a completed gallery.
-- **Add Files...** and **Remove Selected** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
+- **Add files** and **Remove** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
 - Videos show the video file and **Preview screenshot sheet**.
+- A moved or missing folder: the summary reads "Folder missing: <path>" and the tab lists the images recorded at upload (names, dimensions, sizes, upload times) from the database. The list is read-only.
 
 **Elsewhere:** Dropping files on a gallery's table row copies them in after you confirm and never overwrites a same-named file. It reports the files it couldn't add.
 
@@ -1899,48 +1903,98 @@ class QueueManager:
 
 ---
 
-### Artifact Storage
+### Gallery Record (Artifact Storage)
 
-**Location:** `~/.bbdrop/artifacts/`
-**Format:** JSON
-**Purpose:** Store upload metadata and results
+**Location:** the gallery's `.uploaded/` folder and the `galleries/` folder of central storage (`~/.bbdrop/galleries/`), each copy kept when its **Gallery Artifacts** setting is on
+**Files:** `{Gallery Name}_{GalleryID}.json` (the record) and `{Gallery Name}_{GalleryID}_bbcode.txt` (the BBCode)
+**Purpose:** The record holds everything about the upload on its own, so the BBCode can be rebuilt from it without a re-upload.
 
-**Artifact Structure:**
+**Record structure** (abridged):
 ```json
 {
-  "gallery_id": "abc123xyz",
-  "name": "Summer Vacation",
-  "path": "/home/user/images/vacation",
-  "uploaded_at": 1700000000,
-  "image_count": 127,
-  "total_size": 245823412,
-  "gallery_url": "https://imx.to/g/abc123xyz",
+  "meta": {
+    "gallery_name": "Summer Vacation",
+    "gallery_title": "Summer Vacation",
+    "gallery_id": "abc123xyz",
+    "gallery_url": "https://imx.to/g/abc123xyz",
+    "status": "completed",
+    "started_at": "2026-11-20 14:02:11",
+    "finished_at": "2026-11-20 14:09:48",
+    "regenerated_at": "2026-11-21 09:15:03",
+    "uploader_version": "0.9.12",
+    "media_type": "image",
+    "image_host": "imx"
+  },
+  "settings": {
+    "thumbnail_size": 3,
+    "thumbnail_format": 2,
+    "template_name": "default",
+    "parallel_batch_size": 4,
+    "video_details_template": ""
+  },
+  "stats": {
+    "total_images": 127,
+    "successful_count": 127,
+    "failed_count": 0,
+    "upload_time": 457.2,
+    "total_size": 245823412,
+    "uploaded_size": 245823412,
+    "avg_width": 4000, "avg_height": 3000,
+    "max_width": 4000, "max_height": 3000,
+    "min_width": 4000, "min_height": 3000,
+    "transfer_speed_mb_s": 0.51
+  },
   "images": [
     {
-      "filename": "IMG_0001.jpg",
-      "url": "https://imx.to/i/abc001",
-      "size": 3200000,
+      "original_filename": "IMG_0001.jpg",
+      "image_url": "https://imx.to/i/abc001",
+      "thumb_url": "https://imx.to/u/t/abc001.jpg",
+      "bbcode": "[url=...][img]...[/img][/url]",
       "width": 4000,
-      "height": 3000
+      "height": 3000,
+      "size_bytes": 3200000,
+      "uploaded_ts": 1763647331
     }
   ],
-  "file_host_links": {
-    "rapidgator": "https://rapidgator.net/file/xyz789",
-    "fileboom": "https://fboom.me/file/abc123",
-    "keep2share": "https://k2s.cc/file/def456"
-  },
-  "custom_fields": {
-    "custom1": "Photographer: John Doe",
-    "custom2": "Location: Hawaii"
-  },
-  "ext_fields": {
-    "ext1": "https://pixeldrain.com/u/abc123",
-    "ext2": "file_id_12345",
-    "ext3": "245823412",
-    "ext4": "12.34"
-  }
+  "cover_result": [],
+  "file_hosts": [
+    {
+      "host": "rapidgator",
+      "download_url": "https://rapidgator.net/file/xyz789",
+      "file_id": "xyz789",
+      "file_name": "Summer Vacation.zip",
+      "md5_hash": "...",
+      "file_size": 245823412,
+      "deduped": false,
+      "part": 1,
+      "uploaded_at": "2026-11-20 14:11:02"
+    }
+  ],
+  "failures": [
+    { "filename": "IMG_0099.jpg", "failed_at": "2026-11-20 14:05:40", "reason": "..." }
+  ],
+  "bbcode_full": "..."
 }
 ```
+
+**One field per fact, written once.** Each fact sits in one field and is written when it happens:
+
+| Field | Written by |
+|---|---|
+| `meta.started_at`, `meta.finished_at`, `meta.uploader_version`, `settings.thumbnail_size`, `settings.thumbnail_format`, `settings.parallel_batch_size`, `stats`, `failures` | The upload's own save, once per upload |
+| `meta.image_host` | The upload's save: the ID of the image host the gallery uploaded to (for example `imx`) |
+| `images[].uploaded_ts` | The moment the image host answered with success (a Unix time) |
+| `images[].width`, `images[].height`, `images[].size_bytes` | The upload's save. There is no per-image `gallery_id`; `meta.gallery_id` is the gallery's ID |
+| `file_hosts[].uploaded_at` | The finish time of that file host upload, in local time |
+| `meta.regenerated_at`, `settings.template_name`, `bbcode_full` | Each BBCode regeneration |
+
+Each upload saves its record once. An earlier second save overwrote `settings.thumbnail_size`, `settings.thumbnail_format` and the batch setting with the main window's drop-downs, which are wrong for Turbo and Pixhost uploads or after a settings change.
+
+**Regeneration updates the record in place.** Regenerating the BBCode (a template change, a rename, a Custom or Ext field change, or **Regenerate**) starts from each copy's own file (`.uploaded/` and central) and writes only the BBCode, `settings.template_name`, `meta.regenerated_at`, `file_hosts`, `cover_result` and the gallery's name, title and ID. It keeps the upload's `finished_at`, `failures` and `uploader_version`. It also fills what is still missing: image sizes (`width`, `height`, `size_bytes`) and upload times (`uploaded_ts`) from the database, `stats` dimensions that are 0, and an empty `meta.gallery_url` or `meta.image_host`. A copy that is missing or isn't valid JSON starts from the record the regeneration loaded.
+
+**Start-up size backfill.** An earlier bug left many images with a width and height of 0. At start-up, BBDrop measures those images where the folder still exists and writes the sizes to the database, then regenerates each changed completed gallery's record so both copies get the sizes (when **Auto-regenerate artifacts when data changes** is on). Galleries whose folder is gone are skipped. The job marks itself done when it finishes; if you quit first, it continues at the next start.
+
+Records already damaged by earlier regenerations aren't repaired: the original finish time, failures and uploader version weren't kept anywhere else.
 
 ---
 

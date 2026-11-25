@@ -14,7 +14,7 @@ Shows all your galleries with status, progress, and settings. Right-click any ga
 
 Key columns: Name, Status, Progress, Images, Size, Template, Image Host. Right-click the column header to show or hide over 25 available columns including custom fields, file host status, and online status.
 
-**Double-click** a gallery to open its Properties window: one window per gallery that shows everything about it, including the values of hidden columns, and lets you act on it. Click a host icon in the file hosts column to open the window at that host. Cells in the Custom 1-4 and Ext 1-4 columns still edit in place on double-click. See [Queue Management](queue-management.md#gallery-properties-window) for what the window contains.
+**Double-click** a gallery to open its Properties window: one window per gallery with its cover, its values (including Custom and Ext fields whose columns are hidden), its files, and the steps from images to forum post, where you can act on each. Click a host icon in the file hosts column to open the window at that host. Cells in the Custom 1-4 and Ext 1-4 columns still edit in place on double-click. See [Queue Management](queue-management.md#gallery-properties-window) for what the window contains.
 
 ### Queue controls (below the queue)
 

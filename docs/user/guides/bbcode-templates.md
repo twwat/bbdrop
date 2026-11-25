@@ -116,7 +116,7 @@ When you change a template, rename a gallery, or update custom fields, BBCode ca
 - **Automatic** — Enable "Auto-regenerate artifacts when data changes" in **Settings > General** (on by default)
 - **Manual** — Right-click a completed gallery and select **Regenerate BBCode**
 
-Regeneration works from the saved JSON artifact, so no re-upload is needed.
+Regeneration works from the saved JSON artifact, so no re-upload is needed. It updates the record in place: it rewrites the BBCode, the template name, the file host links and a `regenerated_at` time, keeps the upload's finish time, failures and version, and fills in any image sizes and upload times the record is missing. See [Gallery Record](../reference/features.md#gallery-record-artifact-storage) for the fields.
 
 !!! warning
     If you delete the JSON artifact file, BBCode can no longer be regenerated for that gallery. Keep central storage enabled to maintain a backup copy.
