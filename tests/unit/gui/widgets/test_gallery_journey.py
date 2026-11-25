@@ -106,7 +106,7 @@ def make_row(host_id='k2s', state='online', **kw):
 
 def make_snapshot(item, rows=(), **kw):
     values = dict(path=item.path, gallery_fk=item.db_id, host_rows=list(rows), image_scan=None,
-                  images=[], local_files=[], forum_posts=[], destinations=[])
+                  images=[], forum_posts=[], destinations=[])
     values.update(kw)
     return GallerySnapshot(**values)
 

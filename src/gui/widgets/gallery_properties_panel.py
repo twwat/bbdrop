@@ -871,8 +871,8 @@ class GalleryPropertiesPanel(QWidget):
     # ------------------------------------------------------- cover and strip
 
     def set_thumbnail_sources(self, paths: List[str], folder_exists: bool = True) -> None:
-        """Full paths of the gallery's images, in Explorer order (GallerySnapshot.local_files),
-        and whether its folder exists (GallerySnapshot.folder_exists, read on a pool thread)."""
+        """Full paths of the gallery's images, in Explorer order (GallerySnapshot.source.files),
+        and whether its folder exists (GallerySnapshot.source.exists, read on a pool thread)."""
         self._sources = list(paths or [])
         self._folder_exists = bool(folder_exists)
         self._apply_sources()

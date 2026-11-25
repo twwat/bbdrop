@@ -28,6 +28,7 @@ import src.gui.widgets.gallery_files_panel as panel_module
 from src.gui.widgets.gallery_files_panel import (
     GalleryFilesPanel, FileScanner, FOLDER_MISSING_TOOLTIP, SWATCH_ROLE, COVER_ROLE,
 )
+from src.gui.gallery_details.snapshot import SourceListing, list_source
 from src.storage.queue_manager import QueueManager, GalleryQueueItem
 from src.utils.format_utils import format_binary_size
 
@@ -115,7 +116,7 @@ def make_panel(qtbot, mock_queue_manager, temp_gallery_dir):
         qtbot.addWidget(panel)
         panels.append(panel)
         if load:
-            panel.load()
+            list_panel(panel)
             if wait:
                 wait_scanned(qtbot, panel)
         return panel
@@ -124,6 +125,11 @@ def make_panel(qtbot, mock_queue_manager, temp_gallery_dir):
     for panel in panels:
         panel.shutdown()
         assert not panel.is_scanning()
+
+
+def list_panel(panel):
+    """List the panel as the window does: from what the snapshot read off the GUI thread."""
+    panel.load(list_source(panel.gallery_path, getattr(panel.gallery_item, 'media_type', 'image')))
 
 
 def wait_scanned(qtbot, panel):
@@ -188,7 +194,7 @@ class TestGalleryFilesPanelInit:
             msgbox.information.assert_not_called()
             msgbox.question.assert_not_called()
 
-            panel.load()
+            list_panel(panel)
             scanner_cls.assert_called_once()
             wait_scanned(qtbot, panel)
         assert panel.findChildren(QProgressDialog) == []
@@ -293,7 +299,7 @@ class TestLoad:
 
     def test_scan_progress_is_inline(self, make_panel):
         panel = make_panel(load=False)
-        panel.load()
+        list_panel(panel)
         # The progress bar belongs to the panel, not to a separate dialog
         assert panel.scan_progress.parent() is not None
         assert panel.findChildren(QProgressDialog) == []
@@ -306,6 +312,57 @@ class TestLoad:
         msgbox.warning.assert_not_called()
         msgbox.critical.assert_not_called()
         msgbox.information.assert_not_called()
+
+
+    def test_a_folder_that_cant_be_listed_says_why(self, make_panel, temp_gallery_dir):
+        panel = make_panel(load=False)
+        panel.load(SourceListing(str(temp_gallery_dir), exists=True, error="Access is denied"))
+        assert panel.notice_label.text() == \
+            f"Couldn't read this gallery's folder: {temp_gallery_dir} (Access is denied)"
+        assert panel.file_list.topLevelItemCount() == 0
+        assert not panel.add_btn.isEnabled()
+
+    def test_load_reads_nothing_from_disk(self, make_panel, temp_gallery_dir):
+        """The listing was read on the snapshot's pool thread; the panel only shows it."""
+        panel = make_panel(load=False)
+        listing = list_source(str(temp_gallery_dir))
+        with patch.object(panel_module.os, 'listdir', side_effect=AssertionError("listdir")), \
+                patch.object(panel_module.os.path, 'isfile', side_effect=AssertionError("isfile")), \
+                patch.object(panel_module.os.path, 'exists', side_effect=AssertionError("exists")), \
+                patch.object(panel_module, 'FileScanner') as scanner:  # its thread reads the files
+            panel.load(listing)
+        assert panel.file_list.topLevelItemCount() == 5
+        scanner.assert_called_once()
+        panel.scanner = None  # the stand-in never ran
+
+
+class TestFollowFolder:
+    """The window's later reads of the gallery's path, while the tab is open"""
+
+    def test_gone_then_back(self, make_panel, temp_gallery_dir):
+        panel = make_panel()
+        path = str(temp_gallery_dir)
+        panel.follow_folder(SourceListing(path, exists=False))
+        assert panel.folder_missing() and not panel.add_btn.isEnabled()
+        panel.follow_folder(list_source(path))
+        assert not panel.folder_missing() and panel.add_btn.isEnabled()
+        assert panel.file_list.topLevelItemCount() == 5
+
+    def test_a_read_of_another_path_is_ignored(self, make_panel, tmp_path):
+        """Relocated while changes were pending: the panel keeps its own path until they go."""
+        panel = make_panel()
+        panel.follow_folder(SourceListing(str(tmp_path / "elsewhere"), exists=False))
+        assert not panel.folder_missing()
+
+    def test_the_same_path_written_differently_is_followed(self, make_panel, temp_gallery_dir):
+        panel = make_panel()
+        panel.follow_folder(SourceListing(str(temp_gallery_dir).upper().replace("\\", "/") + "/", exists=False))
+        assert panel.folder_missing()
+
+    def test_nothing_happens_before_the_first_listing(self, make_panel, temp_gallery_dir):
+        panel = make_panel(load=False)
+        panel.follow_folder(SourceListing(str(temp_gallery_dir), exists=False))
+        assert not panel.folder_missing() and not panel.is_listed()
 
 
 RECORDED = [
@@ -334,7 +391,7 @@ class TestMissingFolderListsRecordedImages:
     def test_links_set_before_load_are_listed(self, make_panel, missing):
         panel = make_panel(path=missing, load=False)
         panel.set_image_links(RECORDED)
-        panel.load()
+        list_panel(panel)
         assert self.names(panel) == ['a_001.jpg', 'b_002.jpg']
         a = row(panel, 'a_001.jpg')
         assert a.text(COL_DIMS) == "3600 × 2400"
@@ -1045,6 +1102,15 @@ class TestVideoItem:
         assert panel.preview_sheet_btn.isVisibleTo(panel)
         with qtbot.waitSignal(panel.preview_sheet_requested, timeout=1000):
             panel.preview_sheet_btn.click()
+
+    def test_a_missing_video_says_file_missing(self, make_panel, tmp_path, mock_queue_manager):
+        video = tmp_path / "gone.mp4"
+        mock_queue_manager.get_item.return_value = GalleryQueueItem(path=str(video), media_type="video")
+        panel = make_panel(path=video)
+        assert panel.folder_missing()
+        assert panel.summary_text() == f"File missing: {video}"
+        assert panel.add_btn.toolTip() == panel_module.FILE_MISSING_TOOLTIP
+        assert not panel.add_btn.isVisibleTo(panel) and not panel.preview_sheet_btn.isVisibleTo(panel)
 
     def test_image_gallery_hides_preview_sheet_button(self, make_panel):
         panel = make_panel()

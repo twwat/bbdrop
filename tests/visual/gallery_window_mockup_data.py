@@ -12,7 +12,7 @@ from typing import List
 from PIL import Image
 
 from src.gui.gallery_details.snapshot import (
-    STATE_FAILED, STATE_OFFLINE, STATE_ONLINE, STATE_UPLOADING, GallerySnapshot, HostRow,
+    STATE_FAILED, STATE_OFFLINE, STATE_ONLINE, STATE_UPLOADING, GallerySnapshot, HostRow, SourceListing,
 )
 from src.storage.queue_manager import GalleryQueueItem
 
@@ -127,7 +127,7 @@ def mockup_snapshot(folder: str, now: float) -> GallerySnapshot:
         image_scan={'host_type': 'image', 'host_id': 'imx', 'status': 'online',
                     'online_count': IMAGE_COUNT, 'total_count': IMAGE_COUNT, 'checked_ts': checked},
         images=images,
-        local_files=[os.path.join(folder, f[0]) for f in files],
+        source=SourceListing(path=folder, files=[os.path.join(folder, f[0]) for f in files]),
         forum_posts=[{'id': 1, 'gallery_fk': 1, 'forum_fk': 1, 'target_id': 1, 'kind': 'forum',
                       'status': 'stale', 'posted_ts': _nov20(14, 20),
                       'posted_url': 'https://forum.example.invalid/threads/1'}],

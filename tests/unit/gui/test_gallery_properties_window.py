@@ -14,6 +14,7 @@ window, scanner thread or pool task outlives it.
 import io
 import os
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec, patch
 
@@ -29,7 +30,7 @@ from src.gui.dialogs import gallery_properties_window as window_module
 from src.gui.dialogs.gallery_properties_window import GalleryPropertiesWindow
 from src.gui.file_host_controller import FileHostController
 from src.gui.forum_controller import ForumController
-from src.gui.gallery_details.snapshot import GallerySnapshot, HostRow
+from src.gui.gallery_details.snapshot import GallerySnapshot, HostRow, SourceListing, list_source
 from src.gui.gallery_events import get_gallery_events
 from src.gui.gallery_properties_controller import open_gallery_properties
 from src.gui.gallery_table_controller import GalleryTableController
@@ -42,6 +43,7 @@ from src.processing.file_host_workers import FileHostWorker
 from src.storage.database import QueueStore
 from src.storage.queue_manager import GalleryQueueItem, QueueManager
 from src.utils.forum_signals import get_signal_hub
+from src.utils.format_utils import format_binary_size
 
 LOCKED_REASON = "Files can't change while the gallery is uploading"
 
@@ -178,11 +180,39 @@ def make_row(host_id, display_name, state, **kw):
 
 
 def make_snapshot(item, rows=(), **kw):
+    """A snapshot of the item; what is on disk is read as the real loader reads it (list_source)."""
     values = dict(path=item.path, gallery_fk=item.db_id, host_rows=list(rows), image_scan=None,
-                  images=[], local_files=[], forum_posts=[], destinations=[])
+                  images=[], forum_posts=[], destinations=[],
+                  source=list_source(item.path, getattr(item, 'media_type', None) or 'image'))
     values.update(kw)
     return GallerySnapshot(**values)
 
+
+def row_names(panel):
+    return [panel.file_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+            for i in range(panel.file_list.topLevelItemCount())]
+
+
+@contextmanager
+def gui_thread_file_calls():
+    """Record every folder or file read made on the GUI thread (other threads read freely)."""
+    calls = []
+    main = threading.main_thread()
+
+    def watch(real, name):
+        def call(*args, **kwargs):
+            if threading.current_thread() is main:
+                calls.append((name, args))
+            return real(*args, **kwargs)
+        return call
+
+    with patch.object(os, 'listdir', watch(os.listdir, 'listdir')), \
+            patch.object(os, 'scandir', watch(os.scandir, 'scandir')), \
+            patch.object(os.path, 'isdir', watch(os.path.isdir, 'isdir')), \
+            patch.object(os.path, 'isfile', watch(os.path.isfile, 'isfile')), \
+            patch.object(os.path, 'exists', watch(os.path.exists, 'exists')), \
+            patch.object(os.path, 'getsize', watch(os.path.getsize, 'getsize')):
+        yield calls
 
 @pytest.fixture
 def env(qtbot, tmp_path):
@@ -204,6 +234,17 @@ def env(qtbot, tmp_path):
         loader.snapshots[db_id] = make_snapshot(item, rows)
         return item
 
+    def add_video(name='clip.mp4', db_id=9, exists=True):
+        video = tmp_path / name
+        if exists:
+            video.write_bytes(b'x' * 10)
+        item = GalleryQueueItem(path=os.path.normpath(str(video)), name=name, status='completed',
+                                db_id=db_id, media_type='video', image_host_id='imx', gallery_id='',
+                                finished_time=1000.0)
+        mw.add_item(item)
+        loader.snapshots[db_id] = make_snapshot(item)
+        return item
+
     def wait_loaded(window):
         qtbot.waitUntil(lambda: window.snapshot is not None, timeout=5000)
 
@@ -214,7 +255,7 @@ def env(qtbot, tmp_path):
             patch.object(controller_module, 'QApplication', fake_app), \
             patch.object(gallery_journey, 'get_single_link_checker', return_value=FakeChecker()), \
             patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("[b]x[/b]", 'database')):
-        yield SimpleNamespace(mw=mw, sig=sig, loader=loader, add_gallery=add_gallery,
+        yield SimpleNamespace(mw=mw, sig=sig, loader=loader, add_gallery=add_gallery, add_video=add_video,
                               wait_loaded=wait_loaded, tmp_path=tmp_path, wait_scanned=wait_scanned)
         for gate in loader.gates.values():
             gate.set()
@@ -450,6 +491,7 @@ class TestRouting:
         item = env.add_gallery(status='ready', files=2)
         outside = _write_jpeg(env.tmp_path / 'new.jpg')
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         window.select_tab('files')
         panel = window.files_panel
         panel.add_paths([str(outside)])
@@ -621,7 +663,7 @@ class TestWindow:
     def test_files_tab_badge(self, qtbot, env):
         item = env.add_gallery()
         snap = env.loader.snapshots[item.db_id]
-        snap.local_files = [os.path.join(item.path, f"img{i}.jpg") for i in range(87)]
+        snap.source.files = [os.path.join(item.path, f"img{i}.jpg") for i in range(87)]
         snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
@@ -634,7 +676,7 @@ class TestWindow:
         assert not window._files_loaded  # set from the snapshot, before the Files tab loads
 
         # A new count shows too (the tab bar hides a button that is set again)
-        snap.local_files = snap.local_files[:3]
+        snap.source.files = snap.source.files[:3]
         window.reload_snapshot()
         qtbot.waitUntil(lambda: badge.text() == "3", timeout=3000)
         assert badge.isVisibleTo(window)
@@ -644,7 +686,7 @@ class TestWindow:
         item = env.add_gallery()
         snap = env.loader.snapshots[item.db_id]
         snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
-        snap.folder_exists = False
+        snap.source.exists = False
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
         assert window.files_badge.text() == "74"
@@ -655,8 +697,8 @@ class TestWindow:
         item = env.add_gallery()
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        empty_folder = make_snapshot(item, images=[("a.jpg", {})], folder_exists=True)
-        missing = make_snapshot(item, images=[("a.jpg", {})], folder_exists=False)
+        empty_folder = make_snapshot(item, images=[("a.jpg", {})], source=SourceListing(item.path, exists=True))
+        missing = make_snapshot(item, images=[("a.jpg", {})], source=SourceListing(item.path, exists=False))
         with patch.object(window_module.os.path, 'isdir', side_effect=AssertionError("stat")) as isdir,                 patch.object(window_module.os.path, 'exists', side_effect=AssertionError("stat")) as exists:
             window._set_files_count(empty_folder)
             assert window.files_badge.text() == "0"  # the folder is there, with no images in it
@@ -664,6 +706,110 @@ class TestWindow:
             assert window.files_badge.text() == "1"
         isdir.assert_not_called()
         exists.assert_not_called()
+
+    def test_files_badge_counts_a_video_file(self, env):
+        """A video gallery's path is its file: the badge counts the one row the Files tab lists."""
+        item = env.add_video()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        assert window.files_badge.text() == "1"
+        with gui_thread_file_calls() as calls:
+            window.select_tab('files')
+        panel = window.files_panel
+        assert panel.file_list.topLevelItemCount() == 1
+        assert panel.summary_text() == f"1 video, {format_binary_size(10, 1)}"
+        assert calls == []
+
+    def test_a_missing_video_says_file_missing(self, env):
+        item = env.add_video(exists=False)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        assert window.files_badge.text() == "0"
+        window.select_tab('files')
+        panel = window.files_panel
+        assert panel.folder_missing()
+        assert panel.summary_text() == f"File missing: {item.path}"
+        assert not panel.add_btn.isVisibleTo(window) and not panel.remove_btn.isVisibleTo(window)
+
+    def test_files_tab_lists_without_reading_the_folder_on_the_gui_thread(self, env):
+        """The Files tab is listed from the snapshot, read on the pool thread."""
+        item = env.add_gallery(status='ready', files=2)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        with gui_thread_file_calls() as calls:
+            window.select_tab('files')
+        assert window.files_panel.file_list.topLevelItemCount() == 2
+        assert calls == []
+        env.wait_scanned(window.files_panel)
+
+    def test_files_tab_waits_for_the_first_snapshot(self, qtbot, env):
+        item = env.add_gallery(status='ready', files=2)
+        env.loader.gates[0] = gate = threading.Event()
+        window = open_gallery_properties(env.mw, item.path)
+        window.select_tab('files')
+        assert window.files_panel.file_list.topLevelItemCount() == 0
+        gate.set()
+        qtbot.waitUntil(lambda: window.files_panel.file_list.topLevelItemCount() == 2, timeout=3000)
+        env.wait_scanned(window.files_panel)
+
+    def test_files_tab_follows_a_folder_that_goes_and_comes_back(self, qtbot, env):
+        item = env.add_gallery(status='ready', files=2)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.select_tab('files')
+        panel = window.files_panel
+        env.wait_scanned(panel)
+        assert not panel.folder_missing() and panel.add_btn.isEnabled()
+        on_disk = env.loader.snapshots[item.db_id]
+
+        # Gone while the tab is open: the recorded images, read-only, as a missing folder shows
+        env.loader.snapshots[item.db_id] = make_snapshot(
+            item, images=[('img0.jpg', {'image_url': 'https://imx.to/i/a'})],
+            source=SourceListing(item.path, exists=False))
+        window.reload_snapshot()
+        qtbot.waitUntil(panel.folder_missing, timeout=3000)
+        assert row_names(panel) == ['img0.jpg']
+        assert panel.summary_text() == f"Folder missing: {item.path}. Showing the 1 image recorded at upload."
+        panel.select_file('img0.jpg')
+        assert not panel.add_btn.isEnabled() and not panel.remove_btn.isEnabled()
+
+        # Back: listed from disk again, editable
+        env.loader.snapshots[item.db_id] = on_disk
+        window.reload_snapshot()
+        qtbot.waitUntil(lambda: not panel.folder_missing(), timeout=3000)
+        assert row_names(panel) == ['img0.jpg', 'img1.jpg']
+        panel.select_file('img1.jpg')
+        assert panel.add_btn.isEnabled() and panel.remove_btn.isEnabled()
+        env.wait_scanned(panel)
+
+    def test_a_folder_that_comes_back_keeps_pending_changes_until_they_go(self, qtbot, env, tmp_path):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.select_tab('files')
+        panel = window.files_panel
+        env.wait_scanned(panel)
+        extra = _write_jpeg(tmp_path / 'extra.jpg')
+        panel.add_paths([str(extra)])
+        env.wait_scanned(panel)
+        assert panel.has_pending_changes()
+        on_disk = env.loader.snapshots[item.db_id]
+        env.loader.snapshots[item.db_id] = make_snapshot(item, source=SourceListing(item.path, exists=False))
+        window.reload_snapshot()
+        qtbot.waitUntil(panel.folder_missing, timeout=3000)
+        assert panel.has_pending_changes()  # kept: Discard drops them
+
+        env.loader.snapshots[item.db_id] = on_disk
+        calls = len(env.loader.calls)
+        window.reload_snapshot()
+        qtbot.waitUntil(lambda: len(env.loader.calls) > calls and window.pending_loads() == 0, timeout=3000)
+        QApplication.processEvents()
+        assert panel.folder_missing() and panel.has_pending_changes()  # still pending: not listed again
+
+        panel.discard_changes()  # nothing pending: the window reads the gallery again and lists it
+        qtbot.waitUntil(lambda: not panel.folder_missing(), timeout=3000)
+        assert row_names(panel) == ['img0.jpg']
+        env.wait_scanned(panel)
 
     @pytest.mark.parametrize("width", [980, 1400])
     def test_left_column_is_270_wide(self, qtbot, env, width):
@@ -755,6 +901,7 @@ class TestWindow:
     def test_files_tab_loads_lazily(self, qtbot, env):
         item = env.add_gallery(status='ready', files=1)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         panel = window.files_panel
         assert panel.scanner is None
         assert panel.file_list.topLevelItemCount() == 0
@@ -767,6 +914,7 @@ class TestWindow:
     def test_files_tab_loads_when_its_tab_is_clicked(self, env):
         item = env.add_gallery(status='ready', files=1)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         window.tabs.setCurrentIndex(1)
         assert window.files_panel.file_list.topLevelItemCount() == 1
 
@@ -822,6 +970,7 @@ class TestWindow:
     def test_show_files_requests_open_the_files_tab(self, env):
         item = env.add_gallery(status='ready', files=3)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         names = sorted(os.listdir(item.path))
         window.properties_panel.show_files_requested.emit(names[0])
         assert window.files_panel._selected_names() == [names[0]]
@@ -836,6 +985,7 @@ class TestWindow:
     def test_thumbnail_click_selects_its_file(self, env):
         item = env.add_gallery(status='ready', files=3)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         names = sorted(os.listdir(item.path))
         window.properties_panel.show_files_requested.emit(names[1])
         assert window.current_tab() == 'files'
@@ -863,13 +1013,13 @@ class TestWindow:
         item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')])
         snap = env.loader.snapshots[item.db_id]
         snap.renamed = True
-        snap.local_files = [os.path.join(item.path, 'a.jpg')]
+        snap.source.files = [os.path.join(item.path, 'a.jpg')]
         window = open_gallery_properties(env.mw, item.path)
         with patch.object(window.properties_panel, 'set_renamed') as panel_renamed, \
                 patch.object(window.properties_panel, 'set_thumbnail_sources') as sources:
             env.wait_loaded(window)
         panel_renamed.assert_called_with(True)  # Properties shows it; the journey doesn't (the mockup)
-        sources.assert_called_with(snap.local_files, folder_exists=snap.folder_exists)
+        sources.assert_called_with(snap.source.files, folder_exists=snap.source.exists)
         assert window.journey.host_ids() == ['keep2share']
         assert window.attention_bar.isVisibleTo(window)
         assert window.attention_bar.fix_button.text() == "Reupload to Keep2Share"
@@ -878,6 +1028,7 @@ class TestWindow:
     def test_files_locked_while_uploading(self, env, status):
         item = env.add_gallery(status=status, files=1)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         window.select_tab('files')
         assert not window.files_panel.add_btn.isEnabled()
         assert window.files_panel.add_btn.toolTip() == LOCKED_REASON
@@ -914,6 +1065,7 @@ class TestClosing:
     def _pending(self, env):
         item = env.add_gallery(status='ready', files=1)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         window.select_tab('files')
         window.files_panel.add_paths([str(_write_jpeg(env.tmp_path / 'extra.jpg'))])
         env.wait_scanned(window.files_panel)  # a scan holds each file open: a rename then fails on Windows

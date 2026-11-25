@@ -1,13 +1,14 @@
 """Tests for the gallery Properties window snapshot data layer."""
 
 import os
+from unittest.mock import patch
 
 import pytest
 
 from src.gui.gallery_details.snapshot import (
     GallerySnapshot, HostRow,
     attention_items, build_host_rows, good_host_count, image_online_states,
-    load_gallery_snapshot, sent_host_count,
+    list_source, load_gallery_snapshot, sent_host_count,
 )
 from tests.visual.gallery_window_mockup_data import (
     make_mockup_folder, mockup_item, mockup_snapshot,
@@ -211,7 +212,7 @@ def test_attention_texts_are_mockup_wording(mockup_folder):
 
 @pytest.mark.unit
 def test_stale_post_is_not_attention(make_item):
-    snap = GallerySnapshot('p', 1, [], None, [], [], [{'id': 42, 'status': 'stale', 'forum_fk': 1}], [])
+    snap = GallerySnapshot('p', 1, [], None, [], [{'id': 42, 'status': 'stale', 'forum_fk': 1}], [])
     assert attention_items(make_item(), snap) == []
 
 
@@ -222,7 +223,7 @@ def test_offline_images_text_names_host(make_item, count, text):
     images = [(f'{i}.jpg', {'image_url': f'u{i}', 'thumb_url': f't{i}'}) for i in range(5)]
     scan = {'status': 'partial', 'online_count': 5 - count, 'total_count': 5,
             'offline_urls': [f'u{i}' for i in range(count)], 'checked_ts': 10**10}
-    snap = GallerySnapshot('p', 1, [], scan, images, [], [], [])
+    snap = GallerySnapshot('p', 1, [], scan, images, [], [])
     [i] = attention_items(make_item(), snap, 'IMX.to')
     assert (i.kind, i.text, i.fix_label) == ('images_offline', text, None)
 
@@ -231,7 +232,7 @@ def test_offline_images_text_names_host(make_item, count, text):
 def test_offline_images_text_defaults_to_the_image_host(make_item):
     scan = {'status': 'offline', 'online_count': 0, 'total_count': 2,
             'offline_urls': None, 'checked_ts': 10**10}
-    snap = GallerySnapshot('p', 1, [], scan, IMGS, [], [], [])
+    snap = GallerySnapshot('p', 1, [], scan, IMGS, [], [])
     [i] = attention_items(make_item(), snap)
     assert i.text == "2 images are offline on the image host"
 
@@ -241,7 +242,7 @@ def test_attention_fix_labels(make_item):
     snap = GallerySnapshot('p', 1, [HostRow('keep2share', 'Keep2Share', 'offline', 1, 2, 'u', '', None, 417_438_106),
                                     HostRow('filejoker', 'FileJoker', 'failed', None, None, '', 'Login captcha not answered', None, None)],
                            {'status': 'partial', 'online_count': 0, 'total_count': 1, 'offline_urls': ['u9'], 'checked_ts': 10**10},
-                           [('z.jpg', {'image_url': 'u9', 'thumb_url': 't9'})], [], [], [])
+                           [('z.jpg', {'image_url': 'u9', 'thumb_url': 't9'})], [], [])
     items = attention_items(make_item(status='completed', finished_time=100), snap)
     assert [(i.kind, i.fix_label) for i in items] == [
         ('host_offline', 'Reupload to Keep2Share'), ('host_failed', 'Retry FileJoker'), ('images_offline', None)]
@@ -252,7 +253,7 @@ def test_attention_fix_labels(make_item):
 @pytest.mark.unit
 @pytest.mark.parametrize('status,label', [('upload_failed', 'Retry upload'), ('failed', 'Retry upload'), ('scan_failed', 'Rescan')])
 def test_gallery_failed_fix_label(make_item, status, label):
-    snap = GallerySnapshot('p', 1, [], None, [], [], [], [])
+    snap = GallerySnapshot('p', 1, [], None, [], [], [])
     [i] = attention_items(make_item(status=status, finished_time=None), snap)
     assert (i.kind, i.fix_label, i.text) == ('gallery_failed', label, "the upload failed")
 
@@ -277,8 +278,9 @@ def test_load_snapshot_reads_forum_rows(tmp_db_with_gallery_post_and_tab_destina
 def test_load_snapshot_missing_folder(store_with_gallery):
     store, path, fk = store_with_gallery  # the fixture's path does not exist on disk
     snap = load_gallery_snapshot(store, fk, [], {})
-    assert snap.local_files == []
-    assert snap.folder_exists is False
+    assert snap.source.files == []
+    assert snap.source.exists is False
+    assert snap.source.listed_count == 0
 
 
 @pytest.mark.unit
@@ -287,7 +289,7 @@ def test_load_snapshot_says_the_folder_exists_even_when_it_holds_no_images(store
     store, path, fk = store_with_gallery
     os.makedirs(path)
     snap = load_gallery_snapshot(store, fk, [], {})
-    assert snap.folder_exists is True and snap.local_files == []
+    assert snap.source.exists is True and snap.source.files == []
 
 
 @pytest.mark.unit
@@ -297,16 +299,52 @@ def test_load_snapshot_lists_images_sorted_by_filename(store_with_gallery):
     for name in ('b.jpg', 'A.png', 'notes.txt', 'c.gif'):
         open(os.path.join(path, name), 'wb').close()
     snap = load_gallery_snapshot(store, fk, [], {})
-    assert [os.path.basename(f) for f in snap.local_files] == ['A.png', 'b.jpg', 'c.gif']
+    assert [os.path.basename(f) for f in snap.source.files] == ['A.png', 'b.jpg', 'c.gif']
     assert snap.path == path
 
 
 @pytest.mark.unit
-def test_load_snapshot_video_has_no_local_files(store_with_gallery):
+def test_a_video_file_is_its_source(tmp_path):
+    """A video gallery's path is its file: it exists when the file does, and the Files tab lists it."""
+    video = tmp_path / 'clip.mp4'
+    video.write_bytes(b'x' * 1234)
+    source = list_source(str(video), 'video')
+    assert (source.exists, source.is_video_file, source.files, source.video_size) == (True, True, [], 1234)
+    assert source.listed_count == 1
+
+
+@pytest.mark.unit
+def test_a_missing_video_file_counts_none(tmp_path):
+    source = list_source(str(tmp_path / 'gone.mp4'), 'video')
+    assert (source.exists, source.is_video_file, source.listed_count) == (False, True, 0)
+
+
+@pytest.mark.unit
+def test_a_video_folder_is_listed_as_a_folder(tmp_path):
+    """A video gallery can be a folder of videos: the Files tab lists it as a folder."""
+    open(tmp_path / 'a.jpg', 'wb').close()
+    open(tmp_path / 'b.mp4', 'wb').close()
+    source = list_source(str(tmp_path), 'video')
+    assert (source.exists, source.is_video_file) == (True, False)
+    assert [os.path.basename(f) for f in source.files] == ['a.jpg']
+    assert source.listed_count == 1
+
+
+@pytest.mark.unit
+def test_a_folder_that_cant_be_listed_says_why(tmp_path):
+    with patch('src.gui.gallery_details.snapshot.os.listdir', side_effect=PermissionError("Access is denied")):
+        source = list_source(str(tmp_path), 'image')
+    assert (source.exists, source.files, source.error) == (True, [], "Access is denied")
+
+
+@pytest.mark.unit
+def test_load_snapshot_reads_a_video_file(store_with_gallery):
     store, path, fk = store_with_gallery
-    os.makedirs(path)
-    open(os.path.join(path, 'a.jpg'), 'wb').close()
-    assert load_gallery_snapshot(store, fk, [], {}, media_type='video').local_files == []
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:  # the fixture's gallery path, as a single video file
+        f.write(b'x' * 10)
+    snap = load_gallery_snapshot(store, fk, [], {}, media_type='video')
+    assert (snap.source.exists, snap.source.is_video_file, snap.source.listed_count) == (True, True, 1)
 
 
 @pytest.mark.unit
@@ -317,7 +355,7 @@ def test_load_snapshot_local_files_use_explorer_order(store_with_gallery):
     for name in ('img10.jpg', 'B.jpg', 'img2.jpg', 'a.jpg'):
         open(os.path.join(path, name), 'wb').close()
     snap = load_gallery_snapshot(store, fk, [], {})
-    assert [os.path.basename(f) for f in snap.local_files] == ['a.jpg', 'B.jpg', 'img2.jpg', 'img10.jpg']
+    assert [os.path.basename(f) for f in snap.source.files] == ['a.jpg', 'B.jpg', 'img2.jpg', 'img10.jpg']
 
 
 @pytest.mark.unit

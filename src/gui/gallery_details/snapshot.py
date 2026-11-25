@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.core.constants import IMAGE_EXTENSIONS
+from src.core.constants import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from src.utils.file_sort import explorer_sort
 from src.storage.database import _connect
 from src.storage.gallery_management import get_unnamed_galleries
@@ -71,22 +71,72 @@ class AttentionItem:
 
 
 @dataclass
+class SourceListing:
+    """What is on disk at a gallery's path (list_source), read off the GUI thread: a moved
+    gallery may be on a slow or disconnected mapped drive. The Files tab is listed from it."""
+    path: str = ''
+    exists: bool = True  # the folder is there (for a single video, its file)
+    is_video_file: bool = False  # the gallery is one video file, not a folder
+    files: List[str] = field(default_factory=list)  # full paths of the folder's images, in Explorer order
+    error: str = ''  # the folder is there but couldn't be listed
+    video_size: Optional[int] = None  # the video file's size, when it could be read
+
+    @property
+    def listed_count(self) -> int:
+        """The files the Files tab lists from disk: the folder's images, or the one video file."""
+        if self.is_video_file:
+            return 1 if self.exists else 0
+        return len(self.files)
+
+
+@dataclass
 class GallerySnapshot:
     path: str  # the gallery's current path in the DB (changes on relocation)
     gallery_fk: Optional[int]
     host_rows: List[HostRow]
     image_scan: Optional[Dict[str, Any]]
     images: List[Tuple[str, Dict[str, Any]]]
-    local_files: List[str] = field(default_factory=list)
     forum_posts: List[Dict[str, Any]] = field(default_factory=list)
     destinations: List[Dict[str, Any]] = field(default_factory=list)
     renamed: Optional[bool] = None  # IMX only: renamed on the host; None when unknown or not IMX
-    # Whether the gallery's folder is on disk, read with the rest so the GUI thread never
-    # stats it (a moved gallery's folder may be on a slow or disconnected mapped drive)
-    folder_exists: bool = True
     # The file hosts switched on in Settings when this was read (read off the GUI thread: it parses
     # the INI); None when unknown. Every host with a config that isn't here is switched off.
     enabled_host_ids: Optional[List[str]] = None
+    source: SourceListing = field(default_factory=SourceListing)  # what is on disk at path
+
+
+def list_source(path: str, media_type: str = 'image') -> SourceListing:
+    """Read what is at a gallery's path. File I/O: call it off the GUI thread.
+
+    A video gallery is one video file, or a folder of videos (listed as a folder, as the
+    Files tab always has). A video gallery that is gone counts as a file when its name is a video's.
+    """
+    listing = SourceListing(path=path, exists=False)
+    if not path:
+        return listing
+    if media_type == 'video':
+        if os.path.isfile(path):
+            listing.is_video_file = listing.exists = True
+            try:
+                listing.video_size = os.path.getsize(path)
+            except OSError:
+                pass
+            return listing
+        if not os.path.isdir(path):
+            listing.is_video_file = path.lower().endswith(VIDEO_EXTENSIONS)
+            return listing
+    listing.exists = os.path.isdir(path)
+    if listing.exists:
+        try:
+            names = os.listdir(path)
+        except OSError as e:
+            listing.error = str(e)
+        else:
+            listing.files = [os.path.join(path, n) for n in explorer_sort(
+                [n for n in names
+                 if n.lower().endswith(IMAGE_EXTENSIONS)
+                 and os.path.isfile(os.path.join(path, n))])]
+    return listing
 
 
 def image_online_states(
@@ -288,18 +338,6 @@ def _is_renamed(store, gallery_id: str) -> bool:
     return gallery_id not in unnamed
 
 
-def _list_local_images(path: str) -> List[str]:
-    """Full paths of the image files in a folder, in the upload engine's (Explorer) order."""
-    try:
-        names = os.listdir(path)
-    except OSError:
-        return []
-    return [os.path.join(path, n) for n in explorer_sort(
-        [n for n in names
-         if n.lower().endswith(IMAGE_EXTENSIONS)
-         and os.path.isfile(os.path.join(path, n))])]
-
-
 def load_gallery_snapshot(
     store,
     gallery_fk: int,
@@ -327,10 +365,7 @@ def load_gallery_snapshot(
 
     host_rows = build_host_rows(uploads, enabled_host_ids, scan_by_host, display_names)
 
-    folder_exists = bool(path) and os.path.isdir(path)
-    local_files: List[str] = []
-    if media_type == 'image' and folder_exists:
-        local_files = _list_local_images(path)
+    source = list_source(path, media_type)
 
     conn = _connect(db_path or store.db_path)
     try:
@@ -346,10 +381,9 @@ def load_gallery_snapshot(
         host_rows=host_rows,
         image_scan=image_scan,
         images=images,
-        local_files=local_files,
         forum_posts=forum_posts,
         destinations=destinations,
         renamed=_is_renamed(store, gallery_id) if image_host_id == 'imx' and gallery_id else None,
-        folder_exists=folder_exists,
+        source=source,
         enabled_host_ids=list(enabled_host_ids),
     )

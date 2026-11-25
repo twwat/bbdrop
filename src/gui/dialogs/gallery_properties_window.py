@@ -111,7 +111,8 @@ class GalleryPropertiesWindow(QDialog):
         self._snapshot: Optional[GallerySnapshot] = None
         self._request_gen = 0
         self._live_signals: dict = {}  # request number -> task signals, kept until delivered
-        self._files_loaded = False
+        self._files_loaded = False  # the Files tab has been shown
+        self._files_listed = False  # ... and listed from a snapshot (the first after it was shown)
         self._closed = False
         self._force = False
 
@@ -315,8 +316,7 @@ class GalleryPropertiesWindow(QDialog):
         self.journey.gallery_path = path
         if not self.files_panel.has_pending_changes():
             self.files_panel.gallery_path = path
-            if self._files_loaded:
-                self.files_panel.load()
+            self._files_listed = False  # listed again from the next snapshot, read at the new path
         self.reload_snapshot()
 
     def on_gallery_changed(self) -> None:
@@ -378,7 +378,7 @@ class GalleryPropertiesWindow(QDialog):
         self._snapshot = snapshot
         self._refresh_item(item)
         self._set_files_count(snapshot)
-        self.properties_panel.set_thumbnail_sources(snapshot.local_files, folder_exists=snapshot.folder_exists)
+        self.properties_panel.set_thumbnail_sources(snapshot.source.files, folder_exists=snapshot.source.exists)
         self.properties_panel.set_renamed(snapshot.renamed)
         self.journey.refresh(item, snapshot)
         host_id = getattr(item, 'image_host_id', None)
@@ -387,11 +387,13 @@ class GalleryPropertiesWindow(QDialog):
         self._push_files_data(item)
 
     def _set_files_count(self, snapshot: GallerySnapshot) -> None:
-        """The Files badge: the files on disk, or the images recorded at upload when the folder is missing.
+        """The Files badge: the files the Files tab lists from disk (a video file counts one), or the
+        images recorded at upload when the folder (or video file) is missing.
 
-        No filesystem call here: the snapshot read the folder's existence on the pool thread.
+        No filesystem call here: the snapshot read the folder on the pool thread.
         """
-        text = str(len(snapshot.local_files) if snapshot.folder_exists else len(snapshot.images))
+        source = snapshot.source
+        text = str(source.listed_count if source.exists else len(snapshot.images))
         bar = self.tabs.tabBar()
         side = QTabBar.ButtonPosition.RightSide
         index = _TABS.index(TAB_FILES)
@@ -417,19 +419,26 @@ class GalleryPropertiesWindow(QDialog):
             self.files_panel.set_editable(True)
 
     def _push_files_data(self, item) -> None:
+        """Feed the Files tab the latest snapshot: its first listing, then the folder's comings and
+        goings while the window is open (gone: read-only recorded images; back: listed again)."""
         snapshot = self._snapshot
         if not self._files_loaded or snapshot is None:
             return
-        self.files_panel.set_image_links(snapshot.images)
-        self.files_panel.set_online_states(image_online_states(
+        panel = self.files_panel
+        panel.set_image_links(snapshot.images)
+        if not self._files_listed:
+            self._files_listed = True
+            panel.load(snapshot.source)
+        else:
+            panel.follow_folder(snapshot.source)
+        panel.set_online_states(image_online_states(
             snapshot.images, snapshot.image_scan, getattr(item, 'finished_time', None)))
 
     # ----------------------------------------------------------------- tabs
 
     def _on_tab_changed(self, index: int) -> None:
         if index == _TABS.index(TAB_FILES) and not self._files_loaded:
-            self._files_loaded = True
-            self.files_panel.load()
+            self._files_loaded = True  # listed from the snapshot (now, or when the first arrives)
             item = self._item()
             if item is not None:
                 self._refresh_item(item)
@@ -492,6 +501,8 @@ class GalleryPropertiesWindow(QDialog):
 
     def _on_pending_changed(self, pending: bool) -> None:
         self.apply_bar.setVisible(pending)
+        if not pending and self.files_panel.folder_missing():
+            self.reload_snapshot()  # changes kept while the folder was gone: see whether it is back
 
     def _on_files_applied(self) -> None:
         refresh_filter = getattr(self._mw, 'refresh_filter', None)

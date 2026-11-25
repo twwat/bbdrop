@@ -26,7 +26,7 @@ def test_mockup_snapshot_matches_mockup(folder):
     assert [r.state for r in snapshot.host_rows] == [
         'online', 'offline', 'failed', 'uploading', 'online']
     assert len(snapshot.images) == 87
-    assert len(snapshot.local_files) == 87
+    assert len(snapshot.source.files) == 87
     assert snapshot.forum_posts[0]['status'] == 'stale'
     assert snapshot.destinations[0]['forum_name'] == 'ExampleBoard'
     assert snapshot.destinations[0]['target_name'] == 'Galleries'

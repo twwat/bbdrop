@@ -29,6 +29,7 @@ from PyQt6.QtGui import (
 )
 
 from src.core.constants import IMAGE_EXTENSIONS, QUEUE_STATE_COMPLETED
+from src.gui.gallery_details.snapshot import SourceListing
 from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.gui.widgets.gallery_properties_panel import (
     NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING, _PathText, _RoundedImage, _ValueText, cover_crop, read_cover_image,
@@ -48,6 +49,7 @@ DEFAULT_HOST_NAME = "image host"
 DASH = "—"
 COMPLETED_TOOLTIP = "Cannot modify completed galleries"
 FOLDER_MISSING_TOOLTIP = "The gallery's folder is missing"
+FILE_MISSING_TOOLTIP = "The gallery's video file is missing"
 PENDING_TAIL = "Nothing changes on disk until you apply."
 
 # The mockup's sizes, in logical pixels (its CSS pixels)
@@ -88,6 +90,11 @@ _STATE_LABELS = {'online': "● Online", 'offline': "● Offline", 'not_checked'
 _STATE_COLOR_KEYS = {'online': 'online', 'offline': 'offline', 'not_checked': 'secondary'}
 _DETAIL_ROWS = (('path', "Path"), ('dims', "Dimensions"), ('size', "Size"), ('image', "Image"),
                 ('thumb', "Thumbnail"), ('problem', "Problem"))
+
+
+def _same_path(a: str, b: str) -> bool:
+    """The same path, whatever its case or separators (string work only, no file I/O)."""
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
 def swatch_image(path: str) -> QImage:
@@ -413,6 +420,7 @@ class GalleryFilesPanel(QWidget):
         # set by load(): the folder is gone, so the rows are the images recorded at upload
         self._folder_missing = False
         self._is_video = False  # set by load(): a single video file, not a folder
+        self._listed = False  # set by load()
         self._last_pending = False
         self._last_pending_text = ""
         self._colors = get_online_status_colors()
@@ -672,8 +680,9 @@ class GalleryFilesPanel(QWidget):
 
     # ------------------------------------------------------------- loading
 
-    def load(self) -> None:
-        """List the gallery's files and scan them in the background."""
+    def load(self, listing: SourceListing) -> None:
+        """List the gallery's files from what the window's snapshot read on its pool thread
+        (GallerySnapshot.source), then scan them in the background. No folder I/O here."""
         self._halt_scanning()
         self.file_list.clear()
         self._rows.clear()
@@ -688,36 +697,30 @@ class GalleryFilesPanel(QWidget):
         self.notice_label.setVisible(False)
         self._folder_ok = False
         self._folder_missing = False
+        self._listed = True
 
-        is_video = (getattr(self.gallery_item, 'media_type', 'image') == 'video'
-                    and os.path.isfile(self.gallery_path))
-        self._is_video = is_video
-        self.add_btn.setVisible(not is_video)
-        self.remove_btn.setVisible(not is_video)
-        self.preview_sheet_btn.setVisible(is_video)
+        self._is_video = listing.is_video_file
+        self.add_btn.setVisible(not self._is_video)
+        self.remove_btn.setVisible(not self._is_video)
+        self.preview_sheet_btn.setVisible(self._is_video and listing.exists)
         self._cell_delegate.show_swatches = False
 
-        if not os.path.exists(self.gallery_path):
+        if not listing.exists:
             self._folder_missing = True
             self._list_recorded_images()
-        elif is_video:
+        elif self._is_video:
             self._folder_ok = True
-            self._load_video()
+            self._load_video(listing.video_size)
+        elif listing.error:
+            self._show_notice(f"Couldn't read this gallery's folder: {self.gallery_path} ({listing.error})")
         else:
-            try:
-                names = [n for n in os.listdir(self.gallery_path)
-                         if n.lower().endswith(IMAGE_EXTENSIONS)
-                         and os.path.isfile(os.path.join(self.gallery_path, n))]
-            except OSError as e:
-                self._show_notice(f"Couldn't read this gallery's folder: {self.gallery_path} ({e})")
-            else:
-                self._folder_ok = True
-                self._cell_delegate.show_swatches = True  # read by the scanner, off the GUI thread
-                ordered = explorer_sort(names)
-                for name in ordered:
-                    self.original_files.add(name)
-                    self._update_row(name)
-                self._scan({n: self._path_for(n) for n in ordered})
+            self._folder_ok = True
+            self._cell_delegate.show_swatches = True  # read by the scanner, off the GUI thread
+            ordered = [os.path.basename(f) for f in listing.files]  # already in Explorer order
+            for name in ordered:
+                self.original_files.add(name)
+                self._update_row(name)
+            self._scan({n: self._path_for(n) for n in ordered})
 
         self._update_edit_buttons()
         self.update_button_states()
@@ -754,6 +757,25 @@ class GalleryFilesPanel(QWidget):
                 self._dims[name] = (width, height)
             self._update_row(name)
 
+    def is_listed(self) -> bool:
+        """True once load() has listed the gallery."""
+        return self._listed
+
+    def follow_folder(self, listing: SourceListing) -> None:
+        """Follow the window's latest read of the gallery's path while the tab is open.
+
+        Gone: show what a missing folder shows, read-only, keeping any pending changes.
+        Back (or readable again), with nothing pending: list it again. A read of another
+        path (the gallery was relocated while changes were pending) is ignored.
+        """
+        if not self._listed or not _same_path(listing.path, self.gallery_path):
+            return
+        if not listing.exists:
+            if not self._folder_missing:
+                self._enter_folder_missing()
+        elif not self._folder_ok and not listing.error and not self.has_pending_changes():
+            self.load(listing)
+
     def _enter_folder_missing(self) -> None:
         """The folder went after it was listed: show what a missing folder shows, read-only.
 
@@ -762,6 +784,7 @@ class GalleryFilesPanel(QWidget):
         self._halt_scanning()
         self._folder_missing = True
         self._folder_ok = False
+        self.preview_sheet_btn.setVisible(False)
         self._cell_delegate.show_swatches = False  # the names get the swatch's slot back
         for item in self._rows.values():
             item.setData(COL_NAME, SWATCH_ROLE, None)
@@ -774,16 +797,21 @@ class GalleryFilesPanel(QWidget):
         """True when the gallery's folder is gone and the rows are the recorded images."""
         return self._folder_missing
 
+    def _missing_tooltip(self) -> str:
+        return FILE_MISSING_TOOLTIP if self._is_video else FOLDER_MISSING_TOOLTIP
+
     def summary_text(self) -> str:
         """The toolbar's summary: "87 images, 412.6 MiB, all uploaded", "41 of 87 uploaded",
-        or, with the folder gone, "Folder missing: <path>" and how many recorded images show.
+        or, with the folder gone, "Folder missing: <path>" ("File missing" for a video file)
+        and how many recorded images show.
 
         Pending adds aren't counted: they aren't in the gallery until Apply. The size shows
         once every file's size is known.
         """
         if self._folder_missing:
             # Native separators (many galleries are stored as C:/...); normpath is string work only
-            text = f"Folder missing: {os.path.normpath(self.gallery_path)}"
+            what = "File" if self._is_video else "Folder"
+            text = f"{what} missing: {os.path.normpath(self.gallery_path)}"
             count = len(self._image_links)
             if count:
                 noun = "image" if count == 1 else "images"
@@ -806,14 +834,12 @@ class GalleryFilesPanel(QWidget):
         noun = "image" if total == 1 else "images"
         return f"{total} {noun}, {size}, all uploaded" if size else f"{total} {noun}, all uploaded"
 
-    def _load_video(self) -> None:
-        """A single video file: one row, no scan."""
+    def _load_video(self, size: Optional[int]) -> None:
+        """A single video file: one row, no scan. Its size was read with the snapshot."""
         name = os.path.basename(self.gallery_path)
         self.original_files.add(name)
-        try:
-            self._sizes[name] = os.path.getsize(self.gallery_path)
-        except OSError:
-            pass
+        if size is not None:
+            self._sizes[name] = size
         meta = getattr(self.gallery_item, 'video_metadata', None) or {}
         try:
             w, h = int(meta.get('width') or 0), int(meta.get('height') or 0)
@@ -1387,7 +1413,7 @@ class GalleryFilesPanel(QWidget):
         can_edit = self._can_edit()
         self.add_btn.setEnabled(can_edit)
         if self._folder_missing:
-            self.add_btn.setToolTip(FOLDER_MISSING_TOOLTIP)
+            self.add_btn.setToolTip(self._missing_tooltip())
         else:
             self.add_btn.setToolTip(self._lock_reason if not self._editable else "")
         self.file_list.setAcceptDrops(can_edit)
@@ -1397,7 +1423,7 @@ class GalleryFilesPanel(QWidget):
         blocked_by_status = self._is_completed and not only_pending
         self.remove_btn.setEnabled(can_edit and bool(selected) and not blocked_by_status)
         if self._folder_missing:
-            self.remove_btn.setToolTip(FOLDER_MISSING_TOOLTIP)
+            self.remove_btn.setToolTip(self._missing_tooltip())
         elif not self._editable:
             self.remove_btn.setToolTip(self._lock_reason)
         elif self._is_completed:
@@ -1478,7 +1504,7 @@ class GalleryFilesPanel(QWidget):
         self.show_folder_btn.setEnabled(single is not None and not self._folder_missing)
         # A glyph button's tooltip is its name, so it keeps one
         for btn, name in ((self.cover_btn, ""), (self.open_btn, "Open"), (self.show_folder_btn, "Show in folder")):
-            btn.setToolTip(FOLDER_MISSING_TOOLTIP if self._folder_missing else name)
+            btn.setToolTip(self._missing_tooltip() if self._folder_missing else name)
 
     def on_selection_changed(self):
         """Update buttons, details and preview for the selection"""
