@@ -547,6 +547,11 @@ class TestRetryOperations:
     def test_rescan_gallery_additive_removed_images(self, queue_manager, gallery_dir):
         """Test additive rescan with removed images."""
         queue_manager.add_item(gallery_dir)
+        # Let the scan worker finish with the files first: on Windows it holds
+        # them open, and removing one under it is a PermissionError
+        deadline = time.time() + 5
+        while queue_manager._scan_queue.unfinished_tasks and time.time() < deadline:
+            time.sleep(0.01)
         queue_manager.items[gallery_dir].total_images = 5
         queue_manager.items[gallery_dir].uploaded_images = 3
 

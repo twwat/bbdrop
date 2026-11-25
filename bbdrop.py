@@ -333,6 +333,10 @@ def main():
             # Defer window activation to avoid blocking the event loop
             QTimer.singleShot(0, window.activateWindow)
 
+            # One-time background jobs (on their own daemon threads). Started here
+            # and nowhere else: constructing a QueueManager must never start them.
+            window.queue_manager.start_background_jobs()
+
             # Initialize file host workers AFTER GUI is loaded and displayed
             if hasattr(window, "file_host_manager") and window.file_host_manager:
                 # Count enabled hosts BEFORE starting them (read from INI directly)

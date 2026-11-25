@@ -13,9 +13,10 @@ from typing import Any, Callable, Dict, List, Optional
 from dataclasses import dataclass, field
 from contextlib import contextmanager
 
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QMutex, QMutexLocker, QSettings, QTimer, Qt
+from PyQt6.QtCore import QCoreApplication, QObject, pyqtSignal, pyqtSlot, QMutex, QMutexLocker, QSettings, QTimer, Qt
 
 from src.storage.database import QueueStore
+from src.storage.dimension_backfill import backfill_missing_dimensions
 from src.utils.paths import load_user_defaults
 from src.utils.logger import log
 from src.utils.log_entry import DONE, FAIL, entry, gallery_ref, short_reason
@@ -294,7 +295,31 @@ class QueueManager(QObject):
             pass
         self.load_persistent_queue()
         self._start_scan_worker()
-    
+
+        # One-time background jobs start from start_background_jobs(), never here
+        self._backfill_stop = threading.Event()
+        self._background_thread: Optional[threading.Thread] = None
+
+    def start_background_jobs(self):
+        """Start the one-time background jobs. Called once, from the GUI start-up
+        in bbdrop.py; a constructor must stay free of side effects."""
+        if self._background_thread is not None:
+            return
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._backfill_stop.set)
+        self._background_thread = threading.Thread(
+            target=self._run_dimension_backfill, name="dimension-backfill", daemon=True)
+        self._background_thread.start()
+
+    def _run_dimension_backfill(self):
+        try:
+            from src.utils.paths import get_central_storage_path
+            backfill_missing_dimensions(
+                self.store, [get_central_storage_path()], self._backfill_stop.is_set)
+        except Exception as e:
+            log(f"Dimension backfill failed: {e}", level="warning", category="database")
+
     def _start_scan_worker(self):
         """Start the sequential scan worker thread"""
         #log(f" _start_scan_worker called, running={self._scan_worker_running}")
