@@ -20,7 +20,7 @@ from src.gui.gallery_table_controller import GalleryTableController
 from src.gui.progress_tracker import ProgressTracker
 from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
 from src.gui.widgets.gallery_properties_panel import (
-    COVER_HEIGHT, COVER_WIDTH, GalleryPropertiesPanel, HOST_LOCKED_TOOLTIP, TILE_HEIGHT,
+    COVER_HEIGHT, COVER_WIDTH, GalleryPropertiesPanel, HOST_LOCKED_TOOLTIP, TILE_HEIGHT, _shown_text,
 )
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.storage.queue_manager import GalleryQueueItem, QueueManager
@@ -204,7 +204,79 @@ class TestRows:
         item.is_from_archive = True
         item.source_archive_path = "C:/archives/trip.zip"
         panel = make_panel()
-        assert panel.value_text('FOLDER') == "C:/archives/trip.zip"
+        assert panel.value_text('FOLDER') == os.path.normpath("C:/archives/trip.zip")
+
+    def test_folder_shows_native_separators(self, make_panel, item):
+        item.path = "C:/Galleries/Summer Trip 2026"
+        panel = make_panel(item_=item)
+        assert panel.value_text('FOLDER') == os.path.normpath("C:/Galleries/Summer Trip 2026")
+        if os.sep == '\\':
+            assert panel.value_text('FOLDER') == "C:\\Galleries\\Summer Trip 2026"
+
+    def test_archive_shows_native_separators(self, make_panel, item):
+        item.is_from_archive = True
+        item.source_archive_path = "D:/archives/trip.zip"
+        panel = make_panel()
+        assert panel.value_text('FOLDER') == os.path.normpath("D:/archives/trip.zip")
+
+    def _folder_lines(self, make_panel, item, path):
+        """Show the path; check every character is kept and every break is after a separator,
+        or, in a segment too wide for a line, after a space or inside a word too wide for a line
+        (widths from the widget's own font)."""
+        from PyQt6.QtGui import QFontMetricsF
+        item.path = path
+        panel = make_panel(item_=item, show=True)
+        folder = panel.value_widgets['FOLDER']
+        lines = folder.wrapped_lines()
+        assert "".join(lines) == path  # every character, spaces included
+        metrics, width = QFontMetricsF(folder.font()), folder.viewport().width()
+        assert all(metrics.horizontalAdvance(line) <= width for line in lines)
+        pos = 0
+        for line in lines[:-1]:
+            pos += len(line)
+            if path[pos - 1] in '\\/':
+                continue
+            start = max(path.rfind('\\', 0, pos), path.rfind('/', 0, pos)) + 1
+            ends = [i for i in (path.find('\\', pos), path.find('/', pos)) if i >= 0]
+            segment = path[start:(min(ends) + 1 if ends else len(path))]
+            assert metrics.horizontalAdvance(segment) > width, f"broke inside {segment!r}"
+            if path[pos - 1] != ' ':  # not after a space: only inside a word wider than a line
+                word_start = path.rfind(' ', start, pos) + 1
+                word_end = path.find(' ', pos)
+                word = path[word_start:word_end if 0 <= word_end < start + len(segment) else start + len(segment)]
+                assert metrics.horizontalAdvance(word) > width, f"broke inside the word {word!r}"
+        return folder, lines
+
+    def test_folder_wraps_after_separators(self, make_panel, item, themed):
+        themed('dark')
+        path = "C:\\Users\\Jimbo\\AppData\\Local\\Temp\\claude\\shots\\mockup-folder\\Summer Trip 2026"
+        _folder, lines = self._folder_lines(make_panel, item, path)
+        assert len(lines) > 1
+
+    def test_folder_long_first_segment_does_not_strand_the_drive(self, make_panel, item, themed):
+        themed('dark')
+        path = "C:\\AVeryLongFirstFolderNameThatIsWiderThanTheWholeColumn\\b"
+        _folder, lines = self._folder_lines(make_panel, item, path)
+        assert lines[0] not in ("C:", "C:\\")
+        assert lines[0].startswith("C:\\AVery")
+
+    def test_folder_keeps_a_space_at_a_wrap_point(self, make_panel, item, themed):
+        themed('dark')
+        path = ("W:\\NUBILES.NET\\Nubiles2026\\- 2026.11\\Nubiles 2026-11-10 Lexy Heart (Lya Cutie)"
+                " - Set 1 Tube Top (x60) (3600px) (24, HU)")
+        _folder, lines = self._folder_lines(make_panel, item, path)
+        # "- 2026.11\\" fits a line, so it is never split, and its leading space-hyphen survives
+        assert any(line.startswith("- 2026.11\\") or "\\- 2026.11\\" in line for line in lines)
+
+    def test_folder_copies_as_plain_path(self, make_panel, item, themed):
+        themed('dark')
+        path = "C:\\Users\\Jimbo\\AppData\\Local\\Temp\\claude\\shots\\mockup-folder\\Summer Trip 2026"
+        folder, _lines = self._folder_lines(make_panel, item, path)
+        folder.selectAll()
+        assert folder.createMimeDataFromSelection().text() == path
+        # a refresh keeps the selection (the text isn't set again)
+        folder.set_value(path)
+        assert folder.textCursor().hasSelection()
 
     def test_long_path_wraps_inside_270(self, make_panel, item, qtbot):
         item.path = "D:\\" + "\\".join(["Summer_Trip_2026_long_folder_name"] * 4) + "\\x" * 2
@@ -231,7 +303,7 @@ class TestCover:
         panel = mockup_panel(show=True)
         box, caption = panel.cover_box, panel.cover_caption
         assert (box.width(), box.height()) == (COVER_WIDTH, COVER_HEIGHT) == (270, 170)
-        assert caption.text() == "cover · IMG_0412.jpg"
+        assert panel.caption_text() == _shown_text(caption.text()) == "cover · IMG_0412.jpg"
         assert caption.parentWidget() is box
         assert caption.isHidden()  # it sits on the image, so it waits for it
         qtbot.waitUntil(box.has_image, timeout=5000)
@@ -242,7 +314,7 @@ class TestCover:
         plain = mockup_item(mockup_folder)
         plain.cover_source_path = None
         other = make_panel(item_=plain, sources=mockup_sources(mockup_folder))
-        assert other.cover_caption.text() == "first image · IMG_0398.jpg"
+        assert other.caption_text() == "first image · IMG_0398.jpg"
 
     def test_cover_loads(self, mockup_panel, qtbot):
         panel = mockup_panel()
@@ -273,20 +345,70 @@ class TestCover:
         assert panel.cover_box.text() == "No preview"
         assert panel.thumb_strip.isHidden()
 
-    def test_video_uses_screenshot_sheet(self, make_panel, item, gallery_dir, monkeypatch):
+    def test_video_uses_screenshot_sheet(self, make_panel, item, gallery_dir, monkeypatch, qtbot):
         sheet = _write_jpeg(gallery_dir / "sheet.jpg")
         item.media_type = 'video'
         monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path',
                             lambda it: str(sheet))
         panel = make_panel(sources=[], folder_exists=False)  # a video's path is a file, not a folder
-        assert panel._cover_source == str(sheet)
-        assert panel.cover_caption.text() == "screenshot sheet · sheet.jpg"
+        qtbot.waitUntil(panel.cover_box.has_image, timeout=5000)
+        assert panel.caption_text() == "screenshot sheet · sheet.jpg"
 
-    def test_video_without_sheet_shows_no_preview(self, make_panel, item, monkeypatch):
+    def test_video_sheet_is_found_off_the_gui_thread(self, make_panel, item, gallery_dir, monkeypatch, qtbot):
+        """resolve_sheet_path checks files: every check must run on the pool thread."""
+        import threading
+        sheet = _write_jpeg(gallery_dir / "sheet.jpg")
+        item.media_type = 'video'
+        item.screenshot_sheet_path = str(sheet)
+        real_isfile = os.path.isfile
+
+        def isfile(path):
+            if threading.current_thread() is threading.main_thread():
+                raise AssertionError(f"os.path.isfile({path!r}) on the GUI thread")
+            return real_isfile(path)
+        monkeypatch.setattr(os.path, 'isfile', isfile)
+        panel = make_panel(refresh=False)
+        panel.refresh(item)
+        panel.set_thumbnail_sources([], folder_exists=False)
+        panel.refresh(item)
+        qtbot.waitUntil(panel.cover_box.has_image, timeout=5000)
+        assert panel.caption_text() == "screenshot sheet · sheet.jpg"
+
+    def test_video_without_sheet_shows_no_preview(self, make_panel, item, monkeypatch, qtbot):
         item.media_type = 'video'
         monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path', lambda it: "")
         panel = make_panel(sources=[], folder_exists=False)
+        qtbot.waitUntil(lambda: not panel._live_signals, timeout=5000)
         assert panel.cover_box.text() == "No preview"
+        assert panel.cover_caption.isHidden()
+
+    def test_long_cover_name_wraps_inside_the_cover(self, make_panel, item, gallery_dir, qtbot, themed):
+        themed('dark')
+        name = ("Nubiles_2026-11-10_Lexy_Heart_Lya_Cutie_Set_1_Tube_Top_x60_3600px_24_HU_"
+                "cover_image_0001.jpg")
+        name = name[:87 - len(name)] + ".jpg" if len(name) > 91 else name
+        name = name.replace(".jpg", "") .ljust(87, "x") + ".jpg"
+        assert len(name) == 91 and ' ' not in name
+        cover = _write_jpeg(gallery_dir / name)
+        item.cover_source_path = str(cover)
+        panel = make_panel(sources=[str(cover)], show=True)
+        qtbot.waitUntil(panel.cover_box.has_image, timeout=5000)
+        box, caption = panel.cover_box, panel.cover_caption
+        assert caption.isVisibleTo(box)
+        # every character is there, in order
+        assert _shown_text(caption.text()) == "cover · " + name
+        # inside the cover, 8 px from its left and bottom, on more than one line
+        assert caption.x() == 8
+        assert caption.width() <= COVER_WIDTH - 16
+        assert box.height() - caption.geometry().bottom() - 1 == 8
+        assert caption.y() >= 0
+        assert caption.height() > 2 * caption.fontMetrics().height()
+
+    def test_caption_font_is_10_px(self, mockup_panel, themed):
+        themed('light')
+        panel = mockup_panel()
+        panel.cover_caption.ensurePolished()
+        assert panel.cover_caption.font().pointSizeF() == 7.5
 
     def test_unreadable_image_shows_placeholder(self, make_panel, gallery_dir, qtbot):
         bad = gallery_dir / "bad.jpg"
@@ -303,7 +425,7 @@ class TestCover:
         panel.set_thumbnail_sources([str(b)])
         assert panel._cover_source == str(b)
         stale = panel._gens['cover'] - 1
-        panel._on_image_loaded((('cover', stale), 'cover', None))
+        panel._on_image_loaded((('cover', stale), 'cover', '', None))
         assert panel.cover_box.text() == ""  # a stale failure did not put the placeholder back
 
 

@@ -991,11 +991,14 @@ class GalleryFilesPanel(QWidget):
             self.file_list.scrollToItem(first)
 
     def select_file(self, name: str) -> bool:
-        """Select the row of this file alone and scroll to it; False when it isn't listed."""
-        item = self._rows.get(name)
+        """Select the row of this file alone and scroll to it; False when it isn't listed.
+
+        '' (or a name not listed) leaves nothing selected.
+        """
+        self.file_list.clearSelection()
+        item = self._rows.get(name) if name else None
         if item is None:
             return False
-        self.file_list.clearSelection()
         self.file_list.setCurrentItem(item)
         item.setSelected(True)
         self.file_list.scrollToItem(item)

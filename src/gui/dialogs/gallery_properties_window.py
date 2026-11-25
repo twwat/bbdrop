@@ -424,10 +424,10 @@ class GalleryPropertiesWindow(QDialog):
                 self._push_files_data(item)
 
     def _show_file(self, name: str) -> None:
-        """A thumbnail was clicked: open the Files tab with its file selected ('' for "+N": none)."""
+        """A thumbnail was clicked: open the Files tab with its file selected ('' for "+N": none,
+        clearing an earlier selection)."""
         self.select_tab(TAB_FILES)
-        if name:
-            self.files_panel.select_file(name)
+        self.files_panel.select_file(name)
 
     def _show_offline_images(self) -> None:
         self.select_tab(TAB_FILES)

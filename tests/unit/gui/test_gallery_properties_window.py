@@ -766,11 +766,15 @@ class TestWindow:
         assert window.files_panel.file_list.topLevelItemCount() == 1
 
     def test_show_files_requests_open_the_files_tab(self, env):
-        window = open_gallery_properties(env.mw, env.add_gallery().path)
-        with patch.object(window.files_panel, 'select_file') as select_file:
-            window.properties_panel.show_files_requested.emit('')  # "+N": no file selected
+        item = env.add_gallery(status='ready', files=3)
+        window = open_gallery_properties(env.mw, item.path)
+        names = sorted(os.listdir(item.path))
+        window.properties_panel.show_files_requested.emit(names[0])
+        assert window.files_panel._selected_names() == [names[0]]
+        window.select_tab('overview')
+        window.properties_panel.show_files_requested.emit('')  # "+N": nothing selected
         assert window.current_tab() == 'files'
-        select_file.assert_not_called()
+        assert window.files_panel._selected_names() == []
         window.select_tab('overview')
         window.journey.show_files_requested.emit()
         assert window.current_tab() == 'files'

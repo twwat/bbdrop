@@ -13,9 +13,11 @@ thread pool.
 
 import os
 import re
+from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QThreadPool, pyqtProperty, pyqtSignal
+from PyQt6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, QThreadPool, pyqtProperty, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextOption, QTransform
 from PyQt6.QtWidgets import (
     QFrame, QGridLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QSpacerItem, QStackedWidget, QTextEdit,
@@ -89,6 +91,71 @@ def _breakable(text: str) -> str:
     return _LONG_RUN.sub('\\1\u200b', text)
 
 
+_ZWSP, _WORD_JOINER, _NBSP = '\u200b', '\u2060', '\u00a0'
+_PATH_SEPARATORS = '\\/'
+
+
+def _shown_text(text: str) -> str:
+    """The characters a wrapped display text stands for: break marks dropped, spaces given back."""
+    return text.replace(_ZWSP, '').replace(_WORD_JOINER, '').replace(_NBSP, ' ')
+
+
+def _wrap_anywhere(text: str) -> str:
+    """Text that wraps between any two characters and keeps every space visible (no word boundaries)."""
+    return _ZWSP.join(_NBSP if c == ' ' else c for c in text)
+
+
+def _path_wrap_text(path: str, fits) -> str:
+    """A path that wraps only after its separators, never dropping a character.
+
+    Spaces become non-breaking and the characters of a segment are joined, so the
+    break points are after each separator. A segment that ``fits(text)`` says is
+    too wide for a line may also break after its spaces (each space stays at the
+    end of its line), and a word in it too wide for a line may break anywhere, so
+    it starts on the line it follows instead of leaving that line short.
+    """
+    segments, current = [], ''
+    for c in path:
+        current += c
+        if c in _PATH_SEPARATORS:
+            segments.append(current)
+            current = ''
+    if current:
+        segments.append(current)
+
+    def glued(text: str) -> str:
+        glue = _WORD_JOINER if fits(text) else _ZWSP
+        return glue.join(_NBSP if c == ' ' else c for c in text)
+
+    out = []
+    for segment in segments:
+        if fits(segment) or ' ' not in segment:
+            out.append(glued(segment))
+        else:
+            words = segment.split(' ')
+            # joined before the space too: after a hyphen a non-breaking space still allows a break
+            out.append((_WORD_JOINER + _NBSP + _ZWSP).join(glued(word) for word in words))
+    return _ZWSP.join(out)
+
+
+@dataclass(frozen=True)
+class _SheetLookup:
+    """A video's screenshot sheet, found on the pool thread: finding it checks files."""
+    path: str
+    in_memory: str
+
+
+def _read_cover(source, side: int) -> tuple:
+    """(the file read, its image) for a path or a _SheetLookup (runs on a pool thread)."""
+    if isinstance(source, _SheetLookup):
+        path = resolve_sheet_path(SimpleNamespace(path=source.path, screenshot_sheet_path=source.in_memory))
+    else:
+        path = source
+    if not path:
+        return '', None
+    return path, read_cover_image(path, side)
+
+
 def read_cover_image(path: str, side: int) -> QImage:
     """Read an image scaled so its short side is at least `side` (runs on a pool thread).
 
@@ -150,6 +217,53 @@ class _ValueText(QTextEdit):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._fit()
+
+
+class _PathText(_ValueText):
+    """A path in full, wrapping only after its separators; a copy gives the plain path back."""
+
+    _shown = ""
+
+    def set_value(self, text: str) -> None:
+        self._value = text
+        self._show()
+
+    def _show(self) -> None:
+        metrics = self.fontMetrics()
+        width = self.viewport().width() or 200
+        shown = _path_wrap_text(self._value, lambda segment: metrics.horizontalAdvance(segment) <= width)
+        # Compared with what was set, not toPlainText() (which turns a non-breaking space into a
+        # plain one): setting it again would drop the user's selection at every refresh
+        if shown != self._shown:
+            self._shown = shown
+            self.setPlainText(shown)
+        self._fit()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._show()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._show()
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        data = QMimeData()
+        data.setText(_shown_text(self.textCursor().selectedText()))
+        return data
+
+    def wrapped_lines(self) -> List[str]:
+        """The lines as laid out, in the characters they show."""
+        lines = []
+        block = self.document().begin()
+        while block.isValid():
+            layout = block.layout()
+            for i in range(layout.lineCount()):
+                line = layout.lineAt(i)
+                lines.append(_shown_text(block.text()[line.textStart():line.textStart() + line.textLength()]))
+            block = block.next()
+        return lines
 
 
 class _ClickLabel(QLabel):
@@ -393,8 +507,9 @@ class GalleryPropertiesPanel(QWidget):
         self._sources: List[str] = []
         self._folder_exists = True  # until a snapshot says otherwise
         self._shown_strip: Optional[tuple] = None
-        self._cover_source: Optional[str] = None
-        self._caption_text = ""
+        self._cover_source = None  # a path, a _SheetLookup or None
+        self._cover_file = ""      # the file the cover shows (a sheet's once found)
+        self._caption_word = ""
         self._saved: Dict[str, str] = {}  # custom/ext field -> value last known to be stored
         self._unfolded = False
 
@@ -470,7 +585,7 @@ class GalleryPropertiesPanel(QWidget):
         layout.addLayout(grid)
         self._grid = grid
 
-        folder = _ValueText()
+        folder = _PathText()
         folder.setProperty('propertiesRole', 'path')
         folder.set_document_margin(0)
         self._add_row('FOLDER', "Folder", folder)
@@ -542,7 +657,8 @@ class GalleryPropertiesPanel(QWidget):
 
         is_archive = bool(getattr(item, 'is_from_archive', False))
         source = (getattr(item, 'source_archive_path', None) if is_archive else None) or item.path
-        self.value_widgets['FOLDER'].set_value(source or "")
+        # Native separators (many galleries are stored as C:/...); normpath is string work only
+        self.value_widgets['FOLDER'].set_value(os.path.normpath(source) if source else "")
         self.value_widgets['ADDED'].setText(
             format_timestamp_for_display(getattr(item, 'added_time', None))[0] or DASH)
         finished = self._finished(item)
@@ -752,8 +868,8 @@ class GalleryPropertiesPanel(QWidget):
     def _folder_missing(self) -> bool:
         return self._is_image_folder() and not self._folder_exists
 
-    def _cover_choice(self) -> Tuple[str, Optional[str], str]:
-        """(caption word, image path or None, the text shown without an image)."""
+    def _cover_choice(self) -> tuple:
+        """(caption word, the source: an image path, a _SheetLookup or None, the text shown without an image)."""
         item = self._item
         if item is None:
             return "", None, NO_PREVIEW
@@ -766,8 +882,9 @@ class GalleryPropertiesPanel(QWidget):
         if getattr(item, 'is_from_archive', False):
             return "", None, NO_PREVIEW
         if (getattr(item, 'media_type', 'image') or 'image') == 'video':
-            sheet = resolve_sheet_path(item) or None
-            return (SHEET_CAPTION if sheet else ""), sheet, NO_PREVIEW
+            # Finding the sheet checks files: the load task does it on the pool thread
+            lookup = _SheetLookup(getattr(item, 'path', '') or '', getattr(item, 'screenshot_sheet_path', '') or '')
+            return SHEET_CAPTION, lookup, NO_PREVIEW
         if self._sources:
             return FIRST_IMAGE_CAPTION, self._sources[0], NO_PREVIEW
         return "", None, NO_PREVIEW
@@ -777,7 +894,7 @@ class GalleryPropertiesPanel(QWidget):
         if not self._is_image_folder() or self._folder_missing():
             return []
         _word, cover, _text = self._cover_choice()
-        key = os.path.normcase(os.path.normpath(cover)) if cover else None
+        key = os.path.normcase(os.path.normpath(cover)) if isinstance(cover, str) else None
         return [p for p in self._sources if os.path.normcase(os.path.normpath(p)) != key]
 
     def _apply_sources(self) -> None:
@@ -813,13 +930,14 @@ class GalleryPropertiesPanel(QWidget):
 
     def _update_cover(self) -> None:
         word, source, empty_text = self._cover_choice()
-        self._caption_text = f"{word} · {os.path.basename(source)}" if source else ""
+        self._caption_word = word
         if source == self._cover_source:
             if source is None:
                 self.cover_box.setText(empty_text)
             self._show_caption()
             return
         self._cover_source = source
+        self._cover_file = source if isinstance(source, str) else ""  # a sheet's file is known once found
         self._gens['cover'] += 1  # drops a load of the previous cover
         self.cover_box.set_image(None)
         self._show_caption()
@@ -829,24 +947,45 @@ class GalleryPropertiesPanel(QWidget):
         self.cover_box.setText("")
         self._load('cover', 'cover', source, COVER_WIDTH)
 
-    def _show_caption(self) -> None:
-        """The caption sits on the image, 8 px from its bottom-left corner; no image, no caption."""
-        caption = self.cover_caption
-        caption.setText(self._caption_text)
-        caption.adjustSize()
-        caption.move(CAPTION_INSET, self.cover_box.height() - CAPTION_INSET - caption.height())
-        caption.setVisible(bool(self._caption_text) and self.cover_box.has_image())
+    def caption_text(self) -> str:
+        """What the caption says, in full ('' without one)."""
+        if not (self._caption_word and self._cover_file):
+            return ""
+        return f"{self._caption_word} · {os.path.basename(self._cover_file)}"
 
-    def _load(self, group: str, key: str, path: str, side: int) -> None:
+    def _show_caption(self) -> None:
+        """The caption sits on the image, 8 px from its bottom-left corner; no image, no caption.
+
+        A name too long for one line wraps inside the cover's width (between any two
+        characters: filenames often have no spaces), still anchored bottom-left.
+        """
+        caption = self.cover_caption
+        text = self.caption_text()
+        caption.ensurePolished()
+        caption.setWordWrap(False)
+        caption.setText(text)
+        width, height = caption.sizeHint().width(), caption.sizeHint().height()
+        widest = COVER_WIDTH - 2 * CAPTION_INSET
+        if width > widest:
+            caption.setText(_wrap_anywhere(text))
+            caption.setWordWrap(True)
+            width = widest
+            height = caption.heightForWidth(width)
+        caption.resize(width, height)
+        caption.move(CAPTION_INSET, self.cover_box.height() - CAPTION_INSET - height)
+        caption.setVisible(bool(text) and self.cover_box.has_image())
+
+    def _load(self, group: str, key: str, source, side: int) -> None:
+        """Read an image, or find a video's sheet and read it, on the pool thread."""
         gen = self._gens[group]
         side = round(side * max(1.0, self.devicePixelRatioF()))
-        task = BackgroundTask(lambda: ((group, gen), key, read_cover_image(path, side)))
+        task = BackgroundTask(lambda: ((group, gen), key) + _read_cover(source, side))
         task.signals.finished.connect(self._on_image_loaded)
         self._live_signals[(group, gen, key)] = task.signals
         self._pool.start(task)
 
     def _on_image_loaded(self, result) -> None:
-        (group, gen), key, image = result
+        (group, gen), key, path, image = result
         self._live_signals.pop((group, gen, key), None)
         if gen != self._gens[group]:
             return
@@ -856,6 +995,7 @@ class GalleryPropertiesPanel(QWidget):
         ok = image is not None and not image.isNull()
         target.set_image(image if ok else None)
         if key == 'cover':
+            self._cover_file = path if ok else ""
             self.cover_box.setText("" if ok else NO_PREVIEW)
             self._show_caption()
 
