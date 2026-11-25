@@ -24,7 +24,9 @@ from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
 import src.gui.widgets.gallery_files_panel as panel_module
-from src.gui.widgets.gallery_files_panel import GalleryFilesPanel, FileScanner
+from src.gui.widgets.gallery_files_panel import (
+    GalleryFilesPanel, FileScanner, FOLDER_MISSING_TOOLTIP,
+)
 from src.storage.queue_manager import QueueManager, GalleryQueueItem
 from src.utils.format_utils import format_binary_size
 
@@ -295,11 +297,133 @@ class TestLoad:
         missing = tmp_path / "does_not_exist"
         panel = make_panel(path=missing)
         assert panel.notice_label.isVisibleTo(panel)
-        assert panel.notice_label.text() == f"This gallery's folder is missing: {missing}"
+        assert panel.notice_label.text() == f"Folder missing: {missing}"
         assert panel.file_list.topLevelItemCount() == 0
         msgbox.warning.assert_not_called()
         msgbox.critical.assert_not_called()
         msgbox.information.assert_not_called()
+
+
+RECORDED = [
+    ('b_002.jpg', {'image_url': 'https://imx.to/i/bbb', 'thumb_url': 'https://imx.to/u/t/bbb.jpg',
+                   'size_bytes': 2 * 1024 * 1024, 'width': 2400, 'height': 3600}),
+    ('a_001.jpg', {'image_url': 'https://imx.to/i/aaa', 'thumb_url': 'https://imx.to/u/t/aaa.jpg',
+                   'size_bytes': 1536 * 1024, 'width': 3600, 'height': 2400}),
+]
+
+
+class TestMissingFolderListsRecordedImages:
+    """A moved or deleted folder still lists the images recorded when it was uploaded,
+    as the old Manage Files did."""
+
+    @pytest.fixture
+    def missing(self, tmp_path, gallery_item):
+        path = tmp_path / "moved_away"
+        gallery_item.path = str(path)
+        gallery_item.status = "completed"
+        return path
+
+    def names(self, panel):
+        return [panel.file_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+                for i in range(panel.file_list.topLevelItemCount())]
+
+    def test_links_set_before_load_are_listed(self, make_panel, missing):
+        panel = make_panel(path=missing, load=False)
+        panel.set_image_links(RECORDED)
+        panel.load()
+        assert self.names(panel) == ['a_001.jpg', 'b_002.jpg']
+        a = row(panel, 'a_001.jpg')
+        assert a.text(COL_DIMS) == "3600 x 2400"
+        assert a.text(COL_SIZE) == format_binary_size(1536 * 1024)
+        assert a.text(COL_UPLOADED) == "Uploaded"
+        expected = f"Folder missing: {missing}. Showing the 2 images recorded at upload."
+        assert panel.folder_missing() is True
+        assert panel.summary_text() == expected
+        assert panel.notice_label.text() == expected
+
+    def test_links_arriving_after_load_are_listed(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        assert self.names(panel) == []
+        panel.set_image_links(RECORDED)
+        assert self.names(panel) == ['a_001.jpg', 'b_002.jpg']
+
+    def test_online_state_and_links_show_for_recorded_rows(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links(RECORDED)
+        panel.set_online_states({'a_001.jpg': 'offline', 'b_002.jpg': 'online'})
+        assert row(panel, 'a_001.jpg').text(COL_HOST) == "Offline"
+        select(panel, 'a_001.jpg')
+        assert 'https://imx.to/i/aaa' in panel.details_text.toPlainText()
+        assert panel.copy_link_btn.isEnabled()
+
+    def test_recorded_rows_are_read_only(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links(RECORDED)
+        select(panel, 'a_001.jpg')
+        for btn in (panel.add_btn, panel.remove_btn, panel.cover_btn,
+                    panel.open_btn, panel.show_folder_btn):
+            assert not btn.isEnabled(), btn.text()
+
+    def test_a_later_snapshot_replaces_the_list(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links(RECORDED)
+        panel.set_image_links(RECORDED[:1])
+        assert self.names(panel) == ['b_002.jpg']
+        assert panel.summary_text() == (
+            f"Folder missing: {missing}. Showing the 1 image recorded at upload.")
+        assert panel.notice_label.text() == panel.summary_text()
+
+    def test_missing_folder_actions_say_why(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links(RECORDED)
+        select(panel, 'a_001.jpg')
+        for btn in (panel.add_btn, panel.remove_btn, panel.cover_btn,
+                    panel.open_btn, panel.show_folder_btn):
+            assert not btn.isEnabled(), btn.text()
+            assert btn.toolTip() == FOLDER_MISSING_TOOLTIP, btn.text()
+        assert panel.copy_link_btn.isEnabled()
+
+    def test_missing_folder_tooltip_beats_lock(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links(RECORDED)
+        select(panel, 'a_001.jpg')
+        panel.set_editable(False, "locked")
+        assert panel.add_btn.toolTip() == FOLDER_MISSING_TOOLTIP
+        assert panel.remove_btn.toolTip() == FOLDER_MISSING_TOOLTIP
+
+    def test_missing_folder_no_records_is_empty_no_crash(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links([])
+        assert panel.folder_missing() is True
+        assert self.names(panel) == []
+        assert panel.summary_text() == f"Folder missing: {missing}"
+        assert panel.notice_label.text() == f"Folder missing: {missing}"
+        panel.select_all()
+        panel.on_selection_changed()
+        assert not panel.copy_link_btn.isEnabled()
+
+    def test_rows_are_in_explorer_order(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links([(n, {'image_url': 'u'}) for n in ('img10.jpg', 'img2.jpg', 'img1.jpg')])
+        assert self.names(panel) == ['img1.jpg', 'img2.jpg', 'img10.jpg']
+
+    def test_unrecorded_dimensions_and_size_are_blank(self, make_panel, missing):
+        panel = make_panel(path=missing)
+        panel.set_image_links([('z.jpg', {'image_url': 'u', 'size_bytes': 0, 'width': 0, 'height': 0})])
+        r = row(panel, 'z.jpg')
+        assert r.text(COL_DIMS) == ""
+        assert r.text(COL_SIZE) == ""
+
+    def test_present_folder_has_no_summary_and_is_not_missing(self, make_panel):
+        panel = make_panel()
+        assert panel.folder_missing() is False
+        assert panel.summary_text() == ""
+
+    def test_present_folder_lists_disk_files_only(self, make_panel, temp_gallery_dir):
+        panel = make_panel()
+        panel.set_image_links(RECORDED)
+        assert 'a_001.jpg' not in self.names(panel)
+        assert panel.file_list.topLevelItemCount() == 5
 
 
 class TestFileOperations:

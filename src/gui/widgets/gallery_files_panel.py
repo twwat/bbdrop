@@ -29,6 +29,7 @@ COL_NAME, COL_DIMS, COL_SIZE, COL_HOST, COL_UPLOADED = range(5)
 COLUMN_HEADERS = ["Name", "Dimensions", "Size", "On image host", "Uploaded"]
 DASH = "—"
 COMPLETED_TOOLTIP = "Cannot modify completed galleries"
+FOLDER_MISSING_TOOLTIP = "The gallery's folder is missing"
 PREVIEW_SIZE = 240
 
 _STATE_LABELS = {'online': "Online", 'offline': "Offline", 'not_checked': "Not checked"}
@@ -161,6 +162,8 @@ class GalleryFilesPanel(QWidget):
         self._editable = True
         self._lock_reason = ''
         self._folder_ok = False
+        # set by load(): the folder is gone, so the rows are the images recorded at upload
+        self._folder_missing = False
         self._is_video = False  # set by load(): a single video file, not a folder
         self._last_pending = False
         self._colors = get_online_status_colors()
@@ -310,6 +313,7 @@ class GalleryFilesPanel(QWidget):
         self._colors = get_online_status_colors()
         self.notice_label.setVisible(False)
         self._folder_ok = False
+        self._folder_missing = False
 
         is_video = (getattr(self.gallery_item, 'media_type', 'image') == 'video'
                     and os.path.isfile(self.gallery_path))
@@ -319,7 +323,8 @@ class GalleryFilesPanel(QWidget):
         self.preview_sheet_btn.setVisible(is_video)
 
         if not os.path.exists(self.gallery_path):
-            self._show_notice(f"This gallery's folder is missing: {self.gallery_path}")
+            self._folder_missing = True
+            self._list_recorded_images()
         elif is_video:
             self._folder_ok = True
             self._load_video()
@@ -345,6 +350,46 @@ class GalleryFilesPanel(QWidget):
     def _show_notice(self, text: str) -> None:
         self.notice_label.setText(text)
         self.notice_label.setVisible(True)
+
+    def _list_recorded_images(self) -> None:
+        """With the folder gone, list the images recorded when the gallery was uploaded.
+
+        The rows follow the window's latest snapshot (set_image_links) and are
+        read-only: there is no file on disk to open, remove or make the cover.
+        """
+        for name in [n for n in self._rows if n not in self._image_links]:
+            self.original_files.discard(name)
+            self._drop_row(name)
+        for name in explorer_sort(list(self._image_links)):
+            data = self._image_links[name]
+            self.original_files.add(name)
+            try:
+                size = int(data.get('size_bytes') or 0)
+                width, height = int(data.get('width') or 0), int(data.get('height') or 0)
+            except (TypeError, ValueError):
+                size = width = height = 0
+            if size > 0:
+                self._sizes[name] = size
+            if width > 0 and height > 0:
+                self._dims[name] = (width, height)
+            self._update_row(name)
+
+        self._show_notice(self.summary_text())
+
+    def folder_missing(self) -> bool:
+        """True when the gallery's folder is gone and the rows are the recorded images."""
+        return self._folder_missing
+
+    def summary_text(self) -> str:
+        """One line about the folder's state, empty while the folder is there."""
+        if not self._folder_missing:
+            return ""
+        text = f"Folder missing: {self.gallery_path}"
+        count = len(self._image_links)
+        if count:
+            noun = "image" if count == 1 else "images"
+            text += f". Showing the {count} {noun} recorded at upload."
+        return text
 
     def _load_video(self) -> None:
         """A single video file: one row, no scan."""
@@ -632,6 +677,8 @@ class GalleryFilesPanel(QWidget):
             if isinstance(entry, (list, tuple)) and len(entry) >= 2 and isinstance(entry[1], dict):
                 links[entry[0]] = entry[1]
         self._image_links = links
+        if self._folder_missing:
+            self._list_recorded_images()
         self._refresh_all_rows()
 
     # ------------------------------------------------------ pending changes
@@ -883,14 +930,19 @@ class GalleryFilesPanel(QWidget):
     def _update_edit_buttons(self) -> None:
         can_edit = self._can_edit()
         self.add_btn.setEnabled(can_edit)
-        self.add_btn.setToolTip(self._lock_reason if not self._editable else "")
+        if self._folder_missing:
+            self.add_btn.setToolTip(FOLDER_MISSING_TOOLTIP)
+        else:
+            self.add_btn.setToolTip(self._lock_reason if not self._editable else "")
         self.file_list.setAcceptDrops(can_edit)
 
         selected = self._selected_names()
         only_pending = bool(selected) and all(n in self.added_files for n in selected)
         blocked_by_status = self._is_completed and not only_pending
         self.remove_btn.setEnabled(can_edit and bool(selected) and not blocked_by_status)
-        if not self._editable:
+        if self._folder_missing:
+            self.remove_btn.setToolTip(FOLDER_MISSING_TOOLTIP)
+        elif not self._editable:
             self.remove_btn.setToolTip(self._lock_reason)
         elif self._is_completed:
             self.remove_btn.setToolTip("" if only_pending else COMPLETED_TOOLTIP)
@@ -941,11 +993,14 @@ class GalleryFilesPanel(QWidget):
     def _update_action_buttons(self) -> None:
         self._update_edit_buttons()
         single = self._single_selected()
-        on_disk = single is not None and single not in self.added_files
+        on_disk = single is not None and single not in self.added_files and not self._folder_missing
         self.cover_btn.setEnabled(on_disk and single not in self.removed_files and not self._is_video)
         self.copy_link_btn.setEnabled(bool(single and (self._image_links.get(single) or {}).get('image_url')))
-        self.open_btn.setEnabled(single is not None)
-        self.show_folder_btn.setEnabled(single is not None)
+        self.open_btn.setEnabled(single is not None and not self._folder_missing)
+        self.show_folder_btn.setEnabled(single is not None and not self._folder_missing)
+        why = FOLDER_MISSING_TOOLTIP if self._folder_missing else ""
+        for btn in (self.cover_btn, self.open_btn, self.show_folder_btn):
+            btn.setToolTip(why)
 
     def on_selection_changed(self):
         """Update buttons, details and preview for the selection"""
