@@ -59,7 +59,7 @@ class HostRow:
     # done_unchecked because a check after the upload couldn't tell (status 'unknown'),
     # not because none has run since
     check_unknown: bool = False
-    failed_ts: Optional[int] = None  # latest finish among the failed parts
+    failed_ts: Optional[int] = None  # when the failed part whose error shows (the last to finish) finished
 
 
 @dataclass
@@ -179,9 +179,13 @@ def build_host_rows(
         completed_ts = [p.get('finished_ts') for p in parts
                         if p.get('status') == 'completed' and p.get('finished_ts') is not None]
         sizes = [p['file_size'] for p in parts if p.get('file_size') is not None]
-        error = next((p.get('error_message') or '' for p in parts if p.get('status') == 'failed'), '')
-        failed_ts_all = [p.get('finished_ts') for p in parts
-                         if p.get('status') == 'failed' and p.get('finished_ts') is not None]
+        # The reason and the time come from one part: the failed part that finished last
+        # (a part with no finish time counts as earliest)
+        failed_parts = [p for p in parts if p.get('status') == 'failed']
+        latest_failed = max(failed_parts, default=None,
+                            key=lambda p: (p.get('finished_ts') is not None, p.get('finished_ts') or 0))
+        error = (latest_failed.get('error_message') or '') if latest_failed else ''
+        failed_ts = latest_failed.get('finished_ts') if latest_failed else None
 
         checked_ts = scan.get('checked_ts') if scan else None
         latest_finish = max((p.get('finished_ts') or 0) for p in parts)
@@ -207,7 +211,7 @@ def build_host_rows(
             file_size=sum(sizes) if sizes else None,
             part_count=len(parts),
             check_unknown=check_unknown,
-            failed_ts=max(failed_ts_all) if failed_ts_all else None,
+            failed_ts=failed_ts,
         ))
 
     for host_id in enabled_host_ids:

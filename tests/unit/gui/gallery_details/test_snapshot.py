@@ -174,6 +174,16 @@ def test_failed_ts_ignores_a_failed_part_with_no_finish_time():
 
 
 @pytest.mark.unit
+def test_failed_split_archive_pairs_the_reason_with_its_own_time():
+    """The row's reason and time come from one part: the failed part that finished last."""
+    [r] = build_host_rows([_up('a', 'failed', finished=11, part=1, err='timeout'),
+                           _up('a', 'failed', finished=15, part=2, err='quota exceeded'),
+                           _up('a', 'completed', finished=99, part=3)],
+                          [], {}, {})
+    assert (r.error, r.failed_ts) == ('quota exceeded', 15)
+
+
+@pytest.mark.unit
 def test_good_count_matches_mockup(mockup_folder):
     snap = mockup_snapshot(mockup_folder, now=1_800_000_000)
     assert good_host_count(snap.host_rows) == 3
