@@ -1,0 +1,141 @@
+"""
+Gallery Style
+The shared looks of the Gallery Properties window, from the approved mockup
+(docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html):
+
+    galleryStyle "b"         normal button (.b)
+    galleryStyle "bPrimary"  primary button (.b.pr): outlined and written in the accent colour
+    galleryStyle "ic"        22 x 22 icon button (.ic); its border shows on hover
+    galleryStyle "link"      blue label link (.link / .blu)
+    galleryStyle "mut"       muted text (.mut)
+    galleryStyle "badge"     count badge (.cnt)
+
+Each helper only tags its widget with the dynamic property ``galleryStyle``; the
+theme QSS (light.qss and dark.qss, under QDialog#galleryPropertiesWindow) draws it,
+so a theme switch restyles them at once.
+
+The online, partial and offline colours exist only in Python
+(``get_online_status_colors``), so ``set_status_color`` sets them on the widget
+itself; call it again at each refresh so a theme switch reaches them.
+"""
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPainter, QPalette
+from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
+
+from src.gui.theme_manager import get_color_token, get_online_status_colors
+
+STYLE_PROPERTY = 'galleryStyle'
+STATUS_PROPERTY = 'statusColor'
+ICON_BUTTON_SIZE = 22
+
+# Keys for set_status_color: the first three from get_online_status_colors, the
+# last two from the theme QSS (text.secondary and text.muted)
+_ONLINE_KEYS = ('online', 'partial', 'offline')
+_QSS_KEYS = ('secondary', 'placeholder')
+STATUS_KEYS = _ONLINE_KEYS + _QSS_KEYS
+
+
+def repolish(widget: QWidget) -> None:
+    """Let the stylesheet see a changed dynamic property."""
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+def set_gallery_style(widget: QWidget, name: str) -> None:
+    widget.setProperty(STYLE_PROPERTY, name)
+    repolish(widget)
+
+
+def styled_button(text: str, primary: bool = False) -> QPushButton:
+    """A normal (.b) or primary (.b.pr) button."""
+    button = QPushButton(text)
+    button.setProperty(STYLE_PROPERTY, 'bPrimary' if primary else 'b')
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
+def icon_button(glyph: str, tooltip: str) -> QToolButton:
+    """A 22 x 22 glyph button (.ic) with a tooltip."""
+    button = QToolButton()
+    button.setText(glyph)
+    button.setToolTip(tooltip)
+    button.setProperty(STYLE_PROPERTY, 'ic')
+    button.setFixedSize(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
+class _LinkLabel(QLabel):
+    """Plain text that acts as a link: its colour comes from the QSS, not the palette's link colour.
+
+    A click emits ``linkActivated`` with the label's text; a disabled link does nothing.
+    """
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self._sync_cursor()
+
+    def _sync_cursor(self) -> None:
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self.isEnabled() else Qt.CursorShape.ArrowCursor)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == event.Type.EnabledChange:
+            self._sync_cursor()
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if (event.button() == Qt.MouseButton.LeftButton and self.isEnabled()
+                and self.rect().contains(event.position().toPoint())):
+            self.linkActivated.emit(self.text())
+
+
+def link_label(text: str) -> QLabel:
+    """A blue label link (.link): emits ``linkActivated`` when clicked."""
+    label = _LinkLabel(text)
+    label.setProperty(STYLE_PROPERTY, 'link')
+    return label
+
+
+def accent_color() -> QColor:
+    """accent.primary, for a link inside rich text (QSS can't colour an anchor)."""
+    return get_color_token('accent.primary')
+
+
+def set_status_color(widget: QWidget, key: str) -> None:
+    """Colour a widget's text (or a StatusDot) with a status colour.
+
+    'online', 'partial' and 'offline' come from get_online_status_colors() and are
+    set on the widget's own stylesheet, which this helper owns. 'secondary'
+    (text.secondary, everything the spec calls muted) and 'placeholder'
+    (text.muted: "click to add" and struck-through links only) come from the theme QSS.
+    """
+    if key not in STATUS_KEYS:
+        raise ValueError(f"Unknown status colour {key!r}; expected one of {STATUS_KEYS}")
+    if key in _ONLINE_KEYS:
+        widget.setStyleSheet(f"color: {get_online_status_colors()[key].name()};")
+    else:
+        widget.setStyleSheet("")
+    widget.setProperty(STATUS_PROPERTY, key)
+    repolish(widget)
+
+
+class StatusDot(QWidget):
+    """A round dot (the mockup's .dot) in its text colour; colour it with set_status_color."""
+
+    def __init__(self, diameter: int = 8, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(diameter, diameter)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.palette().color(QPalette.ColorRole.WindowText))
+        painter.drawEllipse(self.rect())
+        painter.end()

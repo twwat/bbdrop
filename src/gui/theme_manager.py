@@ -97,6 +97,45 @@ def get_online_status_colors(is_dark: bool | None = None) -> dict[str, QColor]:
         }
 
 
+def load_design_tokens() -> dict[str, Any]:
+    """The design tokens from assets/tokens.json, read once and cached; {} when unreadable."""
+    global _cached_tokens
+
+    if _cached_tokens is not None:
+        return _cached_tokens
+
+    try:
+        tokens_path = os.path.join(get_assets_dir(), "tokens.json")
+        if os.path.exists(tokens_path):
+            with open(tokens_path, 'r', encoding='utf-8') as f:
+                _cached_tokens = json.load(f)
+                return _cached_tokens
+        else:
+            log(f"Design tokens file not found: {tokens_path}",
+                level="warning", category="ui")
+    except json.JSONDecodeError as e:
+        log(f"Error parsing tokens.json: {e}", level="error", category="ui")
+    except Exception as e:
+        log(f"Error loading tokens.json: {e}", level="error", category="ui")
+
+    _cached_tokens = {}
+    return _cached_tokens
+
+
+def get_color_token(path: str, is_dark: bool | None = None) -> QColor:
+    """A colour token for the current theme, e.g. 'accent.primary' -> colors.<theme>.accent.primary.
+
+    For colours QSS can't reach, such as a link inside a label's rich text. Returns an
+    invalid QColor when the token doesn't exist.
+    """
+    if is_dark is None:
+        is_dark = is_dark_mode()
+    value: Any = load_design_tokens().get('colors', {}).get('dark' if is_dark else 'light', {})
+    for key in path.split('.'):
+        value = value.get(key) if isinstance(value, dict) else None
+    return QColor(value) if isinstance(value, str) else QColor()
+
+
 class ThemeManager(QObject):
     """Manages theme and font settings for the main window.
 
@@ -150,27 +189,7 @@ class ThemeManager(QObject):
         Returns:
             dict: Design tokens dictionary, empty dict on error
         """
-        global _cached_tokens
-
-        if _cached_tokens is not None:
-            return _cached_tokens
-
-        try:
-            tokens_path = os.path.join(get_assets_dir(), "tokens.json")
-            if os.path.exists(tokens_path):
-                with open(tokens_path, 'r', encoding='utf-8') as f:
-                    _cached_tokens = json.load(f)
-                    return _cached_tokens
-            else:
-                log(f"Design tokens file not found: {tokens_path}",
-                    level="warning", category="ui")
-        except json.JSONDecodeError as e:
-            log(f"Error parsing tokens.json: {e}", level="error", category="ui")
-        except Exception as e:
-            log(f"Error loading tokens.json: {e}", level="error", category="ui")
-
-        _cached_tokens = {}
-        return _cached_tokens
+        return load_design_tokens()
 
     def _get_nested_value(self, data: dict[str, Any], path: str) -> str | None:
         """Safely access nested dictionary values using dot notation.

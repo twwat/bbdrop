@@ -72,7 +72,8 @@ def test_mockup_item_fields(folder):
 
 # ---------------------------------------------------------------- the harness's isolation
 
-GEOMETRY_KEY = "GalleryPropertiesWindow/geometry"
+from src.gui.dialogs.gallery_properties_window import GEOMETRY_KEY  # noqa: E402  (the key the window saves)
+
 SENTINEL = QByteArray(b"not a real geometry")  # restoreGeometry refuses it, as it would any junk
 
 

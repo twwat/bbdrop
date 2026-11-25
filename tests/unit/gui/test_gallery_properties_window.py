@@ -20,7 +20,8 @@ from unittest.mock import Mock, create_autospec, patch
 import pytest
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QMainWindow, QMessageBox, QTableWidgetItem,
+    QAbstractItemView, QApplication, QDialog, QMainWindow, QMessageBox, QScrollArea, QTabBar,
+    QTableWidgetItem,
 )
 
 from src.gui import gallery_properties_controller as controller_module
@@ -219,6 +220,16 @@ def env(qtbot, tmp_path):
             controller.shutdown()
 
 
+@pytest.fixture
+def restore_app_style():
+    """Put the application's stylesheet and palette back after a test that applies a theme."""
+    app = QApplication.instance()
+    sheet, palette = app.styleSheet(), app.palette()
+    yield
+    app.setStyleSheet(sheet)
+    app.setPalette(palette)
+
+
 def controller_of(env):
     return env.mw._gallery_properties_controller
 
@@ -259,7 +270,7 @@ class TestDoubleClick:
         window = controller_of(env).window_for(item.path)
         assert isinstance(window, GalleryPropertiesWindow)
         assert window.isVisible()
-        assert window.windowTitle() == item.name
+        assert window.windowTitle() == f"{item.name} · Main tab"
         # Double-click no longer starts an upload or opens the BBCode viewer
         env.mw.start_single_item.assert_not_called()
         env.mw.view_bbcode_files.assert_not_called()
@@ -351,7 +362,7 @@ class TestOnePerGallery:
         wa = open_gallery_properties(env.mw, a.path)
         wb = open_gallery_properties(env.mw, b.path)
         assert wa is not wb
-        assert sorted(w.windowTitle() for w in open_windows(env)) == ['A', 'B']
+        assert sorted(w.windowTitle() for w in open_windows(env)) == ['A · Main tab', 'B · Main tab']
 
     def test_second_window_does_not_cover_the_first(self, env):
         wa = open_gallery_properties(env.mw, env.add_gallery('A', db_id=7).path)
@@ -577,12 +588,116 @@ class TestRouting:
 # ------------------------------------------------------------------- the window
 
 class TestWindow:
-    def test_tabs_and_layout(self, env):
+    def test_tabs(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery().path)
         assert window.tab_names() == ["Overview", "Files"]
-        # 800x600 unless the contents need more (the offscreen platform's stand-in font is wide)
+
+    def test_geometry_key_bumped_default_size(self, env):
+        from PyQt6.QtCore import QSettings
+        assert window_module.GEOMETRY_KEY == "GalleryPropertiesWindow/geometry2"
+        assert window_module.DEFAULT_SIZE == (980, 760)
+        # A size saved by the old layout doesn't carry over
+        from PyQt6.QtWidgets import QWidget
+        old = QWidget()
+        old.resize(800, 600)
+        QSettings("BBDropUploader", "BBDropGUI").setValue("GalleryPropertiesWindow/geometry", old.saveGeometry())
+        old.deleteLater()
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        # 980x760 unless the contents need more (the offscreen platform's stand-in font is wide)
         least = window.minimumSizeHint()
-        assert (window.width(), window.height()) == (max(800, least.width()), max(600, least.height()))
+        assert (window.width(), window.height()) == (max(980, least.width()), max(760, least.height()))
+
+    def test_title_is_name_and_tab(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery('Summer Trip 2026').path)
+        assert window.windowTitle() == "Summer Trip 2026 · Main tab"
+        other = open_gallery_properties(env.mw, env.add_gallery('B', db_id=8, tab_name='Archive').path)
+        assert other.windowTitle() == "B · Archive tab"
+
+    def test_files_tab_badge(self, qtbot, env):
+        item = env.add_gallery()
+        snap = env.loader.snapshots[item.db_id]
+        snap.local_files = [os.path.join(item.path, f"img{i}.jpg") for i in range(87)]
+        snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        assert window.tabs.tabText(1) == "Files"
+        badge = window.tabs.tabBar().tabButton(1, QTabBar.ButtonPosition.RightSide)
+        assert badge is window.files_badge
+        assert badge.property('galleryStyle') == 'badge'
+        assert badge.text() == "87"
+        assert badge.isVisibleTo(window)
+        assert not window._files_loaded  # set from the snapshot, before the Files tab loads
+
+        # A new count shows too (the tab bar hides a button that is set again)
+        snap.local_files = snap.local_files[:3]
+        window.reload_snapshot()
+        qtbot.waitUntil(lambda: badge.text() == "3", timeout=3000)
+        assert badge.isVisibleTo(window)
+        assert window.tabs.tabBar().tabButton(1, QTabBar.ButtonPosition.RightSide) is badge
+
+    def test_files_tab_badge_counts_recorded_images_when_the_folder_is_missing(self, qtbot, env):
+        item = env.add_gallery()
+        snap = env.loader.snapshots[item.db_id]
+        snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
+        os.rename(item.path, item.path + '_moved')
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        assert window.files_badge.text() == "74"
+
+    @pytest.mark.parametrize("width", [980, 1400])
+    def test_left_column_is_270_wide(self, qtbot, env, width):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        env.wait_loaded(window)
+        window.resize(width, 760)
+        qtbot.waitUntil(lambda: window.width() >= width, timeout=2000)
+        QApplication.processEvents()
+        assert window.left_column.width() == 270
+        assert window.right_column.width() > 0
+        # 14 px padding, then the 270 px column, a 16 px gap and the right column
+        assert window.left_column.x() == 14
+        assert window.right_column.x() == 14 + 270 + 16
+        assert window.left_column.parentWidget() is window.body_scroll.widget()
+        assert window.right_column.parentWidget() is window.body_scroll.widget()
+
+    def test_body_has_one_scroll(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        assert isinstance(window.body_scroll, QScrollArea)
+        assert window.journey.findChildren(QScrollArea) == []
+        assert window.properties_panel.findChildren(QScrollArea) == []
+        assert window.body_scroll.isAncestorOf(window.journey)
+        assert window.body_scroll.isAncestorOf(window.properties_panel)
+
+    def test_focus_host_scrolls_body(self, qtbot, env):
+        rows = [make_row(f'host{i}', f'Host {i}', 'online') for i in range(12)]
+        item = env.add_gallery(rows=rows)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.resize(980, 500)
+        qtbot.waitExposed(window)
+        assert window.body_scroll.verticalScrollBar().value() == 0
+        window.focus_host('host11')
+        qtbot.waitUntil(lambda: window.body_scroll.verticalScrollBar().value() > 0, timeout=2000)
+        assert window.journey.scroll_bar_value() == window.body_scroll.verticalScrollBar().value()
+
+    def test_theme_switch_repolishes(self, qtbot, env, restore_app_style):
+        from src.gui.theme_manager import ThemeManager
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')])
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        bar = window.attention_bar
+        assert bar.isVisibleTo(window)
+        themes = ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None,
+                                              _refresh_button_icons=lambda: None,
+                                              refresh_all_status_icons=lambda: None))
+
+        def background():
+            QApplication.processEvents()
+            return bar.grab().toImage().pixelColor(2, 2).name()
+
+        themes.apply_theme('dark')
+        assert background() == "#3a2f17"
+        themes.apply_theme('light')
+        assert background() == "#fdf1e3"
 
     def test_files_tab_loads_lazily(self, qtbot, env):
         item = env.add_gallery(status='ready', files=1)
@@ -670,11 +785,11 @@ class TestWindow:
         least = window.minimumSizeHint()
         # Restoring clamps to the screen, and the offscreen screen is small: change the height
         wanted = (least.width(), least.height() + 140)
-        assert wanted[1] != 600
+        assert wanted[1] != 760
         window.resize(*wanted)
         with qtbot.waitSignal(window.closed, timeout=3000):
             window.close()
-        assert QSettings("BBDropUploader", "BBDropGUI").value("GalleryPropertiesWindow/geometry") is not None
+        assert QSettings("BBDropUploader", "BBDropGUI").value("GalleryPropertiesWindow/geometry2") is not None
 
         again = open_gallery_properties(env.mw, item.path)
         assert (again.width(), again.height()) == wanted
@@ -856,7 +971,7 @@ class TestFixes:
     def test_fix_many_asks_first_and_lists_each_action(self, env):
         item, window = self._two_problems(env)
         queue = env.mw.file_host_controller._queue_file_host_upload
-        assert window.attention_bar.fix_button.text() == "Fix 2"
+        assert window.attention_bar.fix_button.text() == "Fix both"
 
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as q:
             window.attention_bar.fix_button.click()

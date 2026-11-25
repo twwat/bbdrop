@@ -16,7 +16,7 @@ from PyQt6.QtCore import Qt, QThreadPool, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout,
+    QPushButton, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout,
     QWidget,
 )
 from PyQt6.QtGui import QTextOption
@@ -130,21 +130,9 @@ class GalleryPropertiesPanel(QWidget):
     # ----------------------------------------------------------------- UI
 
     def _build_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        scroll = QScrollArea()
-        scroll.setObjectName("propertiesScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
-
-        content = QWidget()
-        content.setObjectName("propertiesContent")
-        scroll.setWidget(content)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(8, 8, 8, 8)
+        # No scroll area of its own: the window's body scrolls as one page
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
         # Cover

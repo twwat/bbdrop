@@ -1,9 +1,12 @@
 """
 Gallery Properties Window
-One non-modal window per gallery: an Overview tab (attention bar on top, the
-properties panel on the left, the journey on the right) and a Files tab (the
-gallery's files, changes held until Apply), with the gallery menu behind the
-tab row's ⋯ button.
+One non-modal window per gallery, laid out as the approved mockup
+(docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html):
+the tab row (Overview, and Files with its count badge; the gallery menu behind
+⋯ at the row's right end), then on the Overview the attention bar and one
+scrolling body: the properties panel in a fixed 270 px left column, the journey
+in the right column. The Files tab holds the gallery's files, changes held
+until Apply.
 
 The window only assembles the parts and feeds them. Every action lives in the
 parts or in the code they call; the window reads the database only through
@@ -17,8 +20,8 @@ from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QPoint, QSettings, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QStyle, QTabWidget,
-    QToolButton, QVBoxLayout, QWidget,
+    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QStyle, QTabBar,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.core.file_host_config import get_config_manager
@@ -30,17 +33,26 @@ from src.gui.widgets.gallery_attention_bar import GalleryAttentionBar
 from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
 from src.gui.widgets.gallery_journey import run_fix, GalleryJourney
 from src.gui.widgets.gallery_properties_panel import GalleryPropertiesPanel
+from src.gui.widgets.gallery_style import icon_button
 from src.processing.tasks import BackgroundTask
 from src.utils.format_utils import format_binary_size
 from src.utils.logger import log
 
-GEOMETRY_KEY = "GalleryPropertiesWindow/geometry"
-DEFAULT_SIZE = (800, 600)
+# A new name, so the size the old layout saved (800 x 600) doesn't carry over
+GEOMETRY_KEY = "GalleryPropertiesWindow/geometry2"
+DEFAULT_SIZE = (980, 760)
 RELOAD_DEBOUNCE_MS = 150
 STATUS_MS = 5000
 
 TAB_OVERVIEW, TAB_FILES = 'overview', 'files'
 _TABS = (TAB_OVERVIEW, TAB_FILES)
+
+# The mockup's sizes, in logical pixels (its CSS pixels)
+LEFT_COLUMN_WIDTH = 270
+BODY_PADDING = 14
+COLUMN_GAP = 16
+TAB_ROW_TOP = 6
+TAB_ROW_SIDE = 10
 
 # Files can't be added or removed while the gallery is in (or waiting for) an upload
 LOCKED_STATUSES = ('uploading', 'queued')
@@ -119,21 +131,27 @@ class GalleryPropertiesWindow(QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(0, TAB_ROW_TOP, 0, 0)
+        layout.setSpacing(0)
 
+        # The tab row: the tabs (10 px in, by the theme QSS), ⋯ at its right end
         self.tabs = QTabWidget()
-        self.more_button = QToolButton()
-        self.more_button.setText("⋯")
-        self.more_button.setToolTip("Gallery actions")
-        self.more_button.setAutoRaise(True)
+        self.tabs.setObjectName("galleryTabs")
+        self.more_button = icon_button("⋯", "Gallery actions")
         self.more_button.clicked.connect(self._show_gallery_menu)
-        self.tabs.setCornerWidget(self.more_button, Qt.Corner.TopRightCorner)
+        corner = QWidget()
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(0, 0, TAB_ROW_SIDE, 0)
+        corner_layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         layout.addWidget(self.tabs)
 
-        # Overview: attention bar on top, properties left, journey right
+        # Overview: the attention bar, then one scrolling body
         overview = QWidget()
+        overview.setObjectName("galleryOverview")
         overview_layout = QVBoxLayout(overview)
-        overview_layout.setContentsMargins(0, 6, 0, 0)
+        overview_layout.setContentsMargins(0, 0, 0, 0)
+        overview_layout.setSpacing(0)
         # Shown while the last read of the gallery failed; the next read that works hides it
         self.load_error_label = QLabel(LOAD_ERROR_TEXT)
         self.load_error_label.setProperty("class", "status-warning")
@@ -145,23 +163,48 @@ class GalleryPropertiesWindow(QDialog):
         self.attention_bar.show_offline_images_requested.connect(self._show_offline_images)
         overview_layout.addWidget(self.attention_bar)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # The body: a fixed 270 px left column and the rest, 16 apart, 14 px padding
+        self.body_scroll = QScrollArea()
+        self.body_scroll.setObjectName("galleryBodyScroll")
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("galleryBody")
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(BODY_PADDING, BODY_PADDING, BODY_PADDING, BODY_PADDING)
+        body_layout.setSpacing(COLUMN_GAP)
+
+        self.left_column = QWidget()
+        self.left_column.setObjectName("galleryLeftColumn")
+        self.left_column.setFixedWidth(LEFT_COLUMN_WIDTH)
+        left_layout = QVBoxLayout(self.left_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
         self.properties_panel = GalleryPropertiesPanel(self._mw, self.gallery_path)
         self.properties_panel.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
+        left_layout.addWidget(self.properties_panel)
+
+        self.right_column = QWidget()
+        self.right_column.setObjectName("galleryRightColumn")
+        right_layout = QVBoxLayout(self.right_column)
+        right_layout.setContentsMargins(0, 0, 0, 0)
         self.journey = GalleryJourney(self._mw, self.gallery_path)
         self.journey.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
         self.journey.set_start_guard(self._settle_files_before_start)
-        splitter.addWidget(self.properties_panel)
-        splitter.addWidget(self.journey)
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 5)
-        overview_layout.addWidget(splitter, 1)
+        self.journey.set_scroll_area(self.body_scroll)
+        right_layout.addWidget(self.journey)
+
+        body_layout.addWidget(self.left_column)
+        body_layout.addWidget(self.right_column, 1)
+        self.body_scroll.setWidget(body)
+        overview_layout.addWidget(self.body_scroll, 1)
         self.tabs.addTab(overview, "Overview")
 
         # Files: the panel, then an Apply / Discard bar while changes are pending
         files = QWidget()
+        files.setObjectName("galleryFilesPage")
         files_layout = QVBoxLayout(files)
-        files_layout.setContentsMargins(0, 6, 0, 0)
+        files_layout.setContentsMargins(0, 0, 0, 0)
         self.files_panel = GalleryFilesPanel(self.gallery_path, self._mw.queue_manager)
         helper = self._mw.context_menu_helper
         self.files_panel.cover_requested.connect(
@@ -185,6 +228,10 @@ class GalleryPropertiesWindow(QDialog):
         self.apply_bar.setVisible(False)
         files_layout.addWidget(self.apply_bar)
         self.tabs.addTab(files, "Files")
+        # The count badge beside "Files" (the mockup's .cnt): it joins the tab with the first snapshot
+        self.files_badge = QLabel(self.tabs.tabBar())
+        self.files_badge.setProperty('galleryStyle', 'badge')
+        self.files_badge.setVisible(False)
 
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -319,6 +366,7 @@ class GalleryPropertiesWindow(QDialog):
             return
         self._snapshot = snapshot
         self._refresh_item(item)
+        self._set_files_count(snapshot)
         self.properties_panel.set_thumbnail_sources(snapshot.local_files)
         self.properties_panel.set_renamed(snapshot.renamed)
         self.journey.set_renamed(snapshot.renamed)
@@ -328,9 +376,26 @@ class GalleryPropertiesWindow(QDialog):
             item, snapshot, get_display_name(host_id) if host_id else 'the image host'))
         self._push_files_data(item)
 
+    def _set_files_count(self, snapshot: GallerySnapshot) -> None:
+        """The Files badge: the files on disk, or the images recorded at upload when the folder is missing."""
+        folder_missing = not snapshot.local_files and not os.path.isdir(snapshot.path or self.gallery_path)
+        text = str(len(snapshot.images) if folder_missing else len(snapshot.local_files))
+        bar = self.tabs.tabBar()
+        side = QTabBar.ButtonPosition.RightSide
+        index = _TABS.index(TAB_FILES)
+        if self.files_badge.text() == text and bar.tabButton(index, side) is self.files_badge:
+            return
+        self.files_badge.setText(text)
+        # The tab bar sizes a tab only when its button is set, and setting the same button
+        # again hides it: clear it, then set it (which shows it)
+        bar.setTabButton(index, side, None)
+        bar.setTabButton(index, side, self.files_badge)
+
     def _refresh_item(self, item) -> None:
         """What the in-memory queue item alone decides."""
-        self.setWindowTitle(item.name or os.path.basename(item.path))
+        name = item.name or os.path.basename(item.path)
+        tab_name = getattr(item, 'tab_name', '') or ''
+        self.setWindowTitle(f"{name} · {tab_name} tab" if tab_name else name)
         self.properties_panel.refresh(item)
         if getattr(item, 'status', None) in LOCKED_STATUSES:
             self.files_panel.set_editable(False, LOCKED_REASON)

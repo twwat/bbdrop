@@ -262,9 +262,40 @@ QFrame[class="info-popover"] { background-color: #2b2b2b; border: 1px solid #555
 /* Host logos with a light/dark pair (assets/hosts/logo/<host>-light.png / -dark.png) */
 QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); image-position: left; }
 
+/* Gallery Properties window: frame and shared styles, as the approved mockup
+   (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html). Every rule names
+   #galleryPropertiesWindow, so it outranks the app-wide QLabel, QPushButton and QTabBar rules;
+   the galleryStyle classes are set by src/gui/widgets/gallery_style.py. */
+QDialog#galleryPropertiesWindow { background-color: $colors.dark.background.secondary; color: $colors.dark.text.primary; }
+QDialog#galleryPropertiesWindow QWidget { font-size: 9pt; }
+QDialog#galleryPropertiesWindow QLabel { color: $colors.dark.text.primary; }
+QDialog#galleryPropertiesWindow QTabWidget::tab-bar { left: 10px; }
+QDialog#galleryPropertiesWindow QTabWidget::pane { background-color: $colors.dark.background.secondary; border: none; border-top: 2px solid $colors.dark.accent.primary; }
+QDialog#galleryPropertiesWindow QTabBar::tab { background-color: $colors.dark.tab.inactive_bg; color: $colors.dark.tab.inactive_text; border: 1px solid $colors.dark.border.default; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; padding: 5px 14px; margin-right: 2px; min-width: 0px; font-weight: normal; }
+QDialog#galleryPropertiesWindow QTabBar::tab:selected { background-color: $colors.dark.tab.active_bg; color: $colors.dark.tab.active_text; border: 1px solid $colors.dark.border.default; border-bottom: none; font-weight: 600; }
+QDialog#galleryPropertiesWindow QTabBar::tab:hover:!selected { background-color: $colors.dark.tab.inactive_bg; color: $colors.dark.tab.active_text; border: 1px solid $colors.dark.border.default; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; }
+QDialog#galleryPropertiesWindow QScrollArea#galleryBodyScroll,
+QDialog#galleryPropertiesWindow QWidget#galleryBody { background-color: $colors.dark.background.secondary; border: none; }
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"] { background-color: $colors.dark.button.background; color: $colors.dark.button.text; border: 1px solid $colors.dark.button.border; border-radius: 4px; padding: 2px 10px; font-weight: normal; font-style: normal; }
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:hover { background-color: $colors.dark.button.hover_bg; border: 1px solid $colors.dark.button.hover_border; color: $colors.dark.button.text; }
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"] { background-color: $colors.dark.button.background; color: $colors.dark.accent.primary; border: 1px solid $colors.dark.accent.primary; border-radius: 4px; padding: 2px 10px; font-weight: bold; font-style: normal; }
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:hover { background-color: $colors.dark.button.hover_bg; border: 1px solid $colors.dark.accent.primary; color: $colors.dark.accent.primary; }
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:disabled,
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:disabled { background-color: $colors.dark.button.background; border: 1px solid $colors.dark.button.border; color: $colors.dark.text.disabled; font-style: normal; }
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"] { background: transparent; border: 1px solid transparent; border-radius: 4px; color: $colors.dark.text.secondary; font-size: 9.75pt; padding: 0px; }
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:hover { border: 1px solid $colors.dark.border.default; }
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:disabled { color: $colors.dark.text.muted; }
+QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"] { color: $colors.dark.accent.primary; font-size: 8.625pt; }
+QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"]:disabled { color: $colors.dark.text.secondary; }
+QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.dark.text.secondary; }
+QDialog#galleryPropertiesWindow QLabel[galleryStyle="badge"] { background-color: $colors.dark.border.light; color: $colors.dark.text.secondary; border-radius: 8px; padding: 0px 6px; min-height: 16px; max-height: 16px; font-size: 8.25pt; }
+/* The Files tab's count badge: 6 px after "Files" and the tab's 14 px padding after it, as the mockup's .cnt */
+QDialog#galleryPropertiesWindow QTabBar::tab:last { padding-right: 6px; }
+QDialog#galleryPropertiesWindow QTabBar QLabel[galleryStyle="badge"] { margin-right: 12px; }
+QDialog#galleryPropertiesWindow [statusColor="secondary"] { color: $colors.dark.text.secondary; }
+QDialog#galleryPropertiesWindow [statusColor="placeholder"] { color: $colors.dark.text.muted; }
+
 /* Gallery Properties window: Overview left column */
-QWidget#galleryPropertiesPanel QScrollArea#propertiesScroll,
-QWidget#galleryPropertiesPanel QWidget#propertiesContent { background: transparent; }
 QWidget#galleryPropertiesPanel QLabel[propertiesRole="label"] { color: $colors.dark.text.muted; }
 QWidget#galleryPropertiesPanel QLabel[propertiesRole="caption"] { color: $colors.dark.text.muted; }
 QWidget#galleryPropertiesPanel QLabel[propertiesRole="cover"],
@@ -279,14 +310,11 @@ QWidget#galleryPropertiesPanel QComboBox[propertiesRole="editor"]:focus { border
 QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields { background: transparent; border: none; color: $colors.dark.accent.primary; }
 QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields:hover { color: $colors.dark.accent.highlight; }
 
-/* Gallery Properties window: attention bar */
-QWidget#galleryAttentionBar { background-color: $colors.dark.background.secondary; border: 1px solid $colors.dark.status.warning_border; border-left: 4px solid $colors.dark.status.warning; border-radius: 4px; }
-QWidget#galleryAttentionBar QPushButton[flat="true"] { background: transparent; border: none; color: $colors.dark.accent.primary; text-decoration: underline; }
-QWidget#galleryAttentionBar QPushButton[flat="true"]:hover { color: $colors.dark.accent.highlight; }
+/* Gallery Properties window: attention bar (the mockup's .attn) */
+QWidget#galleryAttentionBar { background-color: $colors.dark.status.attention_bg; border: none; border-bottom: 1px solid $colors.dark.status.warning_light; }
+QWidget#galleryAttentionBar QLabel#attentionText { color: $colors.dark.text.primary; font-size: 9pt; }
 
 /* Gallery Properties window: Overview right column (journey) */
-QWidget#galleryJourney QScrollArea#journeyScroll,
-QWidget#galleryJourney QWidget#journeyContent { background: transparent; }
 QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { font-weight: bold; }
 QWidget#galleryJourney QLabel[journeyRole="summary"],
 QWidget#galleryJourney QLabel[journeyRole="times"],

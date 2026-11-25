@@ -14,7 +14,7 @@ from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QPushButton
+from PyQt6.QtWidgets import QPushButton, QScrollArea
 
 from src.gui.file_host_controller import FileHostController
 from src.gui.gallery_details.snapshot import (
@@ -447,13 +447,20 @@ class TestProgressAndFocus:
         j.set_host_progress('nope', 1, 2, 3.0)  # must not raise
 
     def test_focus_host_scrolls_and_highlights(self, make_journey, qtbot, mw):
+        """The journey has no scroll area of its own: it scrolls the one it is given."""
         rows = [make_row(f'host{i}', 'online', download_url="https://x.example/" + "a" * 60) for i in range(12)]
         j = make_journey(rows=rows)
-        j.resize(420, 260)
-        j.show()
-        qtbot.waitExposed(j)
+        area = QScrollArea()
+        qtbot.addWidget(area)
+        area.setWidgetResizable(True)
+        area.setWidget(j)
+        j.set_scroll_area(area)
+        area.resize(420, 260)
+        area.show()
+        qtbot.waitExposed(area)
         j.focus_host('host11')
         qtbot.waitUntil(lambda: j.scroll_bar_value() > 0, timeout=2000)
+        assert j.scroll_bar_value() == area.verticalScrollBar().value()
         row = j.host_row('host11')
         assert row.property('focused') == 'true'
         assert j.host_row('host0').property('focused') != 'true'
@@ -468,6 +475,15 @@ class TestProgressAndFocus:
             j.refresh(item, make_snapshot(item, [make_row('k2s')]))
         assert j.host_row('k2s').property('focused') == 'true'
         j.shutdown()
+
+    def test_focus_without_a_scroll_area_still_highlights(self, make_journey):
+        j = make_journey(rows=[make_row('k2s')])
+        j.focus_host('k2s')  # nothing to scroll: must not raise
+        assert j.host_row('k2s').property('focused') == 'true'
+        assert j.scroll_bar_value() == 0
+
+    def test_journey_has_no_scroll_area_of_its_own(self, make_journey):
+        assert make_journey().findChildren(QScrollArea) == []
 
 
 class TestImagesStep:
@@ -934,7 +950,7 @@ class TestRowFitsNarrowColumn:
         j.show()
         qtbot.waitExposed(j)
         qtbot.wait(100)
-        assert j._content.minimumSizeHint().width() <= 320
+        assert j.minimumSizeHint().width() <= 320
         host = j.host_row('k2s')
         assert host.width() <= j.width()
         buttons = [b for b in host.findChildren(QAbstractButton) if b.isVisibleTo(j)]

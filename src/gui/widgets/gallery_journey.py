@@ -36,6 +36,7 @@ from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
 )
 from src.gui.widgets.gallery_properties_panel import _ValueText
+from src.gui.widgets.gallery_style import repolish as _repolish
 from src.gui.table_row_manager import format_timestamp_for_display, status_label
 from src.gui.theme_manager import get_online_status_colors
 from src.processing.tasks import BackgroundTask
@@ -103,12 +104,6 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
 
 
 # ------------------------------------------------------------------- helpers
-
-def _repolish(widget: QWidget) -> None:
-    """Re-apply the stylesheet after a property the QSS selects on changed."""
-    widget.style().unpolish(widget)
-    widget.style().polish(widget)
-
 
 def _tool_button(glyph: str, tooltip: str) -> QToolButton:
     button = QToolButton()
@@ -484,6 +479,7 @@ class GalleryJourney(QWidget):
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout.connect(self._scroll_to_focused)
         self._focused_row: Optional[_HostRow] = None
+        self._scroll: Optional[QScrollArea] = None
 
         self._build_ui()
 
@@ -495,21 +491,9 @@ class GalleryJourney(QWidget):
     # ------------------------------------------------------------------- UI
 
     def _build_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        self._scroll = QScrollArea()
-        self._scroll.setObjectName("journeyScroll")
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        outer.addWidget(self._scroll)
-
-        content = QWidget()
-        content.setObjectName("journeyContent")
-        self._content = content
-        self._scroll.setWidget(content)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(8, 8, 8, 8)
+        # No scroll area of its own: the window's body scrolls as one page (set_scroll_area)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
         self._steps: Dict[str, _Step] = {}
@@ -625,8 +609,12 @@ class GalleryJourney(QWidget):
     def forum_open_buttons(self) -> List[QToolButton]:
         return list(self._forum_open_buttons)
 
+    def set_scroll_area(self, area: Optional[QScrollArea]) -> None:
+        """The scroll area that holds the journey (the window's body); focus_host scrolls it."""
+        self._scroll = area
+
     def scroll_bar_value(self) -> int:
-        return self._scroll.verticalScrollBar().value()
+        return self._scroll.verticalScrollBar().value() if self._scroll is not None else 0
 
     # -------------------------------------------------------------- refresh
 
@@ -688,9 +676,12 @@ class GalleryJourney(QWidget):
         self._focus_timer.start(FOCUS_MS)
 
     def _scroll_to_focused(self) -> None:
-        if self._focused_row is not None:
-            self._content.layout().activate()
-            self._scroll.ensureWidgetVisible(self._focused_row)
+        if self._focused_row is None or self._scroll is None:
+            return
+        content = self._scroll.widget()
+        if content is not None and content.layout() is not None:
+            content.layout().activate()
+        self._scroll.ensureWidgetVisible(self._focused_row)
 
     def _clear_focus(self) -> None:
         if self._focused_row is not None:
