@@ -711,8 +711,8 @@ class TestForumStep:
 
 
 class TestRunFix:
-    def _fix(self, kind, host_id=None, label=None, post_id=None):
-        return AttentionItem(kind, host_id, "text", label, post_id=post_id)
+    def _fix(self, kind, host_id=None, label=None):
+        return AttentionItem(kind, host_id, "text", label)
 
     def test_run_fix_quiet_passes_quiet(self, mw, item):
         mw.add_worker('k2s')
@@ -769,9 +769,11 @@ class TestRunFix:
         mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
             'rescan_additive_via_menu', [item.path])
 
-    def test_run_fix_updates_the_stale_post(self, mw, item):
-        run_fix(mw, item, None, self._fix('post_stale', None, 'Update post', post_id=11), True)
-        mw.update_forum_post_from_ui.assert_called_once_with(11)
+    def test_run_fix_has_no_stale_post_fix(self, mw, item):
+        """A stale forum post is not an attention item; its row's own button updates it."""
+        ok = run_fix(mw, item, None, self._fix('post_stale', None, 'Update post'), True)
+        assert ok is False
+        mw.update_forum_post_from_ui.assert_not_called()
 
     def test_run_fix_ignores_offline_images(self, mw, item):
         ok = run_fix(mw, item, None, self._fix('images_offline'), True)

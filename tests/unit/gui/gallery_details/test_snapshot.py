@@ -5,8 +5,12 @@ import os
 import pytest
 
 from src.gui.gallery_details.snapshot import (
-    AttentionItem, GallerySnapshot, HostRow,
-    attention_items, build_host_rows, image_online_states, load_gallery_snapshot,
+    GallerySnapshot, HostRow,
+    attention_items, build_host_rows, good_host_count, image_online_states,
+    load_gallery_snapshot, sent_host_count,
+)
+from tests.visual.gallery_window_mockup_data import (
+    make_mockup_folder, mockup_item, mockup_snapshot,
 )
 
 IMGS = [('a.jpg', {'image_url': 'u1', 'thumb_url': 't1'}), ('b.jpg', {'image_url': 'u2', 'thumb_url': 't2'})]
@@ -144,6 +148,84 @@ def test_state_table(upload_status, scan_status, expected):
     assert r.state == expected
 
 
+@pytest.fixture(scope="module")
+def mockup_folder(tmp_path_factory):
+    """The mockup's 87-JPEG folder, encoded once for this module."""
+    return make_mockup_folder(str(tmp_path_factory.mktemp("mockup")))
+
+
+@pytest.mark.unit
+def test_failed_row_has_failed_ts():
+    """The latest finish among the failed parts; a host with no failed part has none."""
+    [failed] = build_host_rows([_up('a', 'failed', finished=11, part=1, err='x'),
+                                _up('a', 'completed', finished=99, part=2),
+                                _up('a', 'failed', finished=15, part=3, err='y')],
+                               [], {}, {})
+    [ok] = build_host_rows([_up('b', 'completed')], [], {}, {})
+    [unsent] = build_host_rows([], ['c'], {}, {})
+    assert failed.failed_ts == 15
+    assert ok.failed_ts is None and unsent.failed_ts is None
+
+
+@pytest.mark.unit
+def test_failed_ts_ignores_a_failed_part_with_no_finish_time():
+    [r] = build_host_rows([_up('a', 'failed', finished=None, err='x')], [], {}, {})
+    assert r.failed_ts is None
+
+
+@pytest.mark.unit
+def test_good_count_matches_mockup(mockup_folder):
+    snap = mockup_snapshot(mockup_folder, now=1_800_000_000)
+    assert good_host_count(snap.host_rows) == 3
+    assert sent_host_count(snap.host_rows) == 5
+
+
+@pytest.mark.unit
+def test_host_counts_by_state():
+    def row(state):
+        return HostRow('h', 'H', state, None, None, '', '', None, None)
+    rows = [row(s) for s in ('online', 'offline', 'failed', 'not_sent', 'pending',
+                             'uploading', 'done_unchecked')]
+    assert good_host_count(rows) == 4      # online, pending, uploading, done_unchecked
+    assert sent_host_count(rows) == 6      # all but not_sent
+    assert good_host_count([]) == sent_host_count([]) == 0
+
+
+@pytest.mark.unit
+def test_attention_texts_are_mockup_wording(mockup_folder):
+    snap = mockup_snapshot(mockup_folder, now=1_800_000_000)
+    items = attention_items(mockup_item(mockup_folder), snap, 'IMX.to')
+    assert [i.text for i in items] == ["the Keep2Share link is offline",
+                                       "the FileJoker upload failed"]
+
+
+@pytest.mark.unit
+def test_stale_post_is_not_attention(make_item):
+    snap = GallerySnapshot('p', 1, [], None, [], [], [{'id': 42, 'status': 'stale', 'forum_fk': 1}], [])
+    assert attention_items(make_item(), snap) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('count,text', [
+    (3, "3 images are offline on IMX.to"), (1, "1 image is offline on IMX.to")])
+def test_offline_images_text_names_host(make_item, count, text):
+    images = [(f'{i}.jpg', {'image_url': f'u{i}', 'thumb_url': f't{i}'}) for i in range(5)]
+    scan = {'status': 'partial', 'online_count': 5 - count, 'total_count': 5,
+            'offline_urls': [f'u{i}' for i in range(count)], 'checked_ts': 10**10}
+    snap = GallerySnapshot('p', 1, [], scan, images, [], [], [])
+    [i] = attention_items(make_item(), snap, 'IMX.to')
+    assert (i.kind, i.text, i.fix_label) == ('images_offline', text, None)
+
+
+@pytest.mark.unit
+def test_offline_images_text_defaults_to_the_image_host(make_item):
+    scan = {'status': 'offline', 'online_count': 0, 'total_count': 2,
+            'offline_urls': None, 'checked_ts': 10**10}
+    snap = GallerySnapshot('p', 1, [], scan, IMGS, [], [], [])
+    [i] = attention_items(make_item(), snap)
+    assert i.text == "2 images are offline on the image host"
+
+
 @pytest.mark.unit
 def test_attention_fix_labels(make_item):
     snap = GallerySnapshot('p', 1, [HostRow('keep2share', 'Keep2Share', 'offline', 1, 2, 'u', '', None, 417_438_106),
@@ -153,6 +235,8 @@ def test_attention_fix_labels(make_item):
     items = attention_items(make_item(status='completed', finished_time=100), snap)
     assert [(i.kind, i.fix_label) for i in items] == [
         ('host_offline', 'Reupload to Keep2Share'), ('host_failed', 'Retry FileJoker'), ('images_offline', None)]
+    assert [i.text for i in items] == ["the Keep2Share link is offline", "the FileJoker upload failed",
+                                       "1 image is offline on the image host"]
 
 
 @pytest.mark.unit
@@ -160,23 +244,7 @@ def test_attention_fix_labels(make_item):
 def test_gallery_failed_fix_label(make_item, status, label):
     snap = GallerySnapshot('p', 1, [], None, [], [], [], [])
     [i] = attention_items(make_item(status=status, finished_time=None), snap)
-    assert (i.kind, i.fix_label) == ('gallery_failed', label)
-
-
-@pytest.mark.unit
-def test_stale_post_gives_update_post_item(make_item):
-    snap = GallerySnapshot('p', 1, [], None, [], [], [{'status': 'stale', 'forum_fk': 1}], [])
-    [i] = attention_items(make_item(), snap)
-    assert isinstance(i, AttentionItem)
-    assert (i.kind, i.fix_label) == ('post_stale', 'Update post')
-
-
-@pytest.mark.unit
-def test_stale_post_item_carries_the_post_id(make_item):
-    snap = GallerySnapshot('p', 1, [], None, [], [], [{'id': 41, 'status': 'posted', 'forum_fk': 1},
-                                                         {'id': 42, 'status': 'stale', 'forum_fk': 1}], [])
-    [i] = attention_items(make_item(), snap)
-    assert i.post_id == 42
+    assert (i.kind, i.fix_label, i.text) == ('gallery_failed', label, "the upload failed")
 
 
 @pytest.mark.unit

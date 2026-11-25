@@ -92,15 +92,11 @@ def mockup_item(folder: str) -> GalleryQueueItem:
 
 
 def _host_row(host_id, display_name, state, **fields) -> HostRow:
-    failed_ts = fields.pop('failed_ts', None)
-    row = HostRow(
+    return HostRow(
         host_id=host_id, display_name=display_name, state=state,
         sent_ts=fields.pop('sent_ts', None), checked_ts=fields.pop('checked_ts', None),
         download_url=fields.pop('download_url', ''), error=fields.pop('error', ''),
         progress=fields.pop('progress', None), file_size=int(398.1 * MIB), **fields)
-    if failed_ts is not None:
-        row.failed_ts = failed_ts  # a HostRow field once Task 4 adds it; a plain attribute until then
-    return row
 
 
 def mockup_snapshot(folder: str, now: float) -> GallerySnapshot:

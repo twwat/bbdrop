@@ -323,7 +323,9 @@ class GalleryPropertiesWindow(QDialog):
         self.properties_panel.set_renamed(snapshot.renamed)
         self.journey.set_renamed(snapshot.renamed)
         self.journey.refresh(item, snapshot)
-        self.attention_bar.set_items(attention_items(item, snapshot))
+        host_id = getattr(item, 'image_host_id', None)
+        self.attention_bar.set_items(attention_items(
+            item, snapshot, get_display_name(host_id) if host_id else 'the image host'))
         self._push_files_data(item)
 
     def _refresh_item(self, item) -> None:

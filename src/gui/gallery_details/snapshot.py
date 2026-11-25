@@ -35,6 +35,8 @@ IMAGE_ONLINE = 'online'
 IMAGE_OFFLINE = 'offline'
 IMAGE_NOT_CHECKED = 'not_checked'
 
+_NOT_GOOD_STATES = (STATE_OFFLINE, STATE_FAILED, STATE_NOT_SENT)
+
 _GALLERY_FAILED_LABELS = {
     'upload_failed': 'Retry upload',
     'failed': 'Retry upload',
@@ -57,15 +59,15 @@ class HostRow:
     # done_unchecked because a check after the upload couldn't tell (status 'unknown'),
     # not because none has run since
     check_unknown: bool = False
+    failed_ts: Optional[int] = None  # latest finish among the failed parts
 
 
 @dataclass
 class AttentionItem:
-    kind: str  # host_offline | host_failed | gallery_failed | post_stale | images_offline
+    kind: str  # host_offline | host_failed | gallery_failed | images_offline
     host_id: Optional[str]
     text: str
     fix_label: Optional[str]
-    post_id: Optional[int] = None  # the forum_posts row, for 'post_stale'
 
 
 @dataclass
@@ -172,6 +174,8 @@ def build_host_rows(
                         if p.get('status') == 'completed' and p.get('finished_ts') is not None]
         sizes = [p['file_size'] for p in parts if p.get('file_size') is not None]
         error = next((p.get('error_message') or '' for p in parts if p.get('status') == 'failed'), '')
+        failed_ts_all = [p.get('finished_ts') for p in parts
+                         if p.get('status') == 'failed' and p.get('finished_ts') is not None]
 
         checked_ts = scan.get('checked_ts') if scan else None
         latest_finish = max((p.get('finished_ts') or 0) for p in parts)
@@ -197,6 +201,7 @@ def build_host_rows(
             file_size=sum(sizes) if sizes else None,
             part_count=len(parts),
             check_unknown=check_unknown,
+            failed_ts=max(failed_ts_all) if failed_ts_all else None,
         ))
 
     for host_id in enabled_host_ids:
@@ -213,47 +218,49 @@ def build_host_rows(
     return rows
 
 
-def attention_items(item, snapshot: GallerySnapshot) -> List[AttentionItem]:
+def good_host_count(rows: List[HostRow]) -> int:
+    """File hosts that are neither offline, failed nor unsent."""
+    return sum(1 for r in rows if r.state not in _NOT_GOOD_STATES)
+
+
+def sent_host_count(rows: List[HostRow]) -> int:
+    """File hosts the gallery has been sent to, or is being sent to."""
+    return sum(1 for r in rows if r.state != STATE_NOT_SENT)
+
+
+def attention_items(item, snapshot: GallerySnapshot,
+                    image_host_name: str = 'the image host') -> List[AttentionItem]:
     """Problems worth the user's attention, in display order: offline hosts,
-    failed hosts, a failed gallery, stale forum posts, offline images."""
+    failed hosts, a failed gallery, offline images. A stale forum post is not one:
+    the Forum row offers its own Update post button."""
     items: List[AttentionItem] = []
 
     for row in snapshot.host_rows:
         if row.state == STATE_OFFLINE:
             items.append(AttentionItem(
                 'host_offline', row.host_id,
-                f"{row.display_name} reports this upload as offline",
+                f"the {row.display_name} link is offline",
                 f"Reupload to {row.display_name}"))
     for row in snapshot.host_rows:
         if row.state == STATE_FAILED:
-            detail = f": {row.error}" if row.error else ""
             items.append(AttentionItem(
                 'host_failed', row.host_id,
-                f"Upload to {row.display_name} failed{detail}",
+                f"the {row.display_name} upload failed",
                 f"Retry {row.display_name}"))
 
     status = getattr(item, 'status', None)
     if status in _GALLERY_FAILED_LABELS:
         items.append(AttentionItem(
-            'gallery_failed', None, f"Gallery status is {status}",
+            'gallery_failed', None, "the upload failed",
             _GALLERY_FAILED_LABELS[status]))
-
-    forum_names = {d.get('forum_fk'): d.get('forum_name') for d in snapshot.destinations}
-    for post in snapshot.forum_posts:
-        if post.get('status') == 'stale':
-            name = forum_names.get(post.get('forum_fk'))
-            where = f" on {name}" if name else ""
-            items.append(AttentionItem(
-                'post_stale', None, f"Forum post{where} is out of date", 'Update post',
-                post_id=post.get('id')))
 
     states = image_online_states(
         snapshot.images, snapshot.image_scan, getattr(item, 'finished_time', None))
     offline_count = sum(1 for s in states.values() if s == IMAGE_OFFLINE)
     if offline_count:
+        noun = "1 image is" if offline_count == 1 else f"{offline_count} images are"
         items.append(AttentionItem(
-            'images_offline', None,
-            f"{offline_count} of {len(states)} images are offline", None))
+            'images_offline', None, f"{noun} offline on {image_host_name}", None))
 
     return items
 

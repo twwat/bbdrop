@@ -99,12 +99,6 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
         main_window.context_menu_helper._delegate_to_main_window(method, [item.path])
         return True
 
-    if kind == 'post_stale':
-        if attention_item.post_id is None:
-            return False
-        main_window.update_forum_post_from_ui(attention_item.post_id)
-        return True
-
     return False
 
 
