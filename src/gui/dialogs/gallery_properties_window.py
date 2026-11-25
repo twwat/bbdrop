@@ -377,9 +377,11 @@ class GalleryPropertiesWindow(QDialog):
         self._push_files_data(item)
 
     def _set_files_count(self, snapshot: GallerySnapshot) -> None:
-        """The Files badge: the files on disk, or the images recorded at upload when the folder is missing."""
-        folder_missing = not snapshot.local_files and not os.path.isdir(snapshot.path or self.gallery_path)
-        text = str(len(snapshot.images) if folder_missing else len(snapshot.local_files))
+        """The Files badge: the files on disk, or the images recorded at upload when the folder is missing.
+
+        No filesystem call here: the snapshot read the folder's existence on the pool thread.
+        """
+        text = str(len(snapshot.local_files) if snapshot.folder_exists else len(snapshot.images))
         bar = self.tabs.tabBar()
         side = QTabBar.ButtonPosition.RightSide
         index = _TABS.index(TAB_FILES)

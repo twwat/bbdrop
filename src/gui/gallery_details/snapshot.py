@@ -81,6 +81,9 @@ class GallerySnapshot:
     forum_posts: List[Dict[str, Any]] = field(default_factory=list)
     destinations: List[Dict[str, Any]] = field(default_factory=list)
     renamed: Optional[bool] = None  # IMX only: renamed on the host; None when unknown or not IMX
+    # Whether the gallery's folder is on disk, read with the rest so the GUI thread never
+    # stats it (a moved gallery's folder may be on a slow or disconnected mapped drive)
+    folder_exists: bool = True
 
 
 def image_online_states(
@@ -317,8 +320,9 @@ def load_gallery_snapshot(
 
     host_rows = build_host_rows(uploads, enabled_host_ids, scan_by_host, display_names)
 
+    folder_exists = bool(path) and os.path.isdir(path)
     local_files: List[str] = []
-    if media_type == 'image' and path and os.path.isdir(path):
+    if media_type == 'image' and folder_exists:
         local_files = _list_local_images(path)
 
     conn = _connect(db_path or store.db_path)
@@ -339,4 +343,5 @@ def load_gallery_snapshot(
         forum_posts=forum_posts,
         destinations=destinations,
         renamed=_is_renamed(store, gallery_id) if image_host_id == 'imx' and gallery_id else None,
+        folder_exists=folder_exists,
     )

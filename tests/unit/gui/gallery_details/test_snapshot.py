@@ -266,7 +266,18 @@ def test_load_snapshot_reads_forum_rows(tmp_db_with_gallery_post_and_tab_destina
 @pytest.mark.unit
 def test_load_snapshot_missing_folder(store_with_gallery):
     store, path, fk = store_with_gallery  # the fixture's path does not exist on disk
-    assert load_gallery_snapshot(store, fk, [], {}).local_files == []
+    snap = load_gallery_snapshot(store, fk, [], {})
+    assert snap.local_files == []
+    assert snap.folder_exists is False
+
+
+@pytest.mark.unit
+def test_load_snapshot_says_the_folder_exists_even_when_it_holds_no_images(store_with_gallery):
+    """Read on the pool thread, so the window never stats the folder (it may be on a slow mapped drive)."""
+    store, path, fk = store_with_gallery
+    os.makedirs(path)
+    snap = load_gallery_snapshot(store, fk, [], {})
+    assert snap.folder_exists is True and snap.local_files == []
 
 
 @pytest.mark.unit

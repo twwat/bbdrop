@@ -639,10 +639,26 @@ class TestWindow:
         item = env.add_gallery()
         snap = env.loader.snapshots[item.db_id]
         snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
-        os.rename(item.path, item.path + '_moved')
+        snap.folder_exists = False
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
         assert window.files_badge.text() == "74"
+
+    def test_files_count_makes_no_filesystem_call(self, env):
+        """The snapshot says whether the folder exists (read on the pool): a stat on a slow
+        mapped drive must never block the window."""
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        empty_folder = make_snapshot(item, images=[("a.jpg", {})], folder_exists=True)
+        missing = make_snapshot(item, images=[("a.jpg", {})], folder_exists=False)
+        with patch.object(window_module.os.path, 'isdir', side_effect=AssertionError("stat")) as isdir,                 patch.object(window_module.os.path, 'exists', side_effect=AssertionError("stat")) as exists:
+            window._set_files_count(empty_folder)
+            assert window.files_badge.text() == "0"  # the folder is there, with no images in it
+            window._set_files_count(missing)
+            assert window.files_badge.text() == "1"
+        isdir.assert_not_called()
+        exists.assert_not_called()
 
     @pytest.mark.parametrize("width", [980, 1400])
     def test_left_column_is_270_wide(self, qtbot, env, width):
@@ -678,6 +694,38 @@ class TestWindow:
         window.focus_host('host11')
         qtbot.waitUntil(lambda: window.body_scroll.verticalScrollBar().value() > 0, timeout=2000)
         assert window.journey.scroll_bar_value() == window.body_scroll.verticalScrollBar().value()
+
+    @pytest.mark.parametrize("theme", ['dark', 'light'])
+    def test_status_labels_keep_their_colours(self, qtbot, env, restore_app_style, theme):
+        """The window's own label colour must not override the app's QLabel[class=...] colours,
+        inside the window or in a dialog parented to it."""
+        from PyQt6.QtWidgets import QLabel
+        from src.gui.theme_manager import ThemeManager, get_color_token
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme(theme)
+        child = QDialog(window)
+        child_label = QLabel("warning", child)
+        child_label.setProperty("class", "status-warning")
+        QApplication.processEvents()
+
+        def colour(label):
+            label.ensurePolished()
+            return label.palette().color(label.foregroundRole()).name()
+
+        warning = get_color_token('status.warning', is_dark=theme == 'dark').name()
+        muted = {'dark': '#aaaaaa', 'light': '#666666'}[theme]  # QLabel[class="status-muted"] in the theme QSS
+        assert colour(window.load_error_label) == warning
+        assert colour(window.files_panel.notice_label) == warning
+        assert colour(window.files_panel.scan_label) == muted
+        assert colour(child_label) == warning
+        # A label with no class still gets the window's text colour
+        plain = window.apply_bar.findChildren(QLabel)[0]
+        assert colour(plain) == get_color_token('text.primary', is_dark=theme == 'dark').name()
+        assert plain.font().pointSizeF() == 9.0  # the window's body font
+        child.deleteLater()
 
     def test_theme_switch_repolishes(self, qtbot, env, restore_app_style):
         from src.gui.theme_manager import ThemeManager

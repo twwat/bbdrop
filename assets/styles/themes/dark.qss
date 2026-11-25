@@ -267,8 +267,12 @@ QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png);
    #galleryPropertiesWindow, so it outranks the app-wide QLabel, QPushButton and QTabBar rules;
    the galleryStyle classes are set by src/gui/widgets/gallery_style.py. */
 QDialog#galleryPropertiesWindow { background-color: $colors.dark.background.secondary; color: $colors.dark.text.primary; }
-QDialog#galleryPropertiesWindow QWidget { font-size: 9pt; }
-QDialog#galleryPropertiesWindow QLabel { color: $colors.dark.text.primary; }
+/* The body font and text colour: scoped by type (GalleryPropertiesWindow, the Python class) and the
+   tab widget, not by #id, so they outrank the app-wide QWidget / QLabel defaults (0,0,1) but lose to
+   every QLabel[class="..."] rule (0,1,1): status-warning, status-muted and the rest keep their colours
+   and sizes. Dialogs parented to the window (QMessageBox(self)) sit outside the tab widget. */
+GalleryPropertiesWindow QTabWidget QWidget { font-size: 9pt; }
+GalleryPropertiesWindow QTabWidget QLabel { color: $colors.dark.text.primary; }
 QDialog#galleryPropertiesWindow QTabWidget::tab-bar { left: 10px; }
 QDialog#galleryPropertiesWindow QTabWidget::pane { background-color: $colors.dark.background.secondary; border: none; border-top: 2px solid $colors.dark.accent.primary; }
 QDialog#galleryPropertiesWindow QTabBar::tab { background-color: $colors.dark.tab.inactive_bg; color: $colors.dark.tab.inactive_text; border: 1px solid $colors.dark.border.default; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; padding: 5px 14px; margin-right: 2px; min-width: 0px; font-weight: normal; }
