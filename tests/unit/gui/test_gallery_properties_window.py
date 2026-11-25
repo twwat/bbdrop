@@ -934,6 +934,7 @@ class TestWindow:
                                      refresh_all_status_icons=lambda: None)).apply_theme('light')
         item = env.add_gallery(status='ready', files=1)
         window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)  # the Files tab is listed from the snapshot
         window.resize(980, 760)
         window.select_tab('files')
         window.show()
@@ -941,6 +942,9 @@ class TestWindow:
         panel = window.files_panel
         env.wait_scanned(panel)  # the scan's progress row sits between the toolbar and the list meanwhile
         origin = lambda w: w.mapTo(window, QPoint(0, 0))  # noqa: E731
+        # Hiding the progress row lays the page out again at the next event loop pass, not at once
+        qtbot.waitUntil(lambda: origin(panel.file_list).y() == origin(panel.toolbar).y() + panel.toolbar.height(),
+                        timeout=3000)
         assert origin(panel.toolbar).x() == 0
         assert panel.toolbar.width() == window.width()
         assert origin(panel.add_btn).x() == 14

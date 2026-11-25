@@ -7,6 +7,7 @@ whole module: no test may send a real file to the real Recycle Bin.
 """
 
 import io
+import math
 import os
 import sys
 from pathlib import Path
@@ -208,6 +209,24 @@ class TestGalleryFilesPanelInit:
         assert [header.text(i) for i in range(header.columnCount())] == \
             ["Name", "Dimensions", "Size", "On IMX.to", "Uploaded"]
         assert panel.select_offline_link.text() == "offline on IMX.to (0)"
+
+    def test_host_column_widens_for_a_long_host_name(self, make_panel):
+        """"On TurboImageHost" shows in full: the column grows past its 94 px to the header's text
+        (drawn at the theme's weight 600) and its 8 px padding each side, and shrinks back after."""
+        from PyQt6.QtGui import QFont, QFontMetricsF
+        panel = make_panel(load=False)
+        header = panel.file_list.header()
+        font = QFont(header.font())
+        font.setWeight(QFont.Weight.DemiBold)
+
+        def needed(name):
+            return math.ceil(QFontMetricsF(font).horizontalAdvance(f"On {name}")) + 2 * panel_module.CELL_PADDING
+
+        panel.set_image_host_name("TurboImageHost")
+        assert header.sectionSize(COL_HOST) == max(94, needed("TurboImageHost"))
+        assert header.sectionSize(COL_HOST) > 94
+        panel.set_image_host_name("X")
+        assert header.sectionSize(COL_HOST) == 94
 
 
 class TestFileScanner:

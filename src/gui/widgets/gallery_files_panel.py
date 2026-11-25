@@ -82,6 +82,7 @@ BADGE_GAP = 3                      # .cnt margin-left, after a space
 BADGE_POINT_SIZE = 8.25            # 11 px
 # The table's column widths, as the mockup's auto layout gives them; Name takes the rest
 COLUMN_WIDTHS = {COL_DIMS: 125, COL_SIZE: 84, COL_HOST: 94, COL_UPLOADED: 130}
+HEADER_WEIGHT = QFont.Weight.DemiBold  # the theme QSS draws the header sections at font-weight 600
 
 SWATCH_ROLE = Qt.ItemDataRole.UserRole + 1  # QPixmap: the Name cell's swatch
 COVER_ROLE = Qt.ItemDataRole.UserRole + 2   # bool: the gallery's cover, badged "cover"
@@ -671,7 +672,18 @@ class GalleryFilesPanel(QWidget):
             return
         self._host_name = name
         self.file_list.headerItem().setText(COL_HOST, f"On {name}")
+        self._fit_host_column()
         self.update_button_states()
+
+    def _fit_host_column(self) -> None:
+        """The "On ..." column: the mockup's 94 px, wider when the header's text needs it
+        ("On TurboImageHost"), so the name shows in full."""
+        header = self.file_list.header()
+        header.ensurePolished()
+        font = QFont(header.font())
+        font.setWeight(HEADER_WEIGHT)
+        text = math.ceil(QFontMetricsF(font).horizontalAdvance(f"On {self._host_name}"))
+        header.resizeSection(COL_HOST, max(COLUMN_WIDTHS[COL_HOST], text + 2 * CELL_PADDING))
 
     def set_pending_strip(self, strip: QWidget) -> None:
         """Put the window's Apply / Discard strip directly under the toolbar."""
