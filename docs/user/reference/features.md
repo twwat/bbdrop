@@ -1761,7 +1761,7 @@ DUPLICATE_DETECTION = {
 - A file with the same name as an existing one is replaced only after you confirm, and never in a completed gallery.
 - **Add files** and **Remove** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
 - Videos show the video file and **Preview screenshot sheet**.
-- A moved or missing folder: the summary reads "Folder missing: <path>" and the tab lists the images recorded at upload (names, dimensions, sizes, upload times) from the database. The list is read-only.
+- A moved or missing folder: the summary reads "Folder missing: <path>" ("File missing: <path>" for a video) and the tab lists the images recorded at upload (names, dimensions, sizes, upload times) from the database. The list is read-only. The tab follows the folder while the window is open: it switches to that list when the folder goes, and lists the folder again when it comes back with no changes waiting.
 
 **Elsewhere:** Dropping files on a gallery's table row copies them in after you confirm and never overwrites a same-named file. It reports the files it couldn't add.
 

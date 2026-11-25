@@ -125,7 +125,7 @@ If you add a file with the same name as one already in the gallery, BBDrop asks 
 
 For a video, the tab shows the video file and a **Preview screenshot sheet** button.
 
-If the gallery's folder has moved or been deleted, the summary reads "Folder missing: <path>" and the tab lists the images recorded when the gallery was uploaded, with their sizes and upload times. That list is read-only: you can't add, remove, open or set a cover from it.
+If the gallery's folder has moved or been deleted, the summary reads "Folder missing: <path>" ("File missing: <path>" for a video) and the tab lists the images recorded when the gallery was uploaded, with their sizes and upload times. That list is read-only: you can't add, remove, open or set a cover from it. The tab follows the folder while the window is open: if the folder goes, the tab switches to that list, and if it comes back, the tab lists the folder again (unless changes are waiting; discarding them brings it back).
 
 ### Dropping files on a row
 
