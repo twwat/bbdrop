@@ -2858,6 +2858,69 @@ class QueueStore:
             for row in rows
         ]
 
+    def fill_missing_image_sizes(self, gallery_path_or_fk: Any,
+                                 sizes: Dict[str, Tuple[int, int, int]],
+                                 timeout: float = 30.0) -> int:
+        """Write measured sizes into a gallery's image rows, only where they are 0.
+
+        ``sizes`` maps filename -> (width, height, size_bytes). ``gallery_path_or_fk``
+        is the gallery's path or its ``galleries.id``. Each of width, height and
+        size_bytes is written only while the row holds 0 in that field; a real
+        value is never overwritten, and a measured 0 is never written.
+        Filenames with no row are ignored.
+
+        Runs on the store's single save queue, so it lands after any save
+        already queued. Returns the number of rows changed. RuntimeError if
+        called from the save thread itself (it would wait on itself).
+        """
+        if threading.current_thread().name.startswith("queue-store"):
+            raise RuntimeError("fill_missing_image_sizes was called from the database save thread")
+        measured = {
+            fname: (int(w or 0), int(h or 0), int(b or 0))
+            for fname, (w, h, b) in (sizes or {}).items()
+        }
+        if not measured:
+            return 0
+
+        def job() -> int:
+            changed = 0
+            with _ConnectionContext(self.db_path) as conn:
+                _ensure_schema(conn)
+                if isinstance(gallery_path_or_fk, int):
+                    gallery_fk = gallery_path_or_fk
+                else:
+                    row = conn.execute("SELECT id FROM galleries WHERE path = ?",
+                                       (gallery_path_or_fk,)).fetchone()
+                    if not row:
+                        return 0
+                    gallery_fk = int(row[0])
+                for fname, (width, height, size_bytes) in measured.items():
+                    # One statement per row: each field keeps its real value, and
+                    # takes the measured one only while it is 0
+                    cur = conn.execute(
+                        """
+                        UPDATE images SET
+                            width = CASE WHEN width = 0 AND ? > 0 THEN ? ELSE width END,
+                            height = CASE WHEN height = 0 AND ? > 0 THEN ? ELSE height END,
+                            size_bytes = CASE WHEN size_bytes = 0 AND ? > 0 THEN ? ELSE size_bytes END
+                        WHERE gallery_fk = ? AND filename = ?
+                          AND ((width = 0 AND ? > 0) OR (height = 0 AND ? > 0)
+                               OR (size_bytes = 0 AND ? > 0))
+                        """,
+                        (width, width, height, height, size_bytes, size_bytes, gallery_fk, fname,
+                         width, height, size_bytes),
+                    )
+                    changed += max(cur.rowcount, 0)
+            return changed
+
+        future = self._executor.submit(job)
+        try:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            if future.cancel():
+                raise
+            return future.result()
+
     def clear_uploaded_images(self, gallery_path: str):
         """Delete a gallery's uploaded-image rows (e.g. on a full reset).
 

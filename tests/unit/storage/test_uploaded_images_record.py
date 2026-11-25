@@ -76,3 +76,52 @@ def test_legacy_migration_insert_writes_uploaded_ts(store):
     store.migrate_from_qsettings_if_needed(Legacy())
 
     assert _stored_ts(store, "/g/legacy") == {'a.jpg': TS}
+
+
+def _rows(store, path):
+    return {fname: (d['width'], d['height'], d['size_bytes'])
+            for fname, d in store.get_uploaded_images(path)}
+
+
+def test_fill_missing_image_sizes_only_writes_zeros(store):
+    real = _image('real', TS, w=900, h=700)
+    real[1]['size_bytes'] = 1234
+    empty = _image('empty', TS, w=0, h=0)
+    empty[1]['size_bytes'] = 0
+    store.bulk_upsert([_gallery("/g/one", [real, empty])])
+
+    changed = store.fill_missing_image_sizes("/g/one", {
+        'real.jpg': (11, 12, 13),        # a real value is untouched
+        'empty.jpg': (37, 23, 555),      # a 0 value is filled
+        'ghost.jpg': (1, 2, 3),          # an unknown filename is ignored
+    })
+
+    assert changed == 1
+    assert _rows(store, "/g/one") == {'real.jpg': (900, 700, 1234), 'empty.jpg': (37, 23, 555)}
+    assert store.get_uploaded_images("/g/one")[0][1]['uploaded_ts'] == TS
+
+
+def test_fill_missing_image_sizes_is_per_field_and_never_writes_a_measured_zero(store):
+    half = _image('half', w=640, h=0)
+    half[1]['size_bytes'] = 0
+    store.bulk_upsert([_gallery("/g/one", [half])])
+
+    assert store.fill_missing_image_sizes("/g/one", {'half.jpg': (999, 480, 0)}) == 1
+    assert _rows(store, "/g/one") == {'half.jpg': (640, 480, 0)}   # width kept, height filled
+    assert store.fill_missing_image_sizes("/g/one", {'half.jpg': (0, 0, 0)}) == 0
+
+
+def test_fill_missing_image_sizes_stays_in_its_gallery_and_takes_a_row_id(store):
+    one = _image('a', w=0, h=0)
+    store.bulk_upsert([_gallery("/g/one", [one]), _gallery("/g/two", [one])])
+
+    assert store.fill_missing_image_sizes("/g/missing", {'a.jpg': (5, 6, 7)}) == 0
+    assert store.fill_missing_image_sizes("/g/one", {'a.jpg': (5, 6, 7)}) == 1
+    assert _rows(store, "/g/two") == {'a.jpg': (0, 0, 5)}
+    conn = sqlite3.connect(store.db_path)
+    try:
+        fk = conn.execute("SELECT id FROM galleries WHERE path = '/g/two'").fetchone()[0]
+    finally:
+        conn.close()
+    assert store.fill_missing_image_sizes(fk, {'a.jpg': (8, 9, 10)}) == 1
+    assert _rows(store, "/g/two") == {'a.jpg': (8, 9, 5)}

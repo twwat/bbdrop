@@ -1307,6 +1307,7 @@ class UploadWorker(QThread):
 
             # Collect enriched image data from accumulated uploads across runs
             combined_by_name = {}
+            measured_sizes: Dict[str, Tuple[int, int, int]] = {}
             for fname, data in getattr(item, 'uploaded_images_data', []):
                 try:
                     base, ext = os.path.splitext(fname)
@@ -1334,6 +1335,15 @@ class UploadWorker(QThread):
                 # file header has the real one while the folder exists. Their
                 # uploaded_ts stays as recorded: a time is never invented.
                 complete_image_record(enriched, os.path.join(folder_path, fname))
+                # Write what was measured back into the item's own entry too, so
+                # the next save and the DB agree with the record file
+                for key in ('width', 'height', 'size_bytes'):
+                    if not data.get(key) and enriched.get(key):
+                        data[key] = enriched[key]
+                        measured_sizes[fname] = (
+                            int(enriched.get('width') or 0),
+                            int(enriched.get('height') or 0),
+                            int(enriched.get('size_bytes') or 0))
                 combined_by_name[fname] = enriched
 
             ordered = sorted(combined_by_name.items(),
@@ -1350,10 +1360,26 @@ class UploadWorker(QThread):
                 except Exception:
                     pass
                 results['total_images'] = len(all_image_files)
+            self._persist_measured_sizes(item, measured_sizes)
         except Exception:
             pass
 
         return results
+
+    def _persist_measured_sizes(self, item: GalleryQueueItem,
+                                sizes: Dict[str, Tuple[int, int, int]]) -> None:
+        """Write sizes measured at resume into the DB rows that still hold 0.
+
+        The rows are INSERT OR IGNORE'd by every save, so without this the DB
+        would keep the 0s while the record file carries the real sizes.
+        """
+        if not sizes:
+            return
+        try:
+            self.queue_manager.store.fill_missing_image_sizes(item.path, sizes)
+        except Exception as e:
+            log(f"Could not save measured image sizes for {item.path}: {e}",
+                level="warning", category="uploads")
 
 
 class CompletionWorker(QThread):

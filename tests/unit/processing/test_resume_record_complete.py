@@ -152,3 +152,75 @@ def test_video_sheet_entry_is_complete(tmp_path):
     assert entry['size_bytes'] == sheet.stat().st_size
     assert before <= entry['uploaded_ts'] <= int(time.time()) + 1
     assert entry['original_filename'] == 'sheet.png'
+
+
+def test_resume_fills_zero_dims_in_db_and_record(tmp_path, monkeypatch):
+    """The sizes measured at resume reach the DB row and the record file alike."""
+    import json
+    from src.storage.database import QueueStore
+    from src.utils.templates import save_gallery_artifacts
+
+    base = tmp_path / "appdata"
+    base.mkdir()
+    monkeypatch.setenv("BBDROP_BASE_PATH", str(base))
+
+    folder = tmp_path / "Trip"
+    folder.mkdir()
+    for name, size in (('a.jpg', (11, 12)), ('b.jpg', (21, 22)), ('c.jpg', (31, 32))):
+        _jpeg(folder / name, size)
+
+    store = QueueStore(db_path=str(tmp_path / "t.db"))
+    try:
+        # Saved before this fix: the first two images have 0 sizes and no time
+        old = [_restored_row('a.jpg'), _restored_row('b.jpg')]
+        store.bulk_upsert([{
+            'path': str(folder), 'name': 'Trip', 'status': 'incomplete', 'gallery_id': 'G1',
+            'uploaded_images': 2, 'total_images': 3, 'tab_name': 'Main',
+            'uploaded_files': [f for f, _ in old], 'uploaded_images_data': old,
+        }])
+
+        worker = _worker()
+        worker.queue_manager = Mock()
+        worker.queue_manager.store = store
+        item = GalleryQueueItem(path=str(folder), name='Trip', gallery_id='G1')
+        worker.current_item = item
+
+        up = MagicMock()
+        up.config = MagicMock(max_file_size_mb=None)
+        up.supports_gallery_rename.return_value = False
+        up.sanitize_gallery_name.side_effect = lambda n: n
+        up.get_gallery_url.return_value = 'https://imx.to/g/G1'
+        up.get_thumbnail_url.return_value = 'https://t/x.jpg'
+        up.fetch_batch_results.return_value = {}
+        up.upload_image.side_effect = lambda path, **k: {
+            'status': 'success', 'data': {'image_url': 'https://imx.to/i/c', 'thumb_url': 'https://t/c.jpg'}}
+        worker.uploader = up
+
+        with patch('src.processing.upload_workers.UploadEngine',
+                   lambda *a, **k: UploadEngine(up, rename_worker=MagicMock())):
+            results = worker._run_upload_engine(item, thumbnail_size=3, thumbnail_format=2,
+                                                max_retries=0, parallel_batch_size=2)
+        written = save_gallery_artifacts(str(folder), results, store_in_uploaded=False,
+                                         store_in_central=True, image_host_id='imx')
+
+        a_size = (folder / 'a.jpg').stat().st_size
+        b_size = (folder / 'b.jpg').stat().st_size
+
+        # The DB rows
+        db = {f: d for f, d in store.get_uploaded_images(str(folder))}
+        assert (db['a.jpg']['width'], db['a.jpg']['height'], db['a.jpg']['size_bytes']) == (11, 12, a_size)
+        assert (db['b.jpg']['width'], db['b.jpg']['height'], db['b.jpg']['size_bytes']) == (21, 22, b_size)
+        assert db['a.jpg']['uploaded_ts'] is None and db['b.jpg']['uploaded_ts'] is None
+
+        # The record file
+        with open(written['central']['json'], encoding='utf-8') as f:
+            record = {i['original_filename']: i for i in json.load(f)['images']}
+        assert str(base) in written['central']['json']
+        for name, size, nbytes in (('a.jpg', (11, 12), a_size), ('b.jpg', (21, 22), b_size)):
+            assert (record[name]['width'], record[name]['height'], record[name]['size_bytes']) == (*size, nbytes)
+            assert record[name]['uploaded_ts'] is None
+        # The in-memory item agrees with both
+        mem = dict(item.uploaded_images_data)
+        assert (mem['a.jpg']['width'], mem['a.jpg']['height']) == (11, 12)
+    finally:
+        store._executor.shutdown(wait=True)
