@@ -24,14 +24,15 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar,
-    QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout, QWidget,
 )
 
+from src.core.file_host_config import get_config_manager
 from src.core.host_registry import get_display_name
 from src.gui.gallery_details.snapshot import (
     AttentionItem, GallerySnapshot, HostRow, IMAGE_NOT_CHECKED, IMAGE_OFFLINE,
     IMAGE_ONLINE, STATE_DONE_UNCHECKED, STATE_FAILED, STATE_NOT_SENT, STATE_OFFLINE,
-    STATE_ONLINE, STATE_PENDING, STATE_UPLOADING, image_online_states,
+    STATE_ONLINE, STATE_PENDING, STATE_UPLOADING, good_host_count, image_online_states, sent_host_count,
 )
 from src.gui.icon_manager import get_icon_manager
 from src.gui.single_link_check import (
@@ -45,7 +46,7 @@ from src.gui.table_row_manager import format_timestamp_for_display, status_label
 from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.processing.tasks import BackgroundTask
 from src.utils.artifact_finder import resolve_gallery_bbcode
-from src.utils.format_utils import format_binary_rate, format_binary_size, format_time_ago
+from src.utils.format_utils import format_binary_rate, format_binary_size, format_day_time, format_time_ago
 from src.utils.logger import log
 
 STEP_NAMES = ("Images", "Image host", "File hosts", "BBCode", "Forum")
@@ -71,6 +72,7 @@ ROW_GAP = 10
 ROW_PADDING = 5
 ROW_LINE = 15            # the row text's line box: Segoe UI 11.5 px at line-height normal
 ACTIONS_HEIGHT = 24      # buttons sit in a 24 px line box there (22 px .ic / .b on the text's baseline)
+BUTTON_GAP = 2           # the mockup's .b ends 4 px before the next .ic: 2 more than the icons' 2 px
 BAR_WIDTH, BAR_HEIGHT, BAR_GAP, BAR_RADIUS = 230, 5, 5, 3
 FOCUS_MS = 1500
 PREVIEW_LINES = 6
@@ -81,6 +83,10 @@ _ACTIVE_STATUSES = ('uploading', 'queued', 'scanning', 'validating')
 _FAILED_STATUSES = ('failed', 'upload_failed', 'scan_failed')
 # Host states whose upload finished, so a link check makes sense
 _SENT_STATES = (STATE_ONLINE, STATE_OFFLINE, STATE_DONE_UNCHECKED)
+# Rows that show ⧉ beside ⋯ (the mockup's Online row; Sent is the same with no check yet).
+# An offline link is dead: its Copy link stays in the ⋯ menu.
+_COPY_STATES = (STATE_ONLINE, STATE_DONE_UNCHECKED)
+SEND_LINK_TEXT = "+ Send to another host"
 _ROW_BUTTONS = {STATE_NOT_SENT: "Upload", STATE_FAILED: "Retry", STATE_OFFLINE: "Reupload"}
 
 LOADING_TEXT = "Loading"
@@ -90,9 +96,14 @@ NO_IMX_LOGIN_TOOLTIP = NO_IMX_LOGIN_TEXT
 
 # ---------------------------------------------------------------------- fixes
 
+def _get_manager(main_window):
+    """The file host worker manager, or None when it failed to start."""
+    return getattr(main_window, 'file_host_manager', None)
+
+
 def _get_worker(main_window, host_id: str):
     """The host's running worker, or None (also when the worker manager failed to start)."""
-    manager = getattr(main_window, 'file_host_manager', None)
+    manager = _get_manager(main_window)
     return manager.get_worker(host_id) if manager is not None else None
 
 
@@ -281,6 +292,7 @@ class _HostRow(QFrame):
         self._status = ("", 'secondary')  # (word, colour key)
         self._parts: List[str] = []       # the details, joined by " · "
         self._progress_text = ""
+        self._percent: Optional[int] = None  # while uploading with a known total
         self._live_progress = None  # (uploaded, total, speed) last reported live
         self.setProperty('journeyRole', 'hostRow')
         self.setProperty('hostState', STATE_NOT_SENT)
@@ -349,8 +361,13 @@ class _HostRow(QFrame):
             act.triggered.connect(lambda _=False, n=name: self._emit_action(n))
             self._actions[text] = act
         self.more_button.setMenu(self.menu)
-        for button in (self.action_button, self.open_button, self.copy_button, self.check_button,
-                       self.cancel_button, self.more_button):
+        # The labelled button at the top of the 24 px line box, as the mockup's inline .b sits on its baseline
+        buttons.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignTop)
+        # Sized only while the button shows (a spacer takes no layout spacing of its own)
+        self._button_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+        buttons.addItem(self._button_gap)
+        for button in (self.open_button, self.copy_button, self.check_button, self.cancel_button,
+                       self.more_button):
             buttons.addWidget(button)
         self.open_button.hide()   # the Image host's own
         self.check_button.hide()
@@ -411,7 +428,9 @@ class _HostRow(QFrame):
         """
         word, key = self._status
         parts = list(self._parts)
-        if self.data is not None and self.data.state == STATE_UPLOADING and self._progress_text:
+        if self.data is not None and self.data.state == STATE_UPLOADING:
+            if self._percent is not None:
+                word = f"{word} {self._percent}%"  # "● Uploading 42%"
             parts.append(self._progress_text)
         details = "".join(f" · {part}" for part in parts if part)
         self.times_label.setText(details)
@@ -436,6 +455,7 @@ class _HostRow(QFrame):
 
         label = _ROW_BUTTONS.get(state)
         self.action_button.setVisible(label is not None)
+        self._set_button_gap(label is not None)
         if label:
             self.action_button.setText(label)
 
@@ -445,13 +465,14 @@ class _HostRow(QFrame):
         font = self.link_label.font()
         font.setStrikeOut(state == STATE_OFFLINE)
         self.link_label.setFont(font)
-        self.copy_button.setVisible(has_url)
+        self.copy_button.setVisible(has_url and state in _COPY_STATES)
 
         uploading = state == STATE_UPLOADING
         self._bar_box.setVisible(uploading)
         if not uploading:
             self._live_progress = None
             self._progress_text = ""
+            self._percent = None
         elif self._live_progress is None:
             self._show_progress(*(row.progress or (0, 0)), None)
         # else: keep the live figures; a snapshot's bytes are older and carry no speed
@@ -481,10 +502,16 @@ class _HostRow(QFrame):
         for widget in (self.link_label, self._bar_box, self.action_button, self.cancel_button,
                        self.more_button):
             widget.hide()
+        self._set_button_gap(False)
         self.open_button.setVisible(can_open)
         self.copy_button.setVisible(can_open)
         self.check_button.setVisible(can_check)
         self._render()
+
+    def _set_button_gap(self, shown: bool) -> None:
+        self._button_gap.changeSize(BUTTON_GAP if shown else 0, 0,
+                                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+        self.action_button.parentWidget().layout().invalidate()
 
     def apply_context(self, running: bool, mine_uploading: bool, busy: bool) -> None:
         """Enable what depends on the host's worker and the link checker."""
@@ -513,24 +540,33 @@ class _HostRow(QFrame):
             STATE_UPLOADING: ("Uploading", 'partial'),
             STATE_PENDING: ("Queued", 'secondary'),
             STATE_NOT_SENT: ("Not sent", 'secondary'),
-            STATE_DONE_UNCHECKED: ("Sent, not checked", 'secondary'),
+            STATE_DONE_UNCHECKED: ("Sent", 'secondary'),  # the details say whether a check could tell
         }
-        word, key = words.get(state, (state, 'secondary'))
-        if state == STATE_DONE_UNCHECKED and row.check_unknown:
-            word = "Sent"  # checked, but the check couldn't tell: the details say so
-        return word, key
+        return words.get(state, (state, 'secondary'))
 
     @staticmethod
     def _time_parts(row: HostRow) -> List[str]:
+        """The details before the error or progress: absolute times as "20 Nov 14:09", checks as "2 h ago".
+
+        A failed row shows when the attempt failed, not when an earlier one was sent (the mockup's
+        "· 20 Nov 14:12 · <reason>").
+        """
+        state = row.state
+        if state == STATE_FAILED:
+            return [format_day_time(row.failed_ts)] if row.failed_ts else []
+        if state in (STATE_UPLOADING, STATE_PENDING, STATE_NOT_SENT):
+            return []  # the progress, or nothing: an earlier part's or upload's time would mislead
         parts = []
         if row.sent_ts:
-            parts.append(f"sent {_timestamp(row.sent_ts)}")
-        if row.state in (STATE_ONLINE, STATE_OFFLINE) and row.checked_ts:
-            parts.append(f"checked {_timestamp(row.checked_ts)}")
-        elif row.state == STATE_DONE_UNCHECKED and row.check_unknown and row.checked_ts:
-            parts.append(f"checked {_timestamp(row.checked_ts)}, result unknown")
-        elif row.state == STATE_DONE_UNCHECKED:
-            parts.append("not checked since the upload")
+            parts.append(f"sent {format_day_time(row.sent_ts)}")
+        if state == STATE_ONLINE and row.checked_ts:
+            parts.append(f"checked {format_time_ago(row.checked_ts)}")
+        elif state == STATE_OFFLINE and row.checked_ts:
+            parts.append(f"found offline {format_day_time(row.checked_ts)}")
+        elif state == STATE_DONE_UNCHECKED and row.check_unknown and row.checked_ts:
+            parts.append(f"checked {format_time_ago(row.checked_ts)}, result unknown")
+        elif state == STATE_DONE_UNCHECKED:
+            parts.append("not checked yet")
         return parts
 
     def set_progress(self, uploaded: int, total: int, speed_bps: float) -> None:
@@ -541,14 +577,22 @@ class _HostRow(QFrame):
         self._render()
 
     def _show_progress(self, uploaded: int, total: int, speed_bps: Optional[float]) -> None:
-        percent = int(uploaded * 100 / total) if total else 0
-        self.progress_bar.setValue(max(0, min(100, percent)))
-        text = f"{percent}%"
-        if total:
-            text += f" · {format_binary_size(uploaded)} of {format_binary_size(total)}"
+        """The percent goes into the status word; the details read "167.2 of 398.1 MiB · 6.1 MiB/s"."""
+        self._percent = max(0, min(100, round(uploaded * 100 / total))) if total else None
+        self.progress_bar.setValue(self._percent or 0)
+        parts = [_sizes_of(uploaded, total)] if total else []
         if speed_bps:
-            text += f" · {format_binary_rate(speed_bps / 1024)}"
-        self._progress_text = text
+            parts.append(format_binary_rate(speed_bps / 1024, 1))
+        self._progress_text = " · ".join(parts)
+
+
+def _sizes_of(done: int, total: int) -> str:
+    """"167.2 of 398.1 MiB": the unit once when both sizes share it, else "512.0 KiB of 2.0 GiB" (R4)."""
+    first, second = format_binary_size(done, 1), format_binary_size(total, 1)
+    number, _, unit = first.partition("\u00a0")
+    if unit and second.endswith("\u00a0" + unit):
+        first = number
+    return f"{first} of {second}"
 
 
 def _fit_logo(logo: QLabel) -> None:
@@ -717,6 +761,9 @@ class GalleryJourney(QWidget):
         self._scroll_timer.timeout.connect(self._scroll_to_focused)
         self._focused_row: Optional[_HostRow] = None
         self._scroll: Optional[QScrollArea] = None
+        # "+ Send to another host": hosts this journey switched on, queued once each has started
+        self._pending_sends: List[str] = []
+        self._spinup_source = None  # the worker manager whose spinup_complete this journey listens to
 
         self._build_ui()
 
@@ -811,6 +858,12 @@ class GalleryJourney(QWidget):
         self.image_check_button = self.image_host_row.check_button
 
     def _build_file_hosts_step(self, step: _Step) -> None:
+        # "+ Send to another host": the hosts switched off in Settings (every switched-on host has a row)
+        self.send_link = link_label(SEND_LINK_TEXT)
+        self.send_link.setToolTip("Switch on a host and upload this gallery to it")
+        self.send_link.linkActivated.connect(lambda _text: self._show_send_menu())
+        self.send_link.setVisible(False)
+        step.header_actions().addWidget(self.send_link)
         self._hosts_layout = QVBoxLayout()
         self._hosts_layout.setSpacing(0)  # each row draws its own line above
         step.body.addLayout(self._hosts_layout)
@@ -938,6 +991,8 @@ class GalleryJourney(QWidget):
 
     def shutdown(self) -> None:
         """Stop background reads and timers. The window calls this whenever it closes."""
+        self._pending_sends = []
+        self._stop_listening_for_spinup()
         self._preview_gen += 1
         self._focus_timer.stop()
         self._scroll_timer.stop()
@@ -1090,32 +1145,140 @@ class GalleryJourney(QWidget):
             running, mine = self._worker_state(data.host_id)
             row.update_row(data, running=running, mine_uploading=mine, busy=busy)
 
-        good = sum(1 for r in rows if r.state == STATE_ONLINE)
-        unchecked = sum(1 for r in rows if r.state == STATE_DONE_UNCHECKED and not r.check_unknown)
-        unknown = sum(1 for r in rows if r.state == STATE_DONE_UNCHECKED and r.check_unknown)
-        if rows:
-            summary = f"{good} of {len(rows)} good"
-            if unchecked:
-                summary += f", {unchecked} not checked"
-            if unknown:
-                summary += f", {unknown} result unknown"
-            sizes = [r.file_size for r in rows if r.file_size]
-            if sizes:
-                summary += f" · {format_binary_size(max(sizes))}"
-        else:
-            summary = "No file hosts enabled"
-        step.summary.setText(summary)
+        step.summary.setText(self._file_hosts_summary(rows))
+        self.send_link.setVisible(_get_manager(self._mw) is not None and bool(self.send_to_another_host_hosts()))
 
-        states = {r.state for r in rows}
+        # A host never sent to doesn't hold the step back: every enabled host has a row (as "good of sent")
+        states = {r.state for r in rows} - {STATE_NOT_SENT}
         if states & {STATE_OFFLINE, STATE_FAILED}:
             state = ATTENTION
         elif states & {STATE_UPLOADING, STATE_PENDING}:
             state = ACTIVE
-        elif rows and states <= {STATE_ONLINE, STATE_DONE_UNCHECKED}:
+        elif states and states <= {STATE_ONLINE, STATE_DONE_UNCHECKED}:
             state = DONE
         else:
             state = TODO
         step.set_state(state)
+
+    @staticmethod
+    def _file_hosts_summary(rows: List[HostRow]) -> str:
+        """"3 of 5 good · one archive, 398.1 MiB" (or "· 3 parts, <size>").
+
+        Good of sent: Online, Uploading, Queued and Sent count as good (good_host_count); a host
+        never sent to isn't counted. The archive is the largest one any host received.
+        """
+        if not rows:
+            return "No file hosts enabled"
+        sent = sent_host_count(rows)
+        if not sent:
+            return "not sent yet"
+        summary = f"{good_host_count(rows)} of {sent} good"
+        sized = [r for r in rows if r.file_size]
+        if sized:
+            biggest = max(sized, key=lambda r: r.file_size)
+            what = "one archive" if biggest.part_count <= 1 else f"{biggest.part_count} parts"
+            summary += f" · {what}, {format_binary_size(biggest.file_size, 1)}"
+        return summary
+
+    # -------------------------------------------------- Send to another host
+
+    def send_to_another_host_hosts(self) -> List[str]:
+        """The host ids with a config that are switched off in Settings, in the File Hosts column's order.
+
+        Empty until a snapshot has said which hosts are switched on.
+        """
+        enabled = self._snapshot.enabled_host_ids if self._snapshot is not None else None
+        if enabled is None:
+            return []
+        try:
+            configured = get_config_manager().get_all_host_ids()
+        except Exception as e:
+            log(f"Could not read the file host configs: {e}", level="warning", category="ui")
+            return []
+        switched_on = set(enabled)
+        return sorted((h for h in configured if h not in switched_on), key=str.lower)
+
+    def pending_sends(self) -> List[str]:
+        """Hosts this journey switched on and will upload to once they have started."""
+        return list(self._pending_sends)
+
+    def send_menu(self) -> QMenu:
+        """One entry per switched-off host; picking one asks, then switches it on and uploads."""
+        menu = QMenu(self)
+        for host_id in self.send_to_another_host_hosts():
+            action = menu.addAction(get_display_name(host_id))
+            action.triggered.connect(lambda _=False, h=host_id: self.send_to_host(h))
+        return menu
+
+    def _show_send_menu(self) -> None:
+        if self._item is None:
+            return
+        link = self.send_link
+        menu = self.send_menu()
+        menu.exec(link.mapToGlobal(link.rect().bottomLeft()))
+        menu.deleteLater()  # a new one each time: the switched-off hosts may have changed
+
+    def send_to_host(self, host_id: str) -> None:
+        """Ask, then switch the host on as Settings does and queue the upload once it has started.
+
+        The worker re-reads the INI before every upload, so the host is switched on for good
+        (persist=True), and the upload waits for the manager's spinup_complete, which comes after
+        the setting is saved.
+        """
+        item = self._item
+        manager = _get_manager(self._mw)
+        if item is None or manager is None:
+            return
+        name = get_display_name(host_id)
+        answer = QMessageBox.question(
+            self, "Send to another host", f"Switch on {name} and upload this gallery to it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if manager.get_worker(host_id) is not None:
+            # Switched on in Settings since the snapshot was read: running, no start-up will come
+            self._queue_send(host_id)
+            return
+        if host_id not in self._pending_sends:
+            self._pending_sends.append(host_id)
+        self._listen_for_spinup(manager)
+        self._show_status(f"Starting {name}; the upload is queued once it is running.")
+        manager.enable_host(host_id, persist=True)
+
+    def _listen_for_spinup(self, manager) -> None:
+        if self._spinup_source is manager:
+            return
+        self._stop_listening_for_spinup()
+        manager.spinup_complete.connect(self._on_spinup_complete)
+        self._spinup_source = manager
+
+    def _stop_listening_for_spinup(self) -> None:
+        source, self._spinup_source = self._spinup_source, None
+        if source is not None:
+            try:
+                source.spinup_complete.disconnect(self._on_spinup_complete)
+            except (TypeError, RuntimeError):
+                pass  # already gone with the manager
+
+    def _on_spinup_complete(self, host_id: str, error: str) -> None:
+        """Only for a host this journey switched on, and only once."""
+        if host_id not in self._pending_sends:
+            return
+        self._pending_sends.remove(host_id)
+        if not self._pending_sends:
+            self._stop_listening_for_spinup()
+        if error:
+            self._show_status(f"{get_display_name(host_id)} couldn't start: {error}")
+            return
+        self._queue_send(host_id)
+
+    def _queue_send(self, host_id: str) -> None:
+        item = self._item
+        if item is None:
+            return
+        name = get_display_name(host_id)
+        queued = self._mw.file_host_controller._queue_file_host_upload(item.path, host_id, name, quiet=True)
+        self._show_status(f"Queued upload to {name}." if queued else f"Couldn't queue an upload to {name}.")
 
     def _on_host_action(self, host_id: str, action: str) -> None:
         row = self._rows.get(host_id)

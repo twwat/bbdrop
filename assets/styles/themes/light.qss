@@ -285,7 +285,7 @@ QDialog#galleryPropertiesWindow QScrollArea#galleryBodyScroll,
 QDialog#galleryPropertiesWindow QWidget#galleryBody { background-color: $colors.light.background.secondary; border: none; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"] { background-color: $colors.light.button.background; color: $colors.light.button.text; border: 1px solid $colors.light.button.border; border-radius: 4px; padding: 2px 10px; font-weight: normal; font-style: normal; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:hover { background-color: $colors.light.button.hover_bg; border: 1px solid $colors.light.button.hover_border; color: $colors.light.button.text; }
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"] { background-color: $colors.light.button.background; color: $colors.light.accent.primary; border: 1px solid $colors.light.accent.primary; border-radius: 4px; padding: 2px 10px; font-weight: bold; font-style: normal; }
+QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"] { background-color: $colors.light.button.background; color: $colors.light.accent.primary; border: 1px solid $colors.light.accent.primary; border-radius: 4px; padding: 2px 10px; font-weight: 600; font-style: normal; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:hover { background-color: $colors.light.button.hover_bg; border: 1px solid $colors.light.accent.primary; color: $colors.light.accent.primary; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:disabled,
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:disabled { background-color: $colors.light.button.background; border: 1px solid $colors.light.button.border; color: $colors.light.text.disabled; font-style: normal; }

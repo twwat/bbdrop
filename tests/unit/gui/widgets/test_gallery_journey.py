@@ -286,37 +286,35 @@ class TestHostRows:
         assert colors['offline'].name() in j.host_row('filejoker').status_label.text()
 
     def test_times_shown_in_full(self, make_journey):
-        from src.gui.table_row_manager import format_timestamp_for_display
+        from src.utils.format_utils import format_day_time, format_time_ago
         j = make_journey(rows=[make_row(sent_ts=1_700_000_000, checked_ts=1_700_003_600)])
         text = j.host_row('k2s').times_label.text()
-        assert format_timestamp_for_display(1_700_000_000)[0] in text
-        assert format_timestamp_for_display(1_700_003_600)[0] in text
+        assert f"sent {format_day_time(1_700_000_000)}" in text
+        assert f"checked {format_time_ago(1_700_003_600)}" in text
 
     def test_never_checked_since_the_upload_says_so(self, make_journey):
         j = make_journey(rows=[make_row(state='done_unchecked', sent_ts=1_700_000_000, checked_ts=None)])
-        assert "Sent, not checked" in j.host_row('k2s').status_label.text()
-        assert "not checked since the upload" in j.host_row('k2s').times_label.text()
+        assert "● Sent" in j.host_row('k2s').status_label.text()
+        assert j.host_row('k2s').times_label.text().endswith(" · not checked yet")
 
     def test_unknown_check_after_the_upload_says_checked_result_unknown(self, make_journey):
-        from src.gui.table_row_manager import format_timestamp_for_display
+        from src.utils.format_utils import format_day_time, format_time_ago
         j = make_journey(rows=[make_row(state='done_unchecked', sent_ts=1_700_000_000,
                                         checked_ts=1_700_003_600, check_unknown=True)])
         row = j.host_row('k2s')
-        assert "not checked" not in row.status_label.text()
-        times = row.times_label.text()
-        assert "not checked since the upload" not in times
-        assert f"checked {format_timestamp_for_display(1_700_003_600)[0]}, result unknown" in times
-        summary = j._steps["File hosts"].summary.text()
-        assert "1 result unknown" in summary and "not checked" not in summary
+        assert "● Sent" in row.status_label.text()
+        assert row.times_label.text() == (f" · sent {format_day_time(1_700_000_000)}"
+                                          f" · checked {format_time_ago(1_700_003_600)}, result unknown")
+        # The header is the mockup's: good of sent, then the archive
+        assert j._steps["File hosts"].summary.text() == (
+            "1 of 1 good · one archive, " + format_binary_size(398 * 1024 * 1024, 1))
 
     def test_header_counts_good_rows_and_shows_size(self, make_journey):
         rows = [make_row('k2s', 'online'), make_row('filejoker', 'offline'),
                 make_row('rapidgator', 'done_unchecked')]
         j = make_journey(rows=rows)
-        text = j.step_text("File hosts")
-        assert "1 of 3 good" in text
-        assert "1 not checked" in text
-        assert format_binary_size(398 * 1024 * 1024) in text
+        assert j._steps["File hosts"].summary.text() == (
+            "2 of 3 good · one archive, " + format_binary_size(398 * 1024 * 1024, 1))
 
     def test_rows_follow_the_snapshot(self, make_journey, item):
         j = make_journey(rows=[make_row('k2s'), make_row('filejoker')])
@@ -439,7 +437,7 @@ class TestProgressAndFocus:
         before = j.host_row('filejoker').progress_text()
         j.set_host_progress('k2s', 500, 1000, 2048.0)
         assert j.host_row('k2s').progress_bar.value() == 50
-        assert "50%" in j.host_row('k2s').progress_text()
+        assert "● Uploading 50%" in j.host_row('k2s').status_label.text()  # the percent is in the status
         assert "2.0 KiB/s" in j.host_row('k2s').progress_text()
         assert j.host_row('filejoker').progress_bar.value() == 0
         assert j.host_row('filejoker').progress_text() == before
@@ -1350,3 +1348,435 @@ class TestFixRound1:
             with open(os.path.join(THEMES, name), encoding='utf-8') as f:
                 text = f.read()
             assert '[glyphNudge="arrow"]' in text and '[glyphNudge="copy"]' in text
+
+
+# ------------------------------------------------------------ Task 8: the File hosts step
+
+class FakeWorkerManager(QObject):
+    """FileHostWorkerManager's surface the journey uses, with its real spinup_complete signal."""
+    spinup_complete = pyqtSignal(str, str)
+
+    def __init__(self, workers):
+        super().__init__()
+        self.workers = workers
+        self.enable_host = Mock()
+
+    def get_worker(self, host_id):
+        return self.workers.get(host_id)
+
+
+CONFIGURED_HOSTS = ['rapidgator', 'keep2share', 'filejoker', 'gofile', 'filedot', 'katfile', 'tezfiles',
+                    '1fichier']
+
+
+@pytest.fixture
+def configured_hosts():
+    """The hosts that have a config (FileHostConfigManager.get_all_host_ids), without reading assets."""
+    manager = Mock()
+    manager.get_all_host_ids.return_value = list(CONFIGURED_HOSTS)
+    with patch.object(gallery_journey, 'get_config_manager', return_value=manager):
+        yield manager
+
+
+def mockup_journey(qtbot, mw, checker, mockup):
+    from PyQt6.QtWidgets import QLabel
+    item, snapshot = mockup
+    icons = Mock()
+    icons.make_image_host_logo_label.side_effect = lambda *a, **k: QLabel()
+    icons.make_file_host_logo_label.side_effect = lambda *a, **k: QLabel()
+    with patch.object(gallery_journey, 'get_icon_manager', return_value=icons), \
+            patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+            patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("", None)):
+        j = GalleryJourney(mw, item.path)
+        qtbot.addWidget(j)
+        j.refresh(item, snapshot)
+    return j
+
+
+def status_span(word, key):
+    from src.gui.theme_manager import get_online_status_colors
+    return f'<span style="color:{get_online_status_colors()[key].name()}">● {word}</span>'
+
+
+def line_count(label):
+    block = label.document().firstBlock()
+    count = 0
+    while block.isValid():
+        count += block.layout().lineCount()
+        block = block.next()
+    return count
+
+
+class TestFileHostsMockup:
+    def test_header_summary_mockup(self, qtbot, mw, checker, mockup, configured_hosts):
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        assert j.step_widget("File hosts").summary.text() == (
+            "3 of 5 good · one archive, " + format_binary_size(int(398.1 * MIB), 1))
+        assert j.send_link.text() == "+ Send to another host"
+        assert j.send_link.property('galleryStyle') == 'link'
+        assert j.step_widget("File hosts").actions_host.isAncestorOf(j.send_link)
+        j.shutdown()
+
+    def test_header_summary_split_archive(self, make_journey):
+        size = 3 * 1024 * MIB
+        j = make_journey(rows=[make_row('rapidgator', 'online', file_size=size, part_count=3),
+                               make_row('k2s', 'failed', file_size=None)])
+        assert j.step_widget("File hosts").summary.text() == (
+            "1 of 2 good · 3 parts, " + format_binary_size(size, 1))
+
+    def test_header_summary_before_any_upload(self, make_journey):
+        j = make_journey(rows=[make_row('k2s', 'not_sent', sent_ts=None, checked_ts=None, download_url='',
+                                        file_size=None)])
+        assert j.step_widget("File hosts").summary.text() == "not sent yet"
+
+    def test_row_texts_match_mockup(self, qtbot, mw, checker, mockup, configured_hosts):
+        from src.utils.format_utils import format_binary_rate
+        mw.add_worker('gofile', current_db_id=mockup[0].db_id)
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        j.set_host_progress('gofile', int(167.2 * MIB), int(398.1 * MIB), 6.1 * MIB)
+        assert j.host_ids() == ['rapidgator', 'keep2share', 'filejoker', 'gofile', 'filedot']
+
+        rg = j.host_row('rapidgator')
+        assert rg.status_label.text().startswith(status_span("Online", 'online'))
+        assert rg.times_label.text() == " · sent 20 Nov 14:09 · checked 2 h ago"
+        assert rg.link_label.value() == "https://rapidgator.net/file/3f9c2a7e1b0d4e55"
+        assert rg.link_label.isVisibleTo(j) and not rg.link_label.font().strikeOut()
+        assert visible_tool_buttons(rg, j) == [("⧉", "Copy link"), ("⋯", "More")]
+        assert rg.labelled_buttons() == []
+
+        k2s = j.host_row('keep2share')
+        assert k2s.status_label.text().startswith(status_span("Offline", 'offline'))
+        assert k2s.times_label.text() == " · sent 20 Nov 14:10 · found offline 23 Nov 09:11"
+        assert k2s.link_label.value() == "https://k2s.cc/file/a81d93c0e2f47"
+        assert k2s.link_label.font().strikeOut()
+        assert k2s.property('hostState') == 'offline'  # the QSS draws its link in text.muted
+        assert k2s.labelled_buttons() == ["Reupload"]
+        assert k2s.action_button.property('galleryStyle') == 'bPrimary'
+        assert visible_tool_buttons(k2s, j) == [("⋯", "More")]
+
+        fj = j.host_row('filejoker')
+        assert fj.status_label.text().startswith(status_span("Failed", 'offline'))
+        assert fj.times_label.text() == " · 20 Nov 14:12 · Login captcha not answered"
+        assert not fj.link_label.isVisibleTo(j)
+        assert fj.labelled_buttons() == ["Retry"]
+        assert fj.action_button.property('galleryStyle') == 'bPrimary'
+        assert visible_tool_buttons(fj, j) == [("⋯", "More")]
+
+        go = j.host_row('gofile')
+        assert go.status_label.text().startswith(status_span("Uploading 42%", 'partial'))
+        # R4: one unit when both sizes share it
+        assert go.times_label.text() == " · 167.2 of 398.1 MiB · " + format_binary_rate(6.1 * 1024, 1)
+        assert go.progress_bar.isVisibleTo(j) and go.progress_bar.value() == 42
+        assert (go.progress_bar.maximumWidth(), go.progress_bar.maximumHeight()) == (230, 5)
+        assert visible_tool_buttons(go, j) == [("✕", "Cancel this upload")]
+        assert go.labelled_buttons() == []
+
+        fd = j.host_row('filedot')
+        assert fd.times_label.text() == " · sent 20 Nov 14:11 · checked 2 h ago"
+        assert visible_tool_buttons(fd, j) == [("⧉", "Copy link"), ("⋯", "More")]
+        j.shutdown()
+
+    def test_link_rules_in_both_themes(self):
+        for name in ('light', 'dark'):
+            with open(os.path.join(THEMES, f'{name}.qss'), encoding='utf-8') as f:
+                text = f.read()
+            assert (f'QTextEdit[journeyRole="link"] {{ color: $colors.{name}.accent.primary; '
+                    f'font-family: Consolas;') in text
+            assert (f'QFrame[journeyRole="hostRow"][hostState="offline"] QTextEdit[journeyRole="link"] '
+                    f'{{ color: $colors.{name}.text.muted; }}') in text
+
+    def test_uploading_sizes_keep_both_units_when_they_differ(self, make_journey, mw, item):
+        mw.add_worker('k2s', current_db_id=item.db_id)
+        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(0, 0))])
+        j.set_host_progress('k2s', 512 * 1024, 2 * 1024 * MIB, 0)
+        row = j.host_row('k2s')
+        assert row.times_label.text() == (" · " + format_binary_size(512 * 1024, 1) + " of "
+                                          + format_binary_size(2 * 1024 * MIB, 1))
+        assert status_span("Uploading 0%", 'partial') in row.status_label.text()
+
+    def test_sent_not_checked_row(self, make_journey):
+        from src.utils.format_utils import format_day_time
+        j = make_journey(rows=[make_row('k2s', 'done_unchecked', sent_ts=1_700_000_000, checked_ts=None)])
+        row = j.host_row('k2s')
+        text = row.status_label.text()
+        assert text.startswith("● Sent") and "color" not in text  # text.secondary, from the QSS
+        assert row.times_label.text() == f" · sent {format_day_time(1_700_000_000)} · not checked yet"
+        assert row.link_label.isVisibleTo(j)
+        assert visible_tool_buttons(row, j) == [("⧉", "Copy link"), ("⋯", "More")]
+
+    def test_not_sent_row_is_compact_with_upload(self, make_journey, mw, qtbot):
+        mw.add_worker('k2s')
+        mw.add_worker('filejoker')
+        mw.add_worker('rapidgator')
+        j = make_journey(rows=[
+            make_row('k2s', 'not_sent', sent_ts=None, checked_ts=None, download_url='', file_size=None),
+            make_row('filejoker', 'failed', error="Login captcha not answered", download_url=''),
+            make_row('rapidgator', 'online'),
+        ])
+        j.resize(666, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(50)
+        row = j.host_row('k2s')
+        text = row.status_label.text()
+        assert text == "● Not sent" and "color" not in text
+        assert row.times_label.text() == ""
+        assert row.labelled_buttons() == ["Upload"]
+        assert row.action_button.property('galleryStyle') == 'bPrimary'
+        assert visible_tool_buttons(row, j) == []
+        assert not row.link_label.isVisibleTo(j) and not row.progress_bar.isVisibleTo(j)
+        assert line_count(row.status_label) == 1
+        # One line: the row is its padding and the buttons' 24 px line box, shorter than a row with a link
+        assert row.height() == 2 * 5 + 24
+        assert row.height() < j.host_row('rapidgator').height()
+
+    def test_queued_row_has_no_cancel(self, make_journey, mw, item):
+        mw.add_worker('k2s', current_db_id=item.db_id)
+        j = make_journey(rows=[make_row('k2s', 'pending', sent_ts=None, checked_ts=None, download_url='')])
+        row = j.host_row('k2s')
+        text = row.status_label.text()
+        assert text.startswith("● Queued") and "color" not in text
+        assert row.cancel_button.isHidden()
+        assert row.labelled_buttons() == []
+        assert not row.progress_bar.isVisibleTo(j)
+
+
+class TestSendToAnotherHost:
+    @pytest.fixture
+    def manager(self, mw):
+        manager = FakeWorkerManager(mw.workers)
+        mw.file_host_manager = manager
+        return manager
+
+    def test_send_to_another_host_flow(self, make_journey, mw, item, manager, configured_hosts):
+        from PyQt6.QtWidgets import QMessageBox
+        j = make_journey(rows=[make_row('rapidgator', 'online'), make_row('filejoker', 'not_sent')],
+                         enabled_host_ids=['rapidgator', 'filejoker', 'keep2share', 'gofile', 'filedot'])
+        # Switched off, in the File Hosts column's order
+        assert j.send_to_another_host_hosts() == ['1fichier', 'katfile', 'tezfiles']
+        assert j.send_link.isVisibleTo(j)
+        menu = j.send_menu()
+        assert [a.text() for a in menu.actions()] == ["1fichier", "Katfile", "TezFiles"]
+
+        with patch.object(gallery_journey.QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.Yes) as ask:
+            next(a for a in menu.actions() if a.text() == "Katfile").trigger()
+        assert ask.call_args[0][2] == "Switch on Katfile and upload this gallery to it?"
+        manager.enable_host.assert_called_once_with('katfile', persist=True)
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()  # not before it has started
+
+        manager.spinup_complete.emit('tezfiles', '')  # another host's start-up: not ours
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        manager.spinup_complete.emit('katfile', '')
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'katfile', 'Katfile', quiet=True)
+        mw.status_bar.showMessage.assert_called_with("Queued upload to Katfile.", 5000)
+        manager.spinup_complete.emit('katfile', '')  # once only
+        assert mw.file_host_controller._queue_file_host_upload.call_count == 1
+
+    def test_no_does_nothing(self, make_journey, mw, manager, configured_hosts):
+        from PyQt6.QtWidgets import QMessageBox
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        with patch.object(gallery_journey.QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.No):
+            j.send_menu().actions()[0].trigger()
+        manager.enable_host.assert_not_called()
+        manager.spinup_complete.emit('1fichier', '')
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        assert j.pending_sends() == []
+
+    def test_send_spinup_failure_queues_nothing(self, make_journey, mw, manager, configured_hosts):
+        from PyQt6.QtWidgets import QMessageBox
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        with patch.object(gallery_journey.QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.Yes):
+            j.send_to_host('katfile')
+        manager.spinup_complete.emit('katfile', "no credentials")
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+        mw.status_bar.showMessage.assert_called_with("Katfile couldn't start: no credentials", 5000)
+        manager.spinup_complete.emit('katfile', '')  # a later start-up (from Settings) is not ours
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+
+    def test_send_only_the_asking_window_reacts(self, make_journey, mw, item, manager, configured_hosts):
+        from PyQt6.QtWidgets import QMessageBox
+        asking = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        other_item = make_item(path=os.path.join(os.sep, 'galleries', 'winter'), db_id=8)
+        other = make_journey(other_item, rows=[make_row('rapidgator', 'online')],
+                             enabled_host_ids=['rapidgator'])
+        with patch.object(gallery_journey.QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.Yes):
+            asking.send_to_host('katfile')
+        assert asking.pending_sends() == ['katfile'] and other.pending_sends() == []
+        manager.spinup_complete.emit('katfile', '')
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'katfile', 'Katfile', quiet=True)
+        assert asking.pending_sends() == []
+        assert other.pending_sends() == []
+
+    def test_send_to_a_host_already_running_queues_at_once(self, make_journey, mw, item, manager,
+                                                           configured_hosts):
+        """Switched on in Settings since the snapshot was read: its worker runs, no start-up will come."""
+        from PyQt6.QtWidgets import QMessageBox
+        mw.add_worker('katfile')
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        with patch.object(gallery_journey.QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.Yes):
+            j.send_to_host('katfile')
+        manager.enable_host.assert_not_called()
+        mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
+            item.path, 'katfile', 'Katfile', quiet=True)
+
+    def test_shutdown_stops_listening(self, make_journey, mw, manager, configured_hosts):
+        from PyQt6.QtWidgets import QMessageBox
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        with patch.object(gallery_journey.QMessageBox, 'question',
+                          return_value=QMessageBox.StandardButton.Yes):
+            j.send_to_host('katfile')
+        j.shutdown()
+        manager.spinup_complete.emit('katfile', '')
+        mw.file_host_controller._queue_file_host_upload.assert_not_called()
+
+    def test_send_link_hidden_when_all_on(self, make_journey, manager, configured_hosts):
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=list(CONFIGURED_HOSTS))
+        assert j.send_to_another_host_hosts() == []
+        assert not j.send_link.isVisibleTo(j)
+
+    def test_send_link_hidden_while_the_enabled_hosts_are_unknown(self, make_journey, manager,
+                                                                  configured_hosts):
+        j = make_journey(rows=[make_row('rapidgator', 'online')])  # enabled_host_ids None
+        assert j.send_to_another_host_hosts() == []
+        assert not j.send_link.isVisibleTo(j)
+
+    def test_send_link_hidden_without_a_worker_manager(self, make_journey, mw, configured_hosts):
+        mw.file_host_manager = None
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        assert not j.send_link.isVisibleTo(j)
+
+    def test_send_link_opens_the_menu(self, make_journey, manager, configured_hosts):
+        j = make_journey(rows=[make_row('rapidgator', 'online')], enabled_host_ids=['rapidgator'])
+        with patch.object(GalleryJourney, 'send_menu') as send_menu:
+            j.send_link.linkActivated.emit(j.send_link.text())
+        send_menu.return_value.exec.assert_called_once()
+
+
+class TestFileHostsReviewFocus:
+    def test_ten_hosts_rows_stay_short(self, qtbot, mw, checker, item):
+        """10 enabled hosts at the 980 px window: each row is at most two lines; BBCode and Forum scroll into view.
+
+        The test platform's font is wider than Segoe UI, so each line is checked against what its own
+        font needs: a line that fits the column takes one line, and the row is no taller than its lines.
+        """
+        hosts = ['1fichier', 'fileboom', 'filedot', 'filejoker', 'filespace', 'gofile', 'katfile',
+                 'keep2share', 'rapidgator', 'tezfiles']
+        rows = [make_row(h, 'online', sent_ts=1_700_000_000, checked_ts=int(time.time()) - 7200,
+                         download_url=f"https://{h}.example/file/9kq2m4tz")
+                for h in hosts]
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("", None)):
+            j = GalleryJourney(mw, item.path)
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setWidget(j)
+            j.set_scroll_area(area)
+            qtbot.addWidget(area)
+            j.refresh(item, make_snapshot(item, rows))
+            area.resize(666 + 20, 690)  # the right column of the 980 x 760 window, and a scroll bar
+            area.show()
+            qtbot.waitExposed(area)
+            qtbot.wait(50)
+            for h in hosts:
+                row = j.host_row(h)
+                lines = 0
+                for label in (row.status_label, row.link_label):
+                    needed = label.fontMetrics().horizontalAdvance(label.toPlainText())
+                    count = line_count(label)
+                    if needed < label.width():
+                        assert count == 1, (h, label.toPlainText(), count)
+                    lines += count
+                assert row.height() <= 2 * 5 + max(lines * 15, 24) + 1, (h, row.height())
+            assert area.verticalScrollBar().maximum() > 0
+            for name in ("BBCode", "Forum"):
+                step = j.step_widget(name)
+                area.ensureWidgetVisible(step)
+                qtbot.wait(10)
+                top = step.mapTo(area.viewport(), step.rect().topLeft()).y()
+                assert 0 <= top < area.viewport().height(), name
+            j.shutdown()
+
+    def test_long_split_link_wraps(self, make_journey, qtbot):
+        part = "https://rapidgator.net/file/" + "3f9c2a7e1b0d4e55" * 7 + "/bbdrop_2496_Set_2.part{}.rar.html"
+        urls = "\n".join(part.format(n) for n in (1, 2, 3))
+        assert len(part.format(1)) >= 160
+        j = make_journey(rows=[make_row('rapidgator', 'online', download_url=urls, part_count=3)])
+        j.resize(666, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(100)
+        row = j.host_row('rapidgator')
+        assert row.link_label.toPlainText() == urls  # every part, in full: nothing cut
+        assert "…" not in row.link_label.toPlainText()
+        assert line_count(row.link_label) > 3  # each 160-character link wraps
+        assert row.link_label.height() >= line_count(row.link_label) * 15  # every line shown
+        assert row.link_label.width() <= row.width() <= j.width()
+        assert j.minimumSizeHint().width() <= j.width()  # the window doesn't grow wider
+
+
+class TestRowButtonBoxes:
+    """The mockup's .b.pr: semibold 12 px, laid out as the browser does (fractional advances), so
+    Retry is 51 x 22 and Reupload 73 x 22 (the parked Task 7 finding: bold drew Retry 54 wide)."""
+
+    def test_buttons_use_unhinted_advances(self, qapp):
+        from PyQt6.QtGui import QFont
+        from src.gui.widgets.gallery_style import styled_button
+        for primary in (True, False):
+            font = styled_button("Retry", primary=primary).font()
+            assert font.hintingPreference() == QFont.HintingPreference.PreferVerticalHinting
+
+    def test_primary_buttons_are_semibold_in_both_themes(self):
+        for name in ('light', 'dark'):
+            with open(os.path.join(THEMES, f'{name}.qss'), encoding='utf-8') as f:
+                rule = next(line for line in f if 'QPushButton[galleryStyle="bPrimary"] {' in line)
+            assert 'font-weight: 600;' in rule and 'padding: 2px 10px;' in rule
+
+    def test_labelled_button_sits_at_the_top_of_its_line_box(self, make_journey, mw):
+        """As the mockup's inline .b on the actions' baseline: 0..22 of the 24 px line box."""
+        mw.add_worker('k2s')
+        j = make_journey(rows=[make_row('k2s', 'failed', download_url='')])
+        row = j.host_row('k2s')
+        layout = row.action_button.parentWidget().layout()
+        item = layout.itemAt(layout.indexOf(row.action_button))
+        assert item.alignment() & Qt.AlignmentFlag.AlignTop
+
+    def test_labelled_button_keeps_4_px_from_the_menu(self, make_journey, mw, qtbot):
+        """The mockup draws Retry and Reupload 4 px from ⋯ (the icons are 2 px apart): right edge at card - 38."""
+        mw.add_worker('k2s')
+        mw.add_worker('filejoker')
+        j = make_journey(rows=[make_row('k2s', 'offline'), make_row('filejoker', 'online')])
+        j.resize(666, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(20)
+        row = j.host_row('k2s')
+        assert row.more_button.geometry().left() - row.action_button.geometry().right() - 1 == 4
+        # Without the button the actions are only the icons: no gap left over
+        online = j.host_row('filejoker')
+        actions = online.more_button.parentWidget()
+        icons = [b for b in (online.copy_button, online.more_button) if b.isVisibleTo(j)]
+        assert actions.sizeHint().width() == sum(b.width() for b in icons) + 2 * (len(icons) - 1)
+
+
+class TestFileHostsCircle:
+    """Every enabled host has a row now; one never sent to doesn't hold the step back (as the header's good of sent)."""
+
+    @pytest.mark.parametrize("states, kind", [
+        (('online', 'not_sent'), 'done'),
+        (('done_unchecked', 'not_sent'), 'done'),
+        (('offline', 'not_sent'), 'attention'),
+        (('uploading', 'not_sent'), 'active'),
+        (('pending', 'online'), 'active'),
+        (('not_sent', 'not_sent'), 'todo'),
+    ])
+    def test_circle_counts_the_hosts_sent_to(self, make_journey, states, kind):
+        rows = [make_row(f'host{i}', s, progress=(1, 2) if s == 'uploading' else None)
+                for i, s in enumerate(states)]
+        assert make_journey(rows=rows).step_widget("File hosts").circle_kind == kind

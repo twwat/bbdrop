@@ -84,6 +84,9 @@ class GallerySnapshot:
     # Whether the gallery's folder is on disk, read with the rest so the GUI thread never
     # stats it (a moved gallery's folder may be on a slow or disconnected mapped drive)
     folder_exists: bool = True
+    # The file hosts switched on in Settings when this was read (read off the GUI thread: it parses
+    # the INI); None when unknown. Every host with a config that isn't here is switched off.
+    enabled_host_ids: Optional[List[str]] = None
 
 
 def image_online_states(
@@ -344,4 +347,5 @@ def load_gallery_snapshot(
         destinations=destinations,
         renamed=_is_renamed(store, gallery_id) if image_host_id == 'imx' and gallery_id else None,
         folder_exists=folder_exists,
+        enabled_host_ids=list(enabled_host_ids),
     )

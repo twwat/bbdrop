@@ -15,7 +15,8 @@ Writes to --out:
     mockup-data-{theme}-overview.png        the window at 980 x 760, fed the mockup's data
     mockup-data-{theme}-files.png           the same window on the Files tab
     mockup-data-{theme}-overview-full.png   the whole Overview at its full height
-    g{id}-{theme}-{overview|files}.png      for each --db-galleries id, read from --base's DB
+    g{id}-{theme}-{overview|overview-full|files}.png
+                                            for each --db-galleries id, read from --base's DB
 
 Not collected by pytest (the name has no test_ prefix).
 """
@@ -226,6 +227,7 @@ def render_db_galleries(app, mw, ids, base: str, theme: str, out: str, written: 
             window = new_window(mw, row[0])
             pump(app, 4.0)
             save(window.grab(), out, f"g{gid}-{theme}-overview.png", written)
+            save(grab_overview_full(app, window), out, f"g{gid}-{theme}-overview-full.png", written)
             window.select_tab("files")
             pump(app, 4.0)
             save(window.grab(), out, f"g{gid}-{theme}-files.png", written)

@@ -479,3 +479,24 @@ class TestFormatTimeAgo:
         from src.utils.format_utils import format_time_ago
         assert format_time_ago(None) == ""
         assert format_time_ago(0) == ""
+
+
+class TestFormatDayTime:
+    """Absolute times for the gallery window: "D Mon HH:MM", in English whatever the locale."""
+
+    def test_mockup_time(self):
+        import time
+        from src.utils.format_utils import format_day_time
+        ts = int(time.mktime((2026, 11, 20, 14, 9, 0, 0, 0, -1)))
+        assert format_day_time(ts) == "20 Nov 14:09"
+
+    def test_single_digit_day_and_hour(self):
+        import time
+        from src.utils.format_utils import format_day_time
+        ts = int(time.mktime((2026, 1, 3, 9, 5, 0, 0, 0, -1)))
+        assert format_day_time(ts) == "3 Jan 09:05"
+
+    def test_no_time_is_empty(self):
+        from src.utils.format_utils import format_day_time
+        assert format_day_time(None) == ""
+        assert format_day_time(0) == ""

@@ -186,6 +186,17 @@ def format_time_ago(ts: float | int | None, now: float | None = None) -> str:
     return f"{age // 86400} d ago"
 
 
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def format_day_time(ts: float | int | None) -> str:
+    """A Unix time as local "D Mon HH:MM" ("20 Nov 14:09"), in English whatever the locale. No time gives ""."""
+    if not ts:
+        return ""
+    t = time.localtime(ts)
+    return f"{t.tm_mday} {_MONTHS[t.tm_mon - 1]} {t.tm_hour:02d}:{t.tm_min:02d}"
+
+
 def format_duration(seconds: float | int) -> str:
     """Format a duration in seconds to a human-readable string.
 

@@ -355,3 +355,17 @@ def test_load_snapshot_renamed_falls_back_like_check_gallery_renamed(store_with_
 def test_snapshot_renamed_defaults_to_unknown(store_with_gallery):
     store, path, fk = store_with_gallery
     assert load_gallery_snapshot(store, fk, [], {}).renamed is None
+
+
+@pytest.mark.unit
+def test_load_snapshot_carries_the_enabled_hosts(store_with_gallery):
+    """Read with the rest on the pool thread: the journey tells switched-off hosts from them
+    without parsing the INI on the GUI thread."""
+    store, path, fk = store_with_gallery
+    snap = load_gallery_snapshot(store, fk, ['rapidgator', 'filedot'], {})
+    assert snap.enabled_host_ids == ['rapidgator', 'filedot']
+
+
+@pytest.mark.unit
+def test_snapshot_enabled_hosts_default_to_unknown():
+    assert GallerySnapshot('p', 1, [], None, []).enabled_host_ids is None

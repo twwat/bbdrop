@@ -21,7 +21,7 @@ itself; call it again at each refresh so a theme switch reaches them.
 """
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QPainter, QPalette
+from PyQt6.QtGui import QColor, QFont, QPainter, QPalette
 from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
 
 from src.gui.theme_manager import get_color_token, get_online_status_colors
@@ -65,8 +65,16 @@ def set_gallery_style(widget: QWidget, name: str) -> None:
 
 
 def styled_button(text: str, primary: bool = False) -> QPushButton:
-    """A normal (.b) or primary (.b.pr) button."""
+    """A normal (.b) or primary (.b.pr) button.
+
+    Its text is laid out with fractional advances (hinted only vertically), as the mockup's browser
+    lays it out: full hinting rounds each glyph's advance, which drew the semibold Retry 2 px
+    narrower than the mockup's 51 x 22 box. The theme QSS sets the size and weight.
+    """
     button = QPushButton(text)
+    font = button.font()
+    font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+    button.setFont(font)
     button.setProperty(STYLE_PROPERTY, 'bPrimary' if primary else 'b')
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button

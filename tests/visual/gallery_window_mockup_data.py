@@ -134,4 +134,7 @@ def mockup_snapshot(folder: str, now: float) -> GallerySnapshot:
         destinations=[{'forum_fk': 1, 'forum_name': 'ExampleBoard', 'target_id': 1,
                        'kind': 'forum', 'target_name': 'Galleries', 'body_template_name': None}],
         renamed=True,
+        # Switched on in Settings: the five rows. Every other host with a config is switched off,
+        # so the header offers "+ Send to another host".
+        enabled_host_ids=[r.host_id for r in host_rows],
     )
