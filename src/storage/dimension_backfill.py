@@ -12,6 +12,7 @@ constructor. ``dimension_backfill_v1_done`` in the ``settings`` table marks a ru
 that was not stopped; once it is set the job does nothing.
 """
 
+import enum
 import json
 import os
 from typing import Callable, Dict, List, Optional, Tuple
@@ -23,6 +24,12 @@ from src.utils.sampling_utils import read_image_size
 
 MARKER_KEY = "dimension_backfill_v1_done"
 BATCH_SIZE = 500
+
+
+class _Record(enum.Enum):
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"     # nothing in it needed a size
+    FAILED = "failed"           # could not be written: its gallery is retried next run
 
 
 def backfill_missing_dimensions(store, record_dirs: List[str],
@@ -49,18 +56,23 @@ def backfill_missing_dimensions(store, record_dirs: List[str],
         if not path or not os.path.isdir(path):
             continue
         try:
-            fixed, records = _backfill_gallery(store, gallery_fk, path, gallery_id, record_dirs)
+            fixed, records, record_failed = _backfill_gallery(
+                store, gallery_fk, path, gallery_id, record_dirs)
         except Exception as e:
             complete = False
             log(f"Dimension backfill failed for {path}: {e}", level="warning", category="database")
             continue
-        rows_fixed += fixed
         records_updated += records
+        if record_failed:
+            # Its DB rows were left at 0 so the next run finds the gallery again
+            complete = False
+            continue
+        rows_fixed += fixed
         galleries_done += 1
 
     if complete:
         _set_marker(store)
-    log(f"Dimension backfill {'finished' if complete else 'stopped'}: "
+    log(f"Dimension backfill {'finished' if complete else 'incomplete, will retry at next start'}: "
         f"{rows_fixed} image sizes filled in {galleries_done} galleries, "
         f"{records_updated} record files updated",
         level="info", category="database")
@@ -105,29 +117,37 @@ def _zero_width_filenames(store, gallery_fk: int) -> List[str]:
 
 
 def _backfill_gallery(store, gallery_fk: int, folder: str, gallery_id: str,
-                      record_dirs: List[str]) -> Tuple[int, int]:
+                      record_dirs: List[str]) -> Tuple[int, int, bool]:
+    """Returns (rows fixed, records updated, a record could not be written)."""
     measured: Dict[str, Tuple[int, int]] = {}
     for filename in _zero_width_filenames(store, gallery_fk):
         width, height = read_image_size(os.path.join(folder, filename))
         if width > 0 and height > 0:
             measured[filename] = (width, height)
     if not measured:
-        return 0, 0
+        return 0, 0, False
 
     # Record files first. If the run dies after this, the DB rows are still 0
     # and the next run finishes the DB; the other order would leave a record at
-    # 0 with nothing left to find it.
+    # 0 with nothing left to find it. The same holds when a record can't be
+    # written: the DB rows stay at 0, so DB and records never disagree for good.
     records_updated = 0
+    record_failed = False
     for record_path in _record_copies(folder, gallery_id, record_dirs):
-        if _update_record(record_path, measured):
+        result = _update_record(record_path, measured)
+        if result is _Record.UPDATED:
             records_updated += 1
+        elif result is _Record.FAILED:
+            record_failed = True
+    if record_failed:
+        return 0, records_updated, True
 
     items = list(measured.items())
     rows_fixed = 0
     for start in range(0, len(items), BATCH_SIZE):
         batch = {name: (w, h, 0) for name, (w, h) in items[start:start + BATCH_SIZE]}
         rows_fixed += store.fill_missing_image_sizes(gallery_fk, batch)
-    return rows_fixed, records_updated
+    return rows_fixed, records_updated, False
 
 
 def _record_copies(folder: str, gallery_id: str, record_dirs: List[str]) -> List[str]:
@@ -143,8 +163,8 @@ def _record_copies(folder: str, gallery_id: str, record_dirs: List[str]) -> List
     return found
 
 
-def _update_record(path: str, measured: Dict[str, Tuple[int, int]]) -> bool:
-    """Fill the 0 widths and heights of one record file. True if it was rewritten."""
+def _update_record(path: str, measured: Dict[str, Tuple[int, int]]) -> _Record:
+    """Fill the 0 widths and heights of one record file."""
     tmp_path: Optional[str] = None
     try:
         mtime_before = os.stat(path).st_mtime_ns
@@ -163,7 +183,7 @@ def _update_record(path: str, measured: Dict[str, Tuple[int, int]]) -> bool:
                 entry["height"] = size[1]
                 changed = True
         if not changed:
-            return False
+            return _Record.UNCHANGED
 
         tmp_path = f"{path}.{os.getpid()}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -172,13 +192,13 @@ def _update_record(path: str, measured: Dict[str, Tuple[int, int]]) -> bool:
         if os.stat(path).st_mtime_ns != mtime_before:
             log(f"Dimension backfill: {path} changed while it was read, skipped",
                 level="info", category="database")
-            return False
+            return _Record.FAILED
         os.replace(tmp_path, path)
         tmp_path = None
-        return True
+        return _Record.UPDATED
     except (OSError, ValueError, AttributeError) as e:
         log(f"Dimension backfill: skipped record {path}: {e}", level="warning", category="database")
-        return False
+        return _Record.FAILED
     finally:
         if tmp_path:
             try:

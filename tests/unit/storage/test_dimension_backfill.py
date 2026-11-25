@@ -184,25 +184,48 @@ def test_skips_record_changed_meanwhile(store, central, tmp_path):
     with open(path, encoding='utf-8') as f:
         assert json.load(f)['images'][0]['width'] == 0
     assert os.listdir(up_dir) == [os.path.basename(path)]
-    assert fixed == 1                      # the DB still gets its sizes
+    assert fixed == 0                      # its DB rows wait, so DB and record agree
+    assert _db_sizes(store, gpath) == {"a.jpg": (0, 0)}
+    assert _marker(store) is None
 
 
-def test_permission_error_skips_that_file_only(store, central, tmp_path):
-    folder = tmp_path / "gal"
-    folder.mkdir()
-    _jpg(folder / "a.jpg", (30, 20))
-    gpath = str(folder)
-    _add_gallery(store, gpath, [("a.jpg", _image())])
-    entry = {'original_filename': 'a.jpg', 'width': 0, 'height': 0}
-    _write_record(str(folder / ".uploaded"), "Gal", "GID1", [dict(entry)])
-    ce_path, _ = _write_record(central, "Gal", "GID1", [dict(entry)])
+def test_failed_record_write_leaves_db_and_marker_for_retry(store, central, tmp_path):
+    paths = {}
+    for gid in ("GLOCK", "GFREE"):
+        folder = tmp_path / gid
+        folder.mkdir()
+        _jpg(folder / "a.jpg", (30, 20))
+        paths[gid] = str(folder)
+        _add_gallery(store, str(folder), [("a.jpg", _image())], gallery_id=gid, name="n")
+        entry = {'original_filename': 'a.jpg', 'width': 0, 'height': 0}
+        _write_record(str(folder / ".uploaded"), "n", gid, [dict(entry)])
+        _write_record(central, "n", gid, [dict(entry)])
 
-    with patch.object(dimension_backfill.os, "replace", side_effect=PermissionError("locked")):
+    real_replace = os.replace
+
+    def locked(src, dst):
+        if "GLOCK" in os.path.basename(dst):
+            raise PermissionError("locked")
+        return real_replace(src, dst)
+
+    with patch.object(dimension_backfill.os, "replace", side_effect=locked):
         fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
 
-    assert (fixed, records) == (1, 0)
+    assert (fixed, records) == (1, 2)                   # only the free gallery
+    assert _db_sizes(store, paths["GLOCK"]) == {"a.jpg": (0, 0)}
+    assert _db_sizes(store, paths["GFREE"]) == {"a.jpg": (30, 20)}
+    assert _marker(store) is None
+    for d in (central, os.path.join(paths["GLOCK"], ".uploaded")):
+        assert not [f for f in os.listdir(d) if f.endswith(".tmp")]
+
+    fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
+
+    assert (fixed, records) == (1, 2)                   # both copies of the locked one
+    assert _db_sizes(store, paths["GLOCK"]) == {"a.jpg": (30, 20)}
+    for d in (central, os.path.join(paths["GLOCK"], ".uploaded")):
+        with open(os.path.join(d, "n_GLOCK.json"), encoding='utf-8') as f:
+            assert json.load(f)['images'][0]['width'] == 30
     assert _marker(store) == "1"
-    assert os.listdir(central) == [os.path.basename(ce_path)]
 
 
 def test_stops_when_asked_and_sets_no_marker(store, central, tmp_path):
