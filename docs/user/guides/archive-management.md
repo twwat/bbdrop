@@ -511,7 +511,7 @@ Available parameters for external apps:
 | `%p` | Gallery path | `/home/user/images/vacation` |
 | `%C` | Image count | `127` |
 | `%g` | Gallery ID | `abc123xyz` |
-| `%j` | JSON artifact path | `~/.bbdrop/artifacts/abc123.json` |
+| `%j` | JSON artifact path (the `.uploaded` copy, else the central copy) | `/home/user/images/vacation/.uploaded/Summer Vacation_abc123xyz.json` |
 
 ---
 

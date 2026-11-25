@@ -1122,8 +1122,8 @@ Error Line 30: Invalid URL syntax
 | `%s` | Size in bytes | `245823412` |
 | `%t` | Template name | `Detailed Example` |
 | `%g` | Gallery ID (completed only) | `abc123xyz` |
-| `%j` | JSON artifact path | `~/.bbdrop/artifacts/abc123.json` |
-| `%b` | BBCode file path | `~/.bbdrop/bbcode/abc123.txt` |
+| `%j` | JSON artifact path (the `.uploaded` copy, else the central copy) | `/home/user/images/vacation/.uploaded/Summer Vacation_abc123xyz.json` |
+| `%b` | BBCode file path (the `.uploaded` copy, else the central copy) | `/home/user/images/vacation/.uploaded/Summer Vacation_abc123xyz_bbcode.txt` |
 | `%z` | ZIP path (auto-created) | `/tmp/bbdrop_abc123_vacation.zip` |
 | `%c1-%c4` | Custom field values | User-defined |
 | `%e1-%e4` | Extension field values | External app outputs |
@@ -1326,8 +1326,7 @@ Files: ~/.bbdrop/
   +-- bbdrop.db
   +-- token_cache.db
   +-- templates/
-  +-- artifacts/
-  +-- bbcode/
+  +-- galleries/
 ```
 
 **Stored Settings:**
@@ -1737,7 +1736,7 @@ DUPLICATE_DETECTION = {
 **Tabs:** **Overview** and **Files**. The **⋯** button opens the gallery's right-click menu for this one gallery (**Start Selected**, **Delete Selected** and the rest act on this gallery).
 
 **Overview tab:**
-- **Attention bar**: Lists offline or failed file hosts, a failed gallery and offline images, with one fix button. One fix is labelled with the fix; two read **Fix both** and more read **Fix all N**, and several fixes ask **Run these fixes?** first, listing each action. Offline images have no fix; that part of the sentence links to the Files tab.
+- **Attention bar**: Lists offline or failed file hosts, a failed gallery and offline images, with one fix button. One fix is labelled with the fix; two read **Fix both** and more read **Fix all N**, and several fixes ask **Run these fixes?** first, listing each action. Offline images have no fix; that part of the sentence opens the Files tab with those images selected.
 - **Left column**: The cover (captioned "cover · <file>", "first image · <file>" or "screenshot sheet · <file>"; **No preview** without one), a strip of five thumbnails whose **+N** tile opens the Files tab, and a **Properties** list: **Folder**, **Added**, **Finished**, **Size**, **Avg speed**, **Template**, **Image host**, **Renamed** (IMX.to galleries with an ID only: **Yes** or **Pending**), **Custom 1-4**, **Ext 1-4** and **More** (empty Custom and Ext fields whose columns are hidden fold under it). **Template**, **Image host** and the Custom/Ext fields are editable in place. The image host is locked once a gallery has started uploading or has completed.
 - **Right column**: Five steps in the order things happen.
 
@@ -1745,7 +1744,7 @@ DUPLICATE_DETECTION = {
 |---|---|
 | **Images** | Uploaded count, progress and speed, **Start** / **Retry** / **Rescan** (scan-failed galleries), the **See files** link, the 📂 **Open folder** button |
 | **Image host** | Logo, online count, gallery ID and last check, **Open gallery**, **Copy link**, **Check now** |
-| **File hosts** | One row per enabled host and per host with a record: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), a copy-link button, and a **⋯** menu (**Check now** for sent uploads, **Reupload** for online or unchecked uploads, **Copy link**, **Open link**, **Show error**). The header shows "N of M good · one archive, <size>" and the **+ Send to another host** link |
+| **File hosts** | One row per enabled host and per host with a record: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), a copy-link button, and a **⋯** menu (**Check now** for sent uploads, **Reupload** for online or unchecked uploads, **Copy link**, **Open link**, **Show error**). The header shows "N of M good · one archive, <size>" (or "N parts, <size>" for a split archive; M counts only hosts the gallery has been sent to) and the **+ Send to another host** link |
 | **BBCode** | First three lines, template used, **Copy**, **↻** (**Regenerate**), **⤢** (**Open full**) |
 | **Forum** | One line per post (board and section, when posted, status), **Update post** for stale posts, **↗** (**Open the post**), **+ Post somewhere else**, **Not posted** with **Post** when none |
 
@@ -1905,7 +1904,7 @@ class QueueManager:
 
 ### Gallery Record (Artifact Storage)
 
-**Location:** the gallery's `.uploaded/` folder and the `galleries/` folder of central storage (`~/.bbdrop/galleries/`), each copy kept when its **Gallery Artifacts** setting is on
+**Location:** the gallery's `.uploaded/` folder when **Save to gallery subfolder** is on (for a video, the `.uploaded/` folder sits in the folder that holds the video), and the `galleries/` folder of central storage when **Save to central storage** is on. `galleries/` is `~/.bbdrop/galleries/` by default; central storage can also be the app folder or a custom location
 **Files:** `{Gallery Name}_{GalleryID}.json` (the record) and `{Gallery Name}_{GalleryID}_bbcode.txt` (the BBCode)
 **Purpose:** The record holds everything about the upload on its own, so the BBCode can be rebuilt from it without a re-upload.
 
@@ -1963,7 +1962,7 @@ class QueueManager:
       "download_url": "https://rapidgator.net/file/xyz789",
       "file_id": "xyz789",
       "file_name": "Summer Vacation.zip",
-      "md5_hash": "...",
+      "md5_hash": "9e107d9d372bb6826bd81d3542a419d6",
       "file_size": 245823412,
       "deduped": false,
       "part": 1,
@@ -1986,13 +1985,14 @@ class QueueManager:
 | `images[].uploaded_ts` | The moment the image host answered with success (a Unix time) |
 | `images[].width`, `images[].height`, `images[].size_bytes` | The upload's save. There is no per-image `gallery_id`; `meta.gallery_id` is the gallery's ID |
 | `file_hosts[].uploaded_at` | The finish time of that file host upload, in local time |
-| `meta.regenerated_at`, `settings.template_name`, `bbcode_full` | Each BBCode regeneration |
+| `settings.template_name`, `bbcode_full`, `file_hosts[]` | The upload's save, then each BBCode regeneration |
+| `meta.regenerated_at` | Each BBCode regeneration |
 
 Each upload saves its record once. An earlier second save overwrote `settings.thumbnail_size`, `settings.thumbnail_format` and the batch setting with the main window's drop-downs, which are wrong for Turbo and Pixhost uploads or after a settings change.
 
-**Regeneration updates the record in place.** Regenerating the BBCode (a template change, a rename, a Custom or Ext field change, or **Regenerate**) starts from each copy's own file (`.uploaded/` and central) and writes only the BBCode, `settings.template_name`, `meta.regenerated_at`, `file_hosts`, `cover_result` and the gallery's name, title and ID. It keeps the upload's `finished_at`, `failures` and `uploader_version`. It also fills what is still missing: image sizes (`width`, `height`, `size_bytes`) and upload times (`uploaded_ts`) from the database, `stats` dimensions that are 0, and an empty `meta.gallery_url` or `meta.image_host`. A copy that is missing or isn't valid JSON starts from the record the regeneration loaded.
+**Regeneration updates the record in place.** Regenerating the BBCode (a template change, a rename, a Custom or Ext field change, or **Regenerate**) starts from each copy's own file (`.uploaded/` and central) and writes only the BBCode, `settings.template_name`, `meta.regenerated_at`, `file_hosts`, `cover_result` and the gallery's name, title and ID. It keeps the upload's `finished_at`, `failures` and `uploader_version`. It also fills what is still missing: image sizes (`width`, `height`, `size_bytes`) and upload times (`uploaded_ts`) from the database, `stats` dimensions that are 0, and an empty `meta.gallery_url` or `meta.image_host`. A copy that is missing, isn't valid JSON or has sections of the wrong type starts from the record the regeneration loaded.
 
-**Start-up size backfill.** An earlier bug left many images with a width and height of 0. At start-up, BBDrop measures those images where the folder still exists and writes the sizes to the database, then regenerates each changed completed gallery's record so both copies get the sizes (when **Auto-regenerate artifacts when data changes** is on). Galleries whose folder is gone are skipped. The job marks itself done when it finishes; if you quit first, it continues at the next start.
+**Start-up size backfill.** An earlier bug left many images with a width and height of 0. At start-up, BBDrop measures those images where the folder still exists and writes the sizes to the database, then regenerates each changed completed gallery's record so both copies get the sizes. It queues a regeneration only for a completed gallery, and only while **Auto-regenerate when data changes** is on. Galleries whose folder is gone are skipped. The job marks itself done when it finishes; if you quit first, the measuring continues at the next start. The queued regenerations don't: quitting drops them, and they aren't queued again. If you quit before the records are rewritten, or auto-regenerate is off, a record gets the sizes at its next regeneration.
 
 Records already damaged by earlier regenerations aren't repaired: the original finish time, failures and uploader version weren't kept anywhere else.
 

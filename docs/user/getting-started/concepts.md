@@ -48,7 +48,7 @@ When a gallery upload completes, BBDrop generates artifact files:
 - **BBCode file** — the rendered template output, ready to paste
 - **JSON file** — complete upload data (image host, image URLs, each image's size in pixels, file size and upload time, file host links, statistics)
 
-Artifacts can be saved in the gallery's `.uploaded` subfolder, in central storage (`~/.bbdrop/`), or both. They can be regenerated at any time — change the template, rename the gallery, or update custom fields, and the BBCode updates to match.
+Artifacts can be saved in the gallery's `.uploaded` subfolder, in central storage (`~/.bbdrop/galleries/` by default), or both. They can be regenerated at any time — change the template, rename the gallery, or update custom fields, and the BBCode updates to match.
 
 ## Hooks
 

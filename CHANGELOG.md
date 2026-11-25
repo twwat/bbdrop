@@ -20,16 +20,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **New app icons**: Blue drop for bbdrop.exe and the splash screen, green drop for bbdrop-cli.exe
 - **Gallery Properties window**: Double-click a gallery, choose **Properties...**, or click one of its File Hosts icons to open one window with everything about that gallery
   - **Overview**: the gallery's values, editable template, image host and custom fields, the cover and thumbnails, and the gallery's steps from images to forum post, each with its own actions: upload, retry or reupload to a host, check its links, copy any link in full, copy or regenerate the BBCode, post or update the forum post
-  - A bar at the top lists what needs attention (an offline or failed host, a failed gallery, an out-of-date post, offline images) with a button to fix it; several fixes are listed and confirmed first
+  - A bar at the top lists what needs attention (an offline or failed host, a failed gallery, offline images) with a button to fix it; several fixes are listed and confirmed first
   - **Files**: the old Manage Files dialog, with online status and links per image, and a preview side panel. Changes wait for **Apply**; removed files go to the Recycle Bin
   - **Check Online Status** on a file host now checks that gallery's link on that host
 
 ### Changed
-- **Gallery Properties window layout**: Rebuilt to the approved mockup, in both themes
+- **Gallery Properties window layout**: New layouts for the **Overview** and **Files** tabs, in both themes
   - **Overview**: a cover with a caption, a strip of five thumbnails (click one to open **Files** at that file) and a **Properties** list (**Folder**, **Added**, **Finished**, **Size**, **Avg speed**, **Template**, **Image host**, **Renamed**, **Custom 1-4**, **Ext 1-4**, **More**) with dashed-underline editable values. Each step is a card on a timeline with its own row layout and buttons
   - **Files**: a toolbar with **Add files**, **Remove** and "Select: all, invalid, offline on <host>"; columns **Name**, **Dimensions**, **Size**, **On <host>** and **Uploaded**; a details pane with **Set as cover**, copy, open and 📂; and a pending strip with **Apply** and **Discard**
   - The attention bar's fix button reads **Fix both** for two fixes and **Fix all N** for more
-- **+ Send to another host** switches the host on: It asks "Switch on <host> and upload this gallery to it?", switches the host on as Settings does, and queues the upload once the host has started. Closing the window doesn't cancel the upload. Every enabled host has a row in the **File hosts** step
+- **+ Send to another host**: Switches a host on as Settings does, and queues the upload once the host has started. It asks "Switch on <host> and upload this gallery to it?" first. Closing the window doesn't cancel the upload. Every enabled host has a row in the **File hosts** step
 - **Log redesign**: Every entry is one line, in the log file and in every view
   - Entries with details show ▸ and open in place: double-click in the log panels, select in the Log Viewer. Copy copies the full entry
   - Lines name their host and gallery number (#N); failed images roll up into one line; each host gets one login check line with the host's own answer; a failed re-login is one line with the real reason
@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Upload records missing facts**: Each image in a record now has its size in pixels, file size and upload time, the record names its image host (`meta.image_host`), and each file host entry has an `uploaded_at` time. The per-image `gallery_id` copy, filled on the first image only, is gone
 - **Regeneration damaged records**: Regenerating BBCode reset `meta.finished_at` to the regeneration time, rewrote failures as "Previous failure", replaced `uploader_version` and copied back 0 image sizes. Regeneration now updates each record copy (`.uploaded/` and central) in place: it keeps the upload's finish time, failures and version, sets `meta.regenerated_at` and `settings.template_name`, and fills missing image sizes and upload times from the database. Records already damaged aren't repaired, because the original values weren't kept anywhere
 - **Upload saved its record twice**: The second save overwrote the thumbnail size, thumbnail format and batch settings in the record with the main window's drop-downs. Each upload now saves once
-- **Image sizes of 0 in the database**: A start-up job measures them where the folder still exists, writes the sizes to the database, and regenerates each changed gallery's record. It runs once and continues at the next start if you quit first
+- **Image sizes of 0 in the database**: A start-up job measures them where the folder still exists, writes the sizes to the database, and queues a regeneration of each changed completed gallery's record, only while **Auto-regenerate when data changes** is on. The measuring continues at the next start if you quit first; queued regenerations don't, and a record that wasn't rewritten gets the sizes at its next regeneration
 - **Filedot and Katfile domain moves**: Logins and file manager links follow the sites to their new domains (and back again)
 - **Domain move announced on every start**: A site's move to a new domain is logged once, at debug level
 - **FileJoker login refused with 503**: A login FileJoker answered with its captcha page used to count as signed in, and the immediate re-login got a 503; answering the captcha too quickly did the same. The captcha is now answered after the 15-second wait, and FileJoker's "too many login requests" reason is shown when it happens

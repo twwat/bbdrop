@@ -9,7 +9,7 @@ All settings are accessible from **Settings** in the quick settings panel or the
 | Setting | Description | Default |
 |---|---|---|
 | Confirm when removing galleries | Show confirmation before removing galleries | On |
-| Auto-regenerate artifacts when data changes | Regenerate BBCode when template, name, or fields change | On |
+| Auto-regenerate when data changes | Regenerate BBCode when template, name, or fields change | On |
 | Start uploads automatically | Start uploads as soon as scanning completes | Off |
 | Clear completed items automatically | Remove completed galleries from queue | Off |
 | Check for updates on startup | Check GitHub for new releases at launch | On |
@@ -22,8 +22,8 @@ All settings are accessible from **Settings** in the quick settings panel or the
 
 **Gallery Artifacts** — Where BBCode and JSON files are saved:
 
-- **Save in '.uploaded' subfolder** — Inside the gallery folder (default: on)
-- **Save in central storage** — In the central storage directory (default: on)
+- **Save to gallery subfolder** — In a `.uploaded` folder inside the gallery folder (default: on)
+- **Save to central storage** — In the `galleries` folder of the central storage directory (default: on)
 
 **Appearance:**
 
