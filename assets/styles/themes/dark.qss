@@ -263,9 +263,11 @@ QFrame[class="info-popover"] { background-color: #2b2b2b; border: 1px solid #555
 QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); image-position: left; }
 
 /* Gallery Properties window: frame and shared styles, as the approved mockup
-   (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html). Every rule names
-   #galleryPropertiesWindow, so it outranks the app-wide QLabel, QPushButton and QTabBar rules;
-   the galleryStyle classes are set by src/gui/widgets/gallery_style.py. */
+   (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html). The rules in this
+   block name #galleryPropertiesWindow, so they outrank the app-wide QLabel, QPushButton and QTabBar
+   rules, except the body font and text colour (scoped by type, as explained just below); the
+   blocks after it are scoped by their part's own #id. The galleryStyle classes are set by
+   src/gui/widgets/gallery_style.py. */
 QDialog#galleryPropertiesWindow { background-color: $colors.dark.background.secondary; color: $colors.dark.text.primary; }
 /* The body font and text colour: scoped by type (GalleryPropertiesWindow, the Python class) and the
    tab widget, not by #id, so they outrank the app-wide QWidget / QLabel defaults (0,0,1) but lose to
