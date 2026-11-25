@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""
+Render the real Gallery Properties window offscreen, to compare with the mockups.
+
+Usage:
+    python tests/visual/render_gallery_window.py --base DIR --out DIR
+        [--theme dark|light|both] [--db-galleries 2495,2496]
+
+--base is a COPY of the BBDrop base folder (bbdrop.db, bbdrop.ini): it becomes
+BBDROP_BASE_PATH, and the script refuses the real ~/.bbdrop. Nothing is shown
+on screen and no network is used.
+
+Writes to --out:
+    mockup-data-{theme}-overview.png        the window at 980 x 760, fed the mockup's data
+    mockup-data-{theme}-files.png           the same window on the Files tab
+    mockup-data-{theme}-overview-full.png   the whole Overview at its full height
+    g{id}-{theme}-{overview|files}.png      for each --db-galleries id, read from --base's DB
+
+Not collected by pytest (the name has no test_ prefix).
+"""
+
+import argparse
+import os
+import sqlite3
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+WINDOW_SIZE = (980, 760)
+FULL_HEIGHT = 2000  # before the Overview scrolls, the window is simply made this tall
+MIB = 1024 * 1024
+# Custom/Ext columns the mockup's table shows; the other Custom/Ext columns are hidden
+VISIBLE_COLUMNS = ("CUSTOM1", "CUSTOM2", "EXT1")
+ALL_HIDEABLE_COLUMNS = ("CUSTOM1", "CUSTOM2", "CUSTOM3", "CUSTOM4", "EXT1", "EXT2", "EXT3", "EXT4")
+
+MOCKUP_BBCODE = (
+    "[b]Summer Trip 2026[/b] — 87 images\n"
+    "[url=https://imx.to/g/7xk2Pq][img]https://imx.to/u/t/2026/11/20/cover.jpg[/img][/url]\n"
+    "Download: [url=https://rapidgator.net/file/3f9c2a7e1b0d4e55]Rapidgator[/url]"
+)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Render the Gallery Properties window offscreen.")
+    parser.add_argument("--base", required=True, help="a copy of the base folder (BBDROP_BASE_PATH)")
+    parser.add_argument("--out", required=True, help="folder the PNGs are written to")
+    parser.add_argument("--theme", choices=("dark", "light", "both"), default="both")
+    parser.add_argument("--db-galleries", default="",
+                        help="comma-separated gallery ids to render from the DB in --base")
+    args = parser.parse_args(argv)
+    args.ids = [int(x) for x in args.db_galleries.split(",") if x.strip()]
+    return args
+
+
+def refuse_real_base(base: str) -> None:
+    real = os.path.realpath(os.path.expanduser("~/.bbdrop"))
+    if os.path.realpath(base) == real:
+        sys.exit(f"Refusing to use the real BBDrop folder {real}: pass a copy as --base.")
+
+
+def pump(app, seconds: float) -> None:
+    from PyQt6.QtCore import QThreadPool
+    end = time.time() + seconds
+    while time.time() < end:
+        app.processEvents()
+        QThreadPool.globalInstance().waitForDone(50)
+
+
+def wait_for_snapshot(app, window, timeout: float = 20.0) -> None:
+    end = time.time() + timeout
+    while window._snapshot is None and time.time() < end:
+        pump(app, 0.1)
+    if window._snapshot is None:
+        raise RuntimeError("The window never received its snapshot")
+
+
+def theme_patches(stack: ExitStack, theme: str) -> None:
+    """Make every is_dark_mode (the function and each module's own name for it) answer for `theme`."""
+    import src.gui.theme_manager as theme_manager
+    original = theme_manager.is_dark_mode
+
+    def answer() -> bool:
+        return theme == "dark"
+
+    for module in list(sys.modules.values()):
+        if getattr(module, "is_dark_mode", None) is original:
+            stack.enter_context(patch.object(module, "is_dark_mode", answer))
+
+
+def make_stub_main_window(queue_manager):
+    """The part of BBDropGUI the window and ThemeManager reach into."""
+    from PyQt6.QtWidgets import QMainWindow
+    mw = QMainWindow()
+    mw.queue_manager = queue_manager
+    for name in ("context_menu_helper", "copy_bbcode_to_clipboard", "file_host_controller",
+                 "open_forum_composer", "regenerate_bbcode_for_gallery", "start_single_item",
+                 "update_forum_post_from_ui", "view_bbcode_files", "set_image_host_for_galleries",
+                 "gallery_table_controller", "file_host_manager", "gallery_table"):
+        setattr(mw, name, MagicMock())
+    mw._refresh_button_icons = lambda: None
+    mw.refresh_all_status_icons = lambda: None
+    return mw
+
+
+def make_mockup_main_window(item):
+    """A stub main window for the mockup's data: no queue, no DB, no workers."""
+    from src.gui.widgets.gallery_table import GalleryTableWidget
+    queue_manager = MagicMock()
+    queue_manager.get_item.side_effect = lambda path: item
+    mw = make_stub_main_window(queue_manager)
+
+    def worker_for(host_id):
+        worker = MagicMock()
+        # Gofile is the host uploading this gallery, so its Cancel is active; the others are idle
+        worker.current_db_id = item.db_id if host_id == "gofile" else None
+        return worker
+    mw.file_host_manager.get_worker.side_effect = worker_for
+
+    shown = {getattr(GalleryTableWidget, f"COL_{name}") for name in VISIBLE_COLUMNS}
+    hidden = {getattr(GalleryTableWidget, f"COL_{name}") for name in ALL_HIDEABLE_COLUMNS} - shown
+    mw.gallery_table.isColumnHidden.side_effect = lambda col: col in hidden
+    mw.gallery_table.table.isColumnHidden.side_effect = lambda col: col in hidden
+
+    mw.worker = MagicMock()
+    mw.worker.rename_worker.login_successful = True  # IMX link checks are allowed
+    return mw
+
+
+def grab_overview_full(app, window):
+    """The whole Overview at its full height."""
+    scroll = getattr(window, "body_scroll", None)
+    if scroll is not None:
+        return scroll.widget().grab()
+    window.resize(WINDOW_SIZE[0], FULL_HEIGHT)
+    pump(app, 1.0)
+    pixmap = window.grab()
+    window.resize(*WINDOW_SIZE)
+    pump(app, 1.0)
+    return pixmap
+
+
+def save(pixmap, out: str, name: str, written: list) -> None:
+    path = os.path.join(out, name)
+    if not pixmap.save(path):
+        raise RuntimeError(f"Could not write {path}")
+    written.append(path)
+    print(f"  wrote {path}  ({pixmap.width()} x {pixmap.height()})")
+
+
+def new_window(mw, path):
+    from PyQt6.QtCore import Qt
+    from src.gui.dialogs.gallery_properties_window import GalleryPropertiesWindow
+    window = GalleryPropertiesWindow(mw, path)
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    window.resize(*WINDOW_SIZE)
+    window.show()
+    return window
+
+
+def render_mockup(app, mw, folder: str, snapshot, theme: str, out: str, written: list) -> None:
+    from src.gui.dialogs import gallery_properties_window
+    from src.gui.widgets import gallery_journey
+    with patch.object(gallery_properties_window, "load_gallery_snapshot", lambda *a, **k: snapshot), \
+            patch.object(gallery_journey, "resolve_gallery_bbcode",
+                         lambda *a, **k: (MOCKUP_BBCODE, "database")):
+        window = new_window(mw, folder)
+        wait_for_snapshot(app, window)
+        pump(app, 3.0)
+        window.journey.set_host_progress("gofile", int(167.2 * MIB), int(398.1 * MIB), 6.1 * MIB)
+        pump(app, 0.5)
+        save(window.grab(), out, f"mockup-data-{theme}-overview.png", written)
+        save(grab_overview_full(app, window), out, f"mockup-data-{theme}-overview-full.png", written)
+        window.select_tab("files")
+        pump(app, 4.0)
+        save(window.grab(), out, f"mockup-data-{theme}-files.png", written)
+        window.close()
+
+
+def render_db_galleries(app, mw, ids, base: str, theme: str, out: str, written: list) -> None:
+    con = sqlite3.connect(os.path.join(base, "bbdrop.db"))
+    try:
+        for gid in ids:
+            row = con.execute("select path from galleries where id=?", (gid,)).fetchone()
+            if row is None:
+                raise RuntimeError(f"No gallery {gid} in {base}")
+            window = new_window(mw, row[0])
+            pump(app, 4.0)
+            save(window.grab(), out, f"g{gid}-{theme}-overview.png", written)
+            window.select_tab("files")
+            pump(app, 4.0)
+            save(window.grab(), out, f"g{gid}-{theme}-files.png", written)
+            window.close()
+    finally:
+        con.close()
+
+
+def main(argv=None) -> list:
+    args = parse_args(argv)
+    refuse_real_base(args.base)
+    os.environ["BBDROP_BASE_PATH"] = args.base
+    # The Windows platform plugin (offscreen has no fonts), at 1x: no high-DPI scaling and fonts
+    # at 96 DPI whatever the display scaling is, so a logical pixel is a mockup CSS pixel.
+    os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "0"
+    os.environ["QT_FONT_DPI"] = "96"
+    sys.path.insert(0, str(PROJECT_ROOT))
+    os.makedirs(args.out, exist_ok=True)
+
+    from PyQt6.QtCore import QCoreApplication
+    from PyQt6.QtWidgets import QApplication
+    QCoreApplication.setOrganizationName("BBDropRenderTest")  # not the user's QSettings
+    QCoreApplication.setApplicationName("BBDropRenderTest")
+    app = QApplication(sys.argv[:1])
+
+    from src.gui.icon_manager import init_icon_manager
+    from src.gui.theme_manager import ThemeManager, get_assets_dir
+    from tests.visual.gallery_window_mockup_data import (
+        make_mockup_folder, mockup_item, mockup_snapshot,
+    )
+
+    folder = make_mockup_folder(os.path.join(args.out, "mockup-folder"))
+    item = mockup_item(folder)
+    snapshot = mockup_snapshot(folder, now=time.time())
+    db_mw = None
+    if args.ids:
+        from src.storage.queue_manager import QueueManager
+        db_mw = make_stub_main_window(QueueManager())
+
+    written: list = []
+    for theme in (("dark", "light") if args.theme == "both" else (args.theme,)):
+        print(f"[{theme}]")
+        with ExitStack() as stack:
+            theme_patches(stack, theme)
+            mockup_mw = make_mockup_main_window(item)
+            for mw in (mockup_mw, db_mw):
+                if mw is not None:
+                    ThemeManager(mw).apply_theme(theme)
+            init_icon_manager(get_assets_dir())
+            pump(app, 1.0)
+            render_mockup(app, mockup_mw, folder, snapshot, theme, args.out, written)
+            if db_mw is not None:
+                render_db_galleries(app, db_mw, args.ids, args.base, theme, args.out, written)
+    print(f"{len(written)} images written to {args.out}")
+    return written
+
+
+if __name__ == "__main__":
+    main()
+    sys.stdout.flush()
+    os._exit(0)  # skip closeEvent and QSettings writes
