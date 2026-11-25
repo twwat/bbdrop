@@ -20,8 +20,9 @@ from src.gui.gallery_table_controller import GalleryTableController
 from src.gui.progress_tracker import ProgressTracker
 from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
 from src.gui.widgets.gallery_properties_panel import (
-    COVER_HEIGHT, COVER_WIDTH, GalleryPropertiesPanel, HOST_LOCKED_TOOLTIP, TILE_HEIGHT, _shown_text,
+    COVER_HEIGHT, COVER_WIDTH, GalleryPropertiesPanel, HOST_LOCKED_TOOLTIP, TILE_HEIGHT,
 )
+from src.gui.widgets.gallery_widgets import shown_text
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.storage.queue_manager import GalleryQueueItem, QueueManager
 from src.utils.format_utils import format_binary_rate, format_binary_size
@@ -303,7 +304,7 @@ class TestCover:
         panel = mockup_panel(show=True)
         box, caption = panel.cover_box, panel.cover_caption
         assert (box.width(), box.height()) == (COVER_WIDTH, COVER_HEIGHT) == (270, 170)
-        assert panel.caption_text() == _shown_text(caption.text()) == "cover · IMG_0412.jpg"
+        assert panel.caption_text() == shown_text(caption.text()) == "cover · IMG_0412.jpg"
         assert caption.parentWidget() is box
         assert caption.isHidden()  # it sits on the image, so it waits for it
         qtbot.waitUntil(box.has_image, timeout=5000)
@@ -396,7 +397,7 @@ class TestCover:
         box, caption = panel.cover_box, panel.cover_caption
         assert caption.isVisibleTo(box)
         # every character is there, in order
-        assert _shown_text(caption.text()) == "cover · " + name
+        assert shown_text(caption.text()) == "cover · " + name
         # inside the cover, 8 px from its left and bottom, on more than one line
         assert caption.x() == 8
         assert caption.width() <= COVER_WIDTH - 16

@@ -24,19 +24,20 @@ from PyQt6.QtCore import (
     QFile, QPointF, QRectF, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, pyqtSignal, pyqtSlot,
 )
 from PyQt6.QtGui import (
-    QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QFontMetricsF, QIcon, QImage, QImageReader,
+    QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QFontMetricsF, QIcon, QImage,
     QPainter, QPalette, QPixmap, QTextLayout, QTextOption,
 )
 
 from src.core.constants import IMAGE_EXTENSIONS, QUEUE_STATE_COMPLETED
 from src.gui.gallery_details.snapshot import SourceListing
 from src.gui.theme_manager import get_color_token, get_online_status_colors
-from src.gui.widgets.gallery_properties_panel import (
-    NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING, _PathText, _RoundedImage, _ValueText, cover_crop, read_cover_image,
-)
+from src.gui.widgets.gallery_properties_panel import NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING
 from src.gui.widgets.gallery_style import (
     GLYPH_NUDGE_PROPERTY, icon_button, link_label, paint_rounded_pixmap, set_gallery_style, set_status_color,
     styled_button,
+)
+from src.gui.widgets.gallery_widgets import (
+    COVER, FIT, PathText, RoundedImage, ValueText, cover_crop, read_scaled_image,
 )
 from src.processing.tasks import BackgroundTask
 from src.storage.gallery_management import copy_files_into_gallery
@@ -102,7 +103,7 @@ def swatch_image(path: str) -> QImage:
     """The Name cell's swatch: the image scaled to cover 26 x 18 (at SWATCH_SCALE), centred and
     cropped. Runs on the scanner's thread; a null image when it can't be read."""
     target = SWATCH_SIZE * SWATCH_SCALE
-    image = read_cover_image(path, max(target.width(), target.height()))
+    image = read_scaled_image(path, max(target.width(), target.height()), COVER)
     return image if image.isNull() else cover_crop(image, target)
 
 
@@ -240,16 +241,6 @@ def _forget_retired_scanner(scanner: FileScanner) -> None:
     except (RuntimeError, TypeError):
         pass
     _RETIRED_SCANNERS.discard(scanner)
-
-
-def read_scaled_image(path: str, max_side: int) -> QImage:
-    """Read an image scaled to fit max_side x max_side (runs on a pool thread)."""
-    reader = QImageReader(path)
-    reader.setAutoTransform(True)
-    size = reader.size()
-    if size.isValid() and (size.width() > max_side or size.height() > max_side):
-        reader.setScaledSize(size.scaled(max_side, max_side, Qt.AspectRatioMode.KeepAspectRatio))
-    return reader.read()
 
 
 class _CellDelegate(QStyledItemDelegate):
@@ -518,7 +509,7 @@ class GalleryFilesPanel(QWidget):
         self.select_offline_link.linkActivated.connect(lambda _text: self.select_offline())
 
         # The summary wraps anywhere (a missing folder's path has no spaces to break at)
-        self.summary_label = _ValueText()
+        self.summary_label = ValueText()
         self.summary_label.setProperty('filesRole', 'summary')
         self.summary_label.set_document_margin(0)
         self.summary_label.setMinimumWidth(1)
@@ -584,7 +575,7 @@ class GalleryFilesPanel(QWidget):
         pane.setContentsMargins(DETAILS_PADDING[0], DETAILS_PADDING[1], DETAILS_PADDING[0], DETAILS_PADDING[1])
         pane.setSpacing(0)
 
-        self.preview_box = _RoundedImage(PREVIEW_RADIUS, fit=True)
+        self.preview_box = RoundedImage(PREVIEW_RADIUS, fit=True)
         self.preview_box.set_clickable(False)
         self.preview_box.setProperty('filesRole', 'preview')
         self.preview_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -593,7 +584,7 @@ class GalleryFilesPanel(QWidget):
         pane.addWidget(self.preview_box)
 
         pane.addSpacing(NAME_GAP_ABOVE)
-        self.name_label = _ValueText()
+        self.name_label = ValueText()
         self.name_label.setProperty('filesRole', 'name')
         # Hinted only vertically, as the buttons (styled_button): measured against the mockup, the
         # 13 px semibold "IMG_0412.jpg" is 78 px wide so (the mockup's 78) and 76 fully hinted
@@ -615,7 +606,7 @@ class GalleryFilesPanel(QWidget):
             label = QLabel(text)
             label.setProperty('filesRole', 'label')
             label.setFixedWidth(LABEL_COLUMN)
-            value = _PathText() if key == 'path' else _ValueText()
+            value = PathText() if key == 'path' else ValueText()
             value.setProperty('filesRole', {'path': 'path', 'image': 'link', 'thumb': 'link'}.get(key, 'value'))
             value.set_document_margin(0)
             value.setMinimumWidth(1)
@@ -1617,7 +1608,7 @@ class GalleryFilesPanel(QWidget):
         self._preview_gen += 1
         self.preview_box.set_image(None)
         self.preview_box.setText("")
-        task = BackgroundTask(lambda gen=self._preview_gen: (gen, read_scaled_image(path, PREVIEW_READ_SIDE)))
+        task = BackgroundTask(lambda gen=self._preview_gen: (gen, read_scaled_image(path, PREVIEW_READ_SIDE, FIT)))
         task.signals.finished.connect(self._on_preview_loaded)
         self._preview_signals = task.signals
         self._preview_pool.start(task)

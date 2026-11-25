@@ -38,12 +38,12 @@ from src.gui.icon_manager import get_icon_manager
 from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
 )
-from src.gui.widgets.gallery_properties_panel import _ValueText
 from src.gui.widgets.gallery_style import (
     GLYPH_NUDGE_PROPERTY, icon_button, link_label, repolish as _repolish, set_status_color, styled_button,
 )
+from src.gui.widgets.gallery_widgets import ValueText
 from src.gui.table_row_manager import status_label
-from src.gui.theme_manager import get_color_token, get_online_status_colors
+from src.gui.theme_manager import get_color_token, get_online_status_colors, is_dark_mode
 from src.processing.tasks import BackgroundTask
 from src.utils.artifact_finder import resolve_gallery_bbcode
 from src.utils.format_utils import format_binary_rate, format_binary_size, format_day_time, format_time_ago
@@ -155,14 +155,26 @@ def _label(text: str = "", role: str = "", wrap: bool = True) -> QLabel:
     return label
 
 
-def _wrapped_text(role: str) -> _ValueText:
+def _wrapped_text(role: str) -> ValueText:
     """Read-only, selectable text that wraps anywhere (a URL has no spaces to wrap at)."""
-    widget = _ValueText()
+    widget = ValueText()
     widget.setProperty('journeyRole', role)
     return widget
 
 
 _STATUS_KEYS = ('online', 'partial', 'offline')
+
+
+class _Palette:
+    """The theme's colours, read once per refresh: reading one asks the settings which theme is
+    on, too slow for every row render and progress tick. A theme switch shows at the next refresh."""
+
+    def __init__(self):
+        self.is_dark = is_dark_mode()
+        self.status = get_online_status_colors(self.is_dark)
+
+    def token(self, path: str) -> QColor:
+        return get_color_token(path, self.is_dark)
 
 
 class _Bar(QProgressBar):
@@ -224,7 +236,7 @@ def _bar() -> QProgressBar:
     return bar
 
 
-class _RowText(_ValueText):
+class _RowText(ValueText):
     """A line of a host row: in the mockup's 15 px line box, wrapping anywhere, shrinking with its column."""
 
     LINE = ROW_LINE
@@ -295,13 +307,15 @@ class _PostText(_SentenceText):
     'muted' (text.secondary) or a status colour ('online', 'partial', 'offline').
 
     The muted colour is the ``mutedColor`` property, which the theme QSS sets, so it follows a theme
-    switch at once; the status colours are read at each render, as the host rows' are.
+    switch at once; the status colours are the journey's palette, given with the parts (a theme
+    switch reaches them at the next refresh, as the host rows').
     """
 
     def __init__(self, parent=None):
         # Set before the base class runs: the QSS can call _set_muted (and so _render) once it polishes
         self._muted = get_color_token('text.secondary')
         self._sentence = []
+        self._colors: Dict[str, QColor] = {}
         super().__init__('post', parent)
 
     def _get_muted(self) -> QColor:
@@ -313,12 +327,13 @@ class _PostText(_SentenceText):
 
     mutedColor = pyqtProperty(QColor, fget=_get_muted, fset=_set_muted)
 
-    def set_parts(self, parts) -> None:
+    def set_parts(self, parts, palette: _Palette) -> None:
         self._sentence = list(parts)
+        self._colors = palette.status
         self._render()
 
     def _render(self) -> None:
-        colors = get_online_status_colors()
+        colors = self._colors
         markup = []
         for text, look in self._sentence:
             text = html.escape(text)
@@ -391,9 +406,11 @@ class _HostRow(QFrame):
     _MENU = (("Check now", 'check'), ("Reupload", 'upload'), ("Copy link", 'copy'),
              ("Open link", 'open'), ("Show error", 'error'))
 
-    def __init__(self, host_id: str, parent=None):
+    def __init__(self, host_id: str, palette: _Palette, parent=None):
         super().__init__(parent)
         self.host_id = host_id
+        # The status colours: the journey's palette, set again at each refresh (not read at each render)
+        self.palette = palette
         self.data: Optional[HostRow] = None
         self._logo: Optional[QWidget] = None
         self._logo_key = None
@@ -436,13 +453,6 @@ class _HostRow(QFrame):
         bar_layout.addWidget(self.progress_bar)
         lines.addWidget(self._bar_box)
         lines.addStretch(1)
-        # The details and the error are shown in the sentence; these hold them on their own
-        self.times_label = _label(role='times')
-        self.times_label.setParent(text_column)
-        self.times_label.hide()
-        self.error_label = _wrapped_text('error')
-        self.error_label.setParent(text_column)
-        self.error_label.hide()
         row.addWidget(text_column, 1)
 
         actions = QWidget()
@@ -531,7 +541,8 @@ class _HostRow(QFrame):
         """The sentence: ``● word`` in its colour, then `` · details`` in text.secondary.
 
         Only the online, partial and offline colours are written into the text (they exist only in
-        Python); the rest is the label's own colour, text.secondary from the theme QSS, so it
+        Python, and come from the journey's palette, so a theme switch reaches them at the next
+        refresh); the rest is the label's own colour, text.secondary from the theme QSS, so it
         follows a theme switch at once.
         """
         word, key = self._status
@@ -541,10 +552,9 @@ class _HostRow(QFrame):
                 word = f"{word} {self._percent}%"  # "● Uploading 42%"
             parts.append(self._progress_text)
         details = "".join(f" · {part}" for part in parts if part)
-        self.times_label.setText(details)
         status = f"● {html.escape(word)}"
         if key in _STATUS_KEYS:
-            status = f'<span style="color:{get_online_status_colors()[key].name()}">{status}</span>'
+            status = f'<span style="color:{self.palette.status[key].name()}">{status}</span>'
         self.status_label.set_html(status + html.escape(details))
 
     def update_row(self, row: HostRow, *, running: bool, mine_uploading: bool, busy: bool,
@@ -560,7 +570,6 @@ class _HostRow(QFrame):
         self._parts = self._time_parts(row)
         if state == STATE_FAILED and row.error:
             self._parts.append(row.error)
-        self.error_label.set_value(row.error)
 
         label = _ROW_BUTTONS.get(state)
         self.action_button.setVisible(label is not None)
@@ -732,10 +741,11 @@ def _fit_logo(logo: QLabel) -> None:
 class _Step(QWidget):
     """One step: its circle on the timeline, and a card (.st) with a header and a body."""
 
-    def __init__(self, title: str, number: int, parent=None):
+    def __init__(self, title: str, number: int, palette: _Palette, parent=None):
         super().__init__(parent)
         self.title = title
         self.number = number
+        self.palette = palette  # the journey's, set again at each refresh
         self.state = TODO
         self.circle_kind = TODO
         outer = QHBoxLayout(self)
@@ -799,12 +809,13 @@ class _Step(QWidget):
         """✓ on the online colour (done) or accent.primary (posted); ! on the partial (attention) or
         offline colour (failed); the step number on border.default (todo) or progress.uploading (active).
 
-        The fill is set on the widget, so a theme switch reaches it at the next refresh.
+        The fill is set on the widget from the journey's palette, so a theme switch reaches it at
+        the next refresh.
         """
         if kind in _CIRCLE_STATUS:
-            color = get_online_status_colors()[_CIRCLE_STATUS[kind]]
+            color = self.palette.status[_CIRCLE_STATUS[kind]]
         elif kind in _CIRCLE_TOKEN:
-            color = get_color_token(_CIRCLE_TOKEN[kind])
+            color = self.palette.token(_CIRCLE_TOKEN[kind])
         else:
             raise ValueError(f"Unknown circle kind {kind!r}")
         self.circle_kind = kind
@@ -819,9 +830,9 @@ class _Step(QWidget):
         self.circle.setStyleSheet(f"background-color: {color.name()};")
 
     def text(self) -> str:
-        """Every text the step shows (hidden holders such as a row's times_label left out)."""
+        """Every text the step shows (hidden widgets left out)."""
         parts = [l.text() for l in self.findChildren(QLabel) if l.text() and l.isVisibleTo(self)]
-        parts += [w.value() for w in self.findChildren(_ValueText) if w.value() and w.isVisibleTo(self)]
+        parts += [w.value() for w in self.findChildren(ValueText) if w.value() and w.isVisibleTo(self)]
         return "\n".join(parts)
 
     def clear_body(self) -> None:
@@ -859,6 +870,7 @@ class GalleryJourney(QWidget):
         self._item = None
         self._snapshot: Optional[GallerySnapshot] = None
         self._line_color = get_color_token('border.light')  # the theme QSS sets it (lineColor)
+        self._palette = _Palette()  # read again at each refresh
         self._rows: Dict[str, _HostRow] = {}
         self._pending_focus: Optional[str] = None
         self._my_check = None  # (path, host_id, label) of the check this journey started
@@ -899,7 +911,7 @@ class GalleryJourney(QWidget):
 
         self._steps: Dict[str, _Step] = {}
         for index, name in enumerate(STEP_NAMES):
-            step = _Step(name, index + 1)
+            step = _Step(name, index + 1, self._palette)
             self._steps[name] = step
             layout.addWidget(step)
         layout.addStretch(1)
@@ -968,7 +980,7 @@ class GalleryJourney(QWidget):
 
     def _build_image_host_step(self, step: _Step) -> None:
         # The file hosts' row, with the Image host's ↗ ⧉ ⟳ (set_image_host)
-        self.image_host_row = _HostRow('imx')
+        self.image_host_row = _HostRow('imx', self._palette)
         self.image_host_row.action_requested.connect(self._on_image_host_action)
         step.body.addWidget(self.image_host_row)
         self.open_gallery_button = self.image_host_row.open_button
@@ -1067,8 +1079,11 @@ class GalleryJourney(QWidget):
         """Show the item and snapshot. Safe to call on every change."""
         self._item = item
         self._snapshot = snapshot
+        self._palette = _Palette()  # once per refresh: a theme switch shows from here on
         for step in self._steps.values():
+            step.palette = self._palette
             step.show_contents()  # the first refresh gives every step its data
+        self.image_host_row.palette = self._palette
         self.gallery_path = item.path
         self._refresh_images(item)
         self._refresh_image_host(item, snapshot)
@@ -1170,7 +1185,7 @@ class GalleryJourney(QWidget):
         show_error = failed and bool(item.error_message)
         self.images_error.setVisible(show_error)
         self.images_error.set_value(item.error_message or "")
-        set_status_color(self.images_error, 'offline')
+        set_status_color(self.images_error, 'offline', self._palette.status)
         uploading = status == 'uploading'
         self.images_bar.setVisible(uploading)
         self.images_bar.setValue(int(uploaded * 100 / total) if total else 0)
@@ -1273,9 +1288,10 @@ class GalleryJourney(QWidget):
         for index, data in enumerate(rows):
             row = self._rows.get(data.host_id)
             if row is None:
-                row = _HostRow(data.host_id)
+                row = _HostRow(data.host_id, self._palette)
                 row.action_requested.connect(self._on_host_action)
                 self._rows[data.host_id] = row
+            row.palette = self._palette
             self._hosts_layout.removeWidget(row)
             self._hosts_layout.insertWidget(index, row)
             running, mine = self._worker_state(data.host_id)
@@ -1339,15 +1355,6 @@ class GalleryJourney(QWidget):
         """Off in Settings, by the snapshot's list (False while that is unknown)."""
         enabled = self._snapshot.enabled_host_ids if self._snapshot is not None else None
         return enabled is not None and host_id not in enabled
-
-    def pending_sends(self) -> List[str]:
-        """Hosts switched on for this gallery that it will be uploaded to once they have started.
-
-        The file host controller holds them, so a send survives the window closing.
-        """
-        if self._item is None:
-            return []
-        return self._mw.file_host_controller.pending_sends_for(self._item.path)
 
     def send_menu(self) -> QMenu:
         """One entry per switched-off host; picking one asks, then switches it on and uploads."""
@@ -1535,7 +1542,7 @@ class GalleryJourney(QWidget):
         step = self._steps["Forum"]
         completed = item.status == 'completed'
         posts = snapshot.forum_posts
-        colors = get_online_status_colors()
+        colors = self._palette.status
         # The status colours are in it, so a theme switch reaches the rows at the next refresh
         signature = (completed, item.db_id,
                      tuple((p.get('id'), p.get('status'), p.get('posted_url'), p.get('posted_ts'),
@@ -1584,7 +1591,7 @@ class GalleryJourney(QWidget):
         else:
             where = "no forum destination is set for this gallery's tab"
         row = _PostRow()
-        row.text_label.set_parts([("Not posted", None), (f" · {where}", 'muted')])
+        row.text_label.set_parts([("Not posted", None), (f" · {where}", 'muted')], self._palette)
         if completed:
             row.add_button("Post").clicked.connect(
                 self._with_item(lambda it: self._mw.open_forum_composer([it.db_id])))
@@ -1622,7 +1629,7 @@ class GalleryJourney(QWidget):
             parts.append((f" · {status or 'unknown'}", 'muted'))  # queued, posting
 
         row = _PostRow()
-        row.text_label.set_parts(parts)
+        row.text_label.set_parts(parts, self._palette)
         if status == 'stale':
             row.update_button = row.add_button("Update post")
             row.update_button.clicked.connect(

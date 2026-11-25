@@ -17,17 +17,18 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, QThreadPool, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextOption
+from PyQt6.QtCore import QSize, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame, QGridLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QSpacerItem, QStackedWidget, QTextEdit,
-    QVBoxLayout, QWidget,
+    QGridLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QSpacerItem, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from src.core.host_registry import get_display_name
 from src.gui.table_row_manager import format_timestamp_for_display
 from src.gui.widgets.gallery_style import (
-    STATUS_PROPERTY, link_label, paint_rounded_pixmap, repolish, set_status_color,
+    STATUS_PROPERTY, link_label, repolish, set_status_color,
+)
+from src.gui.widgets.gallery_widgets import (
+    COVER, NBSP, ZWSP, ClickLabel, PathText, RoundedImage, ValueText, read_scaled_image,
 )
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.gui.widgets.video_sheet_utils import resolve_sheet_path
@@ -93,51 +94,9 @@ def _breakable(text: str) -> str:
     return _LONG_RUN.sub('\\1\u200b', text)
 
 
-_ZWSP, _WORD_JOINER, _NBSP = '\u200b', '\u2060', '\u00a0'
-_PATH_SEPARATORS = '\\/'
-
-
-def _shown_text(text: str) -> str:
-    """The characters a wrapped display text stands for: break marks dropped, spaces given back."""
-    return text.replace(_ZWSP, '').replace(_WORD_JOINER, '').replace(_NBSP, ' ')
-
-
 def _wrap_anywhere(text: str) -> str:
     """Text that wraps between any two characters and keeps every space visible (no word boundaries)."""
-    return _ZWSP.join(_NBSP if c == ' ' else c for c in text)
-
-
-def _path_wrap_text(path: str, fits) -> str:
-    """A path that wraps only after its separators, never dropping a character.
-
-    Spaces become non-breaking and the characters of a segment are joined, so the
-    break points are after each separator. A segment that ``fits(text)`` says is
-    too wide for a line may also break after its spaces (each space stays at the
-    end of its line), and a word in it too wide for a line may break anywhere, so
-    it starts on the line it follows instead of leaving that line short.
-    """
-    segments, current = [], ''
-    for c in path:
-        current += c
-        if c in _PATH_SEPARATORS:
-            segments.append(current)
-            current = ''
-    if current:
-        segments.append(current)
-
-    def glued(text: str) -> str:
-        glue = _WORD_JOINER if fits(text) else _ZWSP
-        return glue.join(_NBSP if c == ' ' else c for c in text)
-
-    out = []
-    for segment in segments:
-        if fits(segment) or ' ' not in segment:
-            out.append(glued(segment))
-        else:
-            words = segment.split(' ')
-            # joined before the space too: after a hyphen a non-breaking space still allows a break
-            out.append((_WORD_JOINER + _NBSP + _ZWSP).join(glued(word) for word in words))
-    return _ZWSP.join(out)
+    return ZWSP.join(NBSP if c == ' ' else c for c in text)
 
 
 @dataclass(frozen=True)
@@ -155,229 +114,7 @@ def _read_cover(source, side: int) -> tuple:
         path = source
     if not path:
         return '', None
-    return path, read_cover_image(path, side)
-
-
-def read_cover_image(path: str, side: int) -> QImage:
-    """Read an image scaled so its short side is at least `side` (runs on a pool thread).
-
-    Enough to fill a box up to side x side, cropped, whatever the image's orientation.
-    """
-    reader = QImageReader(path)
-    reader.setAutoTransform(True)
-    size = reader.size()
-    if size.isValid():
-        target = size.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
-        if target.width() < size.width():
-            reader.setScaledSize(target)
-    return reader.read()
-
-
-def cover_crop(image: QImage, size: QSize) -> QImage:
-    """The image scaled to cover size, centred and cropped to it (safe on a pool thread)."""
-    scaled = image.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                          Qt.TransformationMode.SmoothTransformation)
-    return scaled.copy((scaled.width() - size.width()) // 2, (scaled.height() - size.height()) // 2,
-                       size.width(), size.height())
-
-
-class _ValueText(QTextEdit):
-    """A read-only value that wraps anywhere, can be selected and always shows in full."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setReadOnly(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setProperty('propertiesRole', 'value')
-        self.document().setDocumentMargin(2)
-        self._value = ""
-        self._fit()
-
-    def value(self) -> str:
-        """The text as given (the document turns a non-breaking space into a plain one)."""
-        return self._value
-
-    def set_value(self, text: str) -> None:
-        if self._value != text:
-            self._value = text
-            self.setPlainText(text)
-        self._fit()
-
-    def set_document_margin(self, margin: int) -> None:
-        self.document().setDocumentMargin(margin)
-        self._fit()
-
-    def _fit(self) -> None:
-        width = self.viewport().width()
-        doc = self.document()
-        doc.setTextWidth(width if width > 0 else 200)
-        self.setFixedHeight(int(doc.size().height()) + 2 * self.frameWidth())
-
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
-            self._fit()  # a theme's font reaches the document only now
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._fit()
-
-
-class _PathText(_ValueText):
-    """A path in full, wrapping only after its separators; a copy gives the plain path back."""
-
-    _shown = ""
-
-    def set_value(self, text: str) -> None:
-        self._value = text
-        self._show()
-
-    def _show(self) -> None:
-        metrics = self.fontMetrics()
-        width = self.viewport().width() or 200
-        shown = _path_wrap_text(self._value, lambda segment: metrics.horizontalAdvance(segment) <= width)
-        # Compared with what was set, not toPlainText() (which turns a non-breaking space into a
-        # plain one): setting it again would drop the user's selection at every refresh
-        if shown != self._shown:
-            self._shown = shown
-            self.setPlainText(shown)
-        self._fit()
-
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
-            self._show()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._show()
-
-    def createMimeDataFromSelection(self) -> QMimeData:
-        data = QMimeData()
-        data.setText(_shown_text(self.textCursor().selectedText()))
-        return data
-
-    def wrapped_lines(self) -> List[str]:
-        """The lines as laid out, in the characters they show."""
-        lines = []
-        block = self.document().begin()
-        while block.isValid():
-            layout = block.layout()
-            for i in range(layout.lineCount()):
-                line = layout.lineAt(i)
-                lines.append(_shown_text(block.text()[line.textStart():line.textStart() + line.textLength()]))
-            block = block.next()
-        return lines
-
-
-class _ClickLabel(QLabel):
-    """A label that emits ``clicked`` on a left click while it is clickable.
-
-    With ``propertiesRole="editable"`` it draws the mockup's dashed underline (.ed: 1 px
-    dashed border.default) along its bottom row: 3 px dashes, 2 px gaps, as the browser draws
-    it. QSS's own dashed border is a dotted half-tone at 1 px. The theme QSS sets the colour
-    through ``qproperty-underlineColor`` and keeps the row free with ``padding-bottom``.
-    """
-
-    clicked = pyqtSignal()
-
-    def __init__(self, text: str = "", parent=None):
-        super().__init__(text, parent)
-        self._clickable = True
-        self._underline = QColor()
-        self.setIndent(0)  # QLabel indents its text when the style gives it a frame
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def _get_underline(self) -> QColor:
-        return self._underline
-
-    def _set_underline(self, color) -> None:
-        self._underline = QColor(color)
-        self.update()
-
-    underlineColor = pyqtProperty(QColor, _get_underline, _set_underline)
-
-    def set_clickable(self, clickable: bool) -> None:
-        self._clickable = clickable
-        self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        if self.property('propertiesRole') == 'editable' and self._underline.isValid():
-            painter = QPainter(self)
-            pen = QPen(self._underline, 1)
-            pen.setDashPattern([3, 2])
-            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-            painter.setPen(pen)
-            y = self.height() - 1
-            painter.drawLine(0, y, self.width(), y)
-            painter.end()
-
-    def mouseReleaseEvent(self, event) -> None:
-        super().mouseReleaseEvent(event)
-        if (self._clickable and event.button() == Qt.MouseButton.LeftButton
-                and self.rect().contains(event.position().toPoint())):
-            self.clicked.emit()
-
-
-class _RoundedImage(_ClickLabel):
-    """An image clipped to rounded corners: scaled to cover the widget, centred and cropped, or
-    with ``fit`` scaled to fit inside it, centred, whole.
-
-    Without an image it is a plain label: the theme QSS draws its fill and text. With ``fit``
-    the fill also shows around the image.
-    """
-
-    def __init__(self, radius: int, parent=None, fit: bool = False):
-        super().__init__("", parent)
-        self._radius = radius
-        self._fit = fit
-        self._image: Optional[QImage] = None
-        self._cache: Optional[QPixmap] = None
-        self.file_name = ""  # the file a thumbnail tile shows
-
-    def radius(self) -> int:
-        return self._radius
-
-    def set_image(self, image: Optional[QImage]) -> None:
-        self._image = image if image is not None and not image.isNull() else None
-        self._cache = None
-        self.update()
-
-    def has_image(self) -> bool:
-        return self._image is not None
-
-    def _target(self) -> QRectF:
-        """Where the image goes: the whole widget, or with ``fit`` the image's shape fitted and centred."""
-        if not self._fit:
-            return QRectF(self.rect())
-        size = self._image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        return QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
-                      max(1, size.width()), max(1, size.height()))
-
-    def _scaled(self, target: QRectF, ratio: float) -> QPixmap:
-        size = QSize(max(1, round(target.width() * ratio)), max(1, round(target.height() * ratio)))
-        if self._cache is None or self._cache.size() != size:
-            self._cache = QPixmap.fromImage(cover_crop(self._image, size))
-        return self._cache
-
-    def paintEvent(self, event) -> None:
-        if self._image is None:
-            super().paintEvent(event)
-            return
-        if self._fit:
-            super().paintEvent(event)  # the QSS box (rounded fill) shows around a fitted image
-        target = self._target()
-        painter = QPainter(self)
-        paint_rounded_pixmap(painter, target, self._scaled(target, max(1.0, self.devicePixelRatioF())),
-                             self._radius)
-        painter.end()
+    return path, read_scaled_image(path, side, COVER)
 
 
 class _ThumbStrip(QWidget):
@@ -430,7 +167,7 @@ class _InPlaceEditor(QStackedWidget):
         super().__init__(parent)
         self.value = ""
         self._active = False
-        self.label = _ClickLabel()
+        self.label = ClickLabel()
         self.label.setProperty('propertiesRole', 'editable')
         self.label.setWordWrap(True)
         self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -536,7 +273,7 @@ class GalleryPropertiesPanel(QWidget):
         # A result is used only while its group's generation is current
         self._gens = {'cover': 0, 'thumbs': 0}
         self._live_signals: dict = {}  # (group, gen, key) -> task signals, kept until delivered
-        self._targets: Dict[str, _RoundedImage] = {}
+        self._targets: Dict[str, RoundedImage] = {}
 
         self.value_widgets: Dict[str, QWidget] = {}
         self._rows: Dict[str, Tuple[QLabel, QWidget]] = {}  # key -> (label, value widget), in order
@@ -552,7 +289,7 @@ class GalleryPropertiesPanel(QWidget):
         layout.setSpacing(0)
 
         # The cover, with its caption overlaid bottom-left
-        self.cover_box = _RoundedImage(COVER_RADIUS)
+        self.cover_box = RoundedImage(COVER_RADIUS)
         self.cover_box.setProperty('propertiesRole', 'cover')
         self.cover_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.cover_box.setWordWrap(True)
@@ -569,16 +306,16 @@ class GalleryPropertiesPanel(QWidget):
         self._strip_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         layout.addItem(self._strip_gap)  # 5 px while the strip shows
         self.thumb_strip = _ThumbStrip()
-        self._tiles: List[_RoundedImage] = []
+        self._tiles: List[RoundedImage] = []
         for i in range(STRIP_SLOTS):
-            tile = _RoundedImage(TILE_RADIUS, self.thumb_strip)
+            tile = RoundedImage(TILE_RADIUS, self.thumb_strip)
             tile.setObjectName(f"thumb{i}")
             tile.setProperty('propertiesRole', 'thumb')
             tile.clicked.connect(lambda t=tile: self.show_files_requested.emit(t.file_name))
             tile.setVisible(False)
             self._tiles.append(tile)
             self._targets[tile.objectName()] = tile
-        self.plus_tile = _RoundedImage(TILE_RADIUS, self.thumb_strip)
+        self.plus_tile = RoundedImage(TILE_RADIUS, self.thumb_strip)
         self.plus_tile.setProperty('propertiesRole', 'plusTile')
         self.plus_tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.plus_tile.setToolTip("Show all files")
@@ -603,7 +340,7 @@ class GalleryPropertiesPanel(QWidget):
         layout.addLayout(grid)
         self._grid = grid
 
-        folder = _PathText()
+        folder = PathText()
         folder.setProperty('propertiesRole', 'path')
         folder.set_document_margin(0)
         self._add_row('FOLDER', "Folder", folder)
@@ -629,8 +366,8 @@ class GalleryPropertiesPanel(QWidget):
         return label
 
     @staticmethod
-    def _menu_value(on_click) -> _ClickLabel:
-        label = _ClickLabel()
+    def _menu_value(on_click) -> ClickLabel:
+        label = ClickLabel()
         label.setProperty('propertiesRole', 'editable')
         label.setProperty('propertiesDrop', True)  # a drop-down: the QSS gives it the mockup's taller row
         label.setWordWrap(True)
@@ -659,7 +396,7 @@ class GalleryPropertiesPanel(QWidget):
     def value_text(self, key: str) -> str:
         """The value a row shows (a Custom or Ext row: its stored value, '' when empty)."""
         widget = self.value_widgets[key]
-        if isinstance(widget, _ValueText):
+        if isinstance(widget, ValueText):
             return widget.value()
         if isinstance(widget, _InPlaceEditor):
             return widget.value
@@ -942,7 +679,7 @@ class GalleryPropertiesPanel(QWidget):
         self.layout().invalidate()
         self.thumb_strip.relayout()
 
-    def thumb_tiles(self) -> List[_RoundedImage]:
+    def thumb_tiles(self) -> List[RoundedImage]:
         """The thumbnail tiles showing, left to right (not "+N")."""
         return [t for t in self._tiles if not t.isHidden()]
 

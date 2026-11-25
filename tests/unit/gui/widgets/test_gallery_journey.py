@@ -243,7 +243,7 @@ class TestHostRows:
     def test_failed_row_shows_the_whole_reason(self, make_journey):
         reason = "Upload failed: server answered 503 for part 2 of 3, giving up after 3 tries"
         j = make_journey(rows=[make_row(state='failed', error=reason)])
-        assert j.host_row('k2s').error_label.value() == reason
+        assert j.host_row('k2s').status_label.value().endswith(f" · {reason}")
 
     def test_copy_link_copies_every_part(self, make_journey, qtbot):
         urls = "https://k2s.example/file/a\nhttps://k2s.example/file/b"
@@ -285,17 +285,45 @@ class TestHostRows:
         assert colors['online'].name() in j.host_row('k2s').status_label.text()
         assert colors['offline'].name() in j.host_row('filejoker').status_label.text()
 
+    def test_progress_ticks_read_no_theme_setting(self, make_journey):
+        """The status colours are read once per refresh, not at each render: a live progress tick
+        asks the settings nothing."""
+        from src.gui import theme_manager
+        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(1, 10))])
+        with patch.object(theme_manager, 'is_dark_mode', side_effect=AssertionError("read")) as reads, \
+                patch.object(gallery_journey, 'is_dark_mode', side_effect=AssertionError("read")) as own:
+            for done in range(2, 6):
+                j.set_host_progress('k2s', done, 10, 1024.0)
+        reads.assert_not_called()
+        own.assert_not_called()
+        assert "Uploading 50%" in j.host_row('k2s').status_label.value()
+
+    def test_a_theme_switch_shows_at_the_next_refresh(self, make_journey, item):
+        from src.gui import theme_manager
+        rows = [make_row('k2s', 'online')]
+        j = make_journey(rows=rows)
+        dark = theme_manager.get_online_status_colors(True)['online'].name()
+        light = theme_manager.get_online_status_colors(False)['online'].name()
+        with patch.object(gallery_journey, 'is_dark_mode', return_value=True):
+            j.refresh(item, make_snapshot(item, rows))
+        assert dark in j.host_row('k2s').status_label.text()
+        assert dark in j.step_widget("File hosts").circle.styleSheet()
+        with patch.object(gallery_journey, 'is_dark_mode', return_value=False):
+            j.refresh(item, make_snapshot(item, rows))
+        assert light in j.host_row('k2s').status_label.text()
+        assert light in j.step_widget("File hosts").circle.styleSheet()
+
     def test_times_shown_in_full(self, make_journey):
         from src.utils.format_utils import format_day_time, format_time_ago
         j = make_journey(rows=[make_row(sent_ts=1_700_000_000, checked_ts=1_700_003_600)])
-        text = j.host_row('k2s').times_label.text()
+        text = j.host_row('k2s').status_label.value()
         assert f"sent {format_day_time(1_700_000_000)}" in text
         assert f"checked {format_time_ago(1_700_003_600)}" in text
 
     def test_never_checked_since_the_upload_says_so(self, make_journey):
         j = make_journey(rows=[make_row(state='done_unchecked', sent_ts=1_700_000_000, checked_ts=None)])
         assert "● Sent" in j.host_row('k2s').status_label.text()
-        assert j.host_row('k2s').times_label.text().endswith(" · not checked yet")
+        assert j.host_row('k2s').status_label.value().endswith(" · not checked yet")
 
     def test_unknown_check_after_the_upload_says_checked_result_unknown(self, make_journey):
         from src.utils.format_utils import format_day_time, format_time_ago
@@ -303,8 +331,8 @@ class TestHostRows:
                                         checked_ts=1_700_003_600, check_unknown=True)])
         row = j.host_row('k2s')
         assert "● Sent" in row.status_label.text()
-        assert row.times_label.text() == (f" · sent {format_day_time(1_700_000_000)}"
-                                          f" · checked {format_time_ago(1_700_003_600)}, result unknown")
+        assert row.status_label.value() == (f"● Sent · sent {format_day_time(1_700_000_000)}"
+                                            f" · checked {format_time_ago(1_700_003_600)}, result unknown")
         # The header is the mockup's: good of sent, then the archive
         assert j._steps["File hosts"].summary.text() == (
             "1 of 1 good · one archive, " + format_binary_size(398 * 1024 * 1024, 1))
@@ -566,7 +594,7 @@ class TestImageHostStep:
         j = make_journey(it, images=images, image_scan=scan)
         row = j.image_host_row
         assert "● 4/4 online" in row.status_label.text()
-        assert row.times_label.text() == " · gallery 7xk2Pq · checked 3 d ago"
+        assert row.status_label.value() == "● 4/4 online · gallery 7xk2Pq · checked 3 d ago"
         assert j.step_state("Image host") == 'done'
 
     def test_offline_images_need_attention(self, make_journey):
@@ -871,7 +899,9 @@ class TestLongLinks:
         j.show()
         qtbot.waitExposed(j)
         qtbot.wait(100)
-        assert j.host_row('k2s').error_label.toPlainText() == reason
+        status = j.host_row('k2s').status_label
+        assert status.toPlainText().endswith(f" · {reason}")
+        assert status.height() > 40  # wrapped onto several lines
         assert j.host_row('k2s').width() <= j.width()
 
 
@@ -1140,7 +1170,7 @@ class TestImageHostRow:
         row = j.image_host_row
         assert "● 87/87 online" in row.status_label.text()
         assert get_online_status_colors()['online'].name() in row.status_label.text()
-        assert row.times_label.text() == " · gallery 7xk2Pq · checked 2 h ago"
+        assert row.status_label.value() == "● 87/87 online · gallery 7xk2Pq · checked 2 h ago"
         assert "Renamed" not in j.step_text("Image host")
         assert visible_tool_buttons(row, j) == [
             ("↗", "Open gallery"), ("⧉", "Copy link"), ("⟳", "Check now")]
@@ -1159,7 +1189,7 @@ class TestImageHostRow:
         text = j.image_host_row.status_label.text()
         assert "● 3/87 offline" in text
         assert get_online_status_colors()['offline'].name() in text
-        assert j.image_host_row.times_label.text() == " · gallery 7xk2Pq · checked 10 min ago"
+        assert j.image_host_row.status_label.value() == "● 3/87 offline · gallery 7xk2Pq · checked 10 min ago"
 
         j2 = make_journey(images=images, image_scan=None)
         text = j2.image_host_row.status_label.text()
@@ -1232,10 +1262,8 @@ class TestHostRowLayout:
         j = make_journey(rows=[make_row('filejoker', 'failed', error="Login captcha not answered",
                                         download_url='')])
         row = j.host_row('filejoker')
-        assert row.times_label.text().endswith(" · Login captcha not answered")
-        assert "Login captcha not answered" in row.status_label.text()
-        assert row.error_label.isHidden()
-        assert row.error_label.value() == "Login captcha not answered"
+        assert row.status_label.value().endswith(" · Login captcha not answered")
+        assert row.status_label.isVisibleTo(j)
 
     def test_link_is_the_second_line(self, make_journey):
         j = make_journey(rows=[make_row('k2s', 'online')])
@@ -1439,7 +1467,7 @@ class TestFileHostsMockup:
 
         rg = j.host_row('rapidgator')
         assert rg.status_label.text().startswith(status_span("Online", 'online'))
-        assert rg.times_label.text() == " · sent 20 Nov 14:09 · checked 2 h ago"
+        assert rg.status_label.value() == "● Online · sent 20 Nov 14:09 · checked 2 h ago"
         assert rg.link_label.value() == "https://rapidgator.net/file/3f9c2a7e1b0d4e55"
         assert rg.link_label.isVisibleTo(j) and not rg.link_label.font().strikeOut()
         assert visible_tool_buttons(rg, j) == [("⧉", "Copy link"), ("⋯", "More")]
@@ -1447,7 +1475,7 @@ class TestFileHostsMockup:
 
         k2s = j.host_row('keep2share')
         assert k2s.status_label.text().startswith(status_span("Offline", 'offline'))
-        assert k2s.times_label.text() == " · sent 20 Nov 14:10 · found offline 23 Nov 09:11"
+        assert k2s.status_label.value() == "● Offline · sent 20 Nov 14:10 · found offline 23 Nov 09:11"
         assert k2s.link_label.value() == "https://k2s.cc/file/a81d93c0e2f47"
         assert k2s.link_label.font().strikeOut()
         assert k2s.property('hostState') == 'offline'  # the QSS draws its link in text.muted
@@ -1457,7 +1485,7 @@ class TestFileHostsMockup:
 
         fj = j.host_row('filejoker')
         assert fj.status_label.text().startswith(status_span("Failed", 'offline'))
-        assert fj.times_label.text() == " · 20 Nov 14:12 · Login captcha not answered"
+        assert fj.status_label.value() == "● Failed · 20 Nov 14:12 · Login captcha not answered"
         assert not fj.link_label.isVisibleTo(j)
         assert fj.labelled_buttons() == ["Retry"]
         assert fj.action_button.property('galleryStyle') == 'bPrimary'
@@ -1466,14 +1494,16 @@ class TestFileHostsMockup:
         go = j.host_row('gofile')
         assert go.status_label.text().startswith(status_span("Uploading 42%", 'partial'))
         # R4: one unit when both sizes share it
-        assert go.times_label.text() == " · 167.2 of 398.1 MiB · " + format_binary_rate(6.1 * 1024, 1)
+        # The shown sentence (its no-break spaces read back as spaces)
+        assert go.status_label.value() == ("● Uploading 42% · 167.2 of 398.1 MiB · "
+                                           + format_binary_rate(6.1 * 1024, 1)).replace(" ", " ")
         assert go.progress_bar.isVisibleTo(j) and go.progress_bar.value() == 42
         assert (go.progress_bar.maximumWidth(), go.progress_bar.maximumHeight()) == (230, 5)
         assert visible_tool_buttons(go, j) == [("✕", "Cancel this upload")]
         assert go.labelled_buttons() == []
 
         fd = j.host_row('filedot')
-        assert fd.times_label.text() == " · sent 20 Nov 14:11 · checked 2 h ago"
+        assert fd.status_label.value() == "● Online · sent 20 Nov 14:11 · checked 2 h ago"
         assert visible_tool_buttons(fd, j) == [("⧉", "Copy link"), ("⋯", "More")]
         j.shutdown()
 
@@ -1491,8 +1521,8 @@ class TestFileHostsMockup:
         j = make_journey(rows=[make_row('k2s', 'uploading', progress=(0, 0))])
         j.set_host_progress('k2s', 512 * 1024, 2 * 1024 * MIB, 0)
         row = j.host_row('k2s')
-        assert row.times_label.text() == (" · " + format_binary_size(512 * 1024, 1) + " of "
-                                          + format_binary_size(2 * 1024 * MIB, 1))
+        assert row.status_label.value() == ("● Uploading 0% · " + format_binary_size(512 * 1024, 1) + " of "
+                                            + format_binary_size(2 * 1024 * MIB, 1)).replace(" ", " ")
         assert status_span("Uploading 0%", 'partial') in row.status_label.text()
 
     def test_sent_not_checked_row(self, make_journey):
@@ -1501,7 +1531,7 @@ class TestFileHostsMockup:
         row = j.host_row('k2s')
         text = row.status_label.text()
         assert text.startswith("● Sent") and "color" not in text  # text.secondary, from the QSS
-        assert row.times_label.text() == f" · sent {format_day_time(1_700_000_000)} · not checked yet"
+        assert row.status_label.value() == f"● Sent · sent {format_day_time(1_700_000_000)} · not checked yet"
         assert row.link_label.isVisibleTo(j)
         assert visible_tool_buttons(row, j) == [("⧉", "Copy link"), ("⋯", "More")]
 
@@ -1521,7 +1551,7 @@ class TestFileHostsMockup:
         row = j.host_row('k2s')
         text = row.status_label.text()
         assert text == "● Not sent" and "color" not in text
-        assert row.times_label.text() == ""
+        assert row.status_label.value() == "● Not sent"  # no details
         assert row.labelled_buttons() == ["Upload"]
         assert row.action_button.property('galleryStyle') == 'bPrimary'
         assert visible_tool_buttons(row, j) == []
@@ -1589,7 +1619,7 @@ class TestSendToAnotherHost:
         manager.enable_host.assert_not_called()
         manager.spinup_complete.emit('1fichier', '')
         mw.file_host_controller._queue_file_host_upload.assert_not_called()
-        assert j.pending_sends() == []
+        assert mw.file_host_controller.pending_sends_for(j.gallery_path) == []
 
     def test_send_spinup_failure_queues_nothing(self, make_journey, mw, manager, configured_hosts):
         from PyQt6.QtWidgets import QMessageBox
@@ -1613,12 +1643,13 @@ class TestSendToAnotherHost:
                           return_value=QMessageBox.StandardButton.Yes):
             asking.send_to_host('katfile')
             other.send_to_host('tezfiles')
-        assert asking.pending_sends() == ['katfile'] and other.pending_sends() == ['tezfiles']
+        pending = mw.file_host_controller.pending_sends_for
+        assert pending(item.path) == ['katfile'] and pending(other_item.path) == ['tezfiles']
         manager.spinup_complete.emit('katfile', '')
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'katfile', 'Katfile', quiet=True)
-        assert asking.pending_sends() == []
-        assert other.pending_sends() == ['tezfiles']  # still waiting for its own host
+        assert pending(item.path) == []
+        assert pending(other_item.path) == ['tezfiles']  # still waiting for its own host
         manager.spinup_complete.emit('tezfiles', '')
         mw.file_host_controller._queue_file_host_upload.assert_called_with(
             other_item.path, 'tezfiles', 'TezFiles', quiet=True)

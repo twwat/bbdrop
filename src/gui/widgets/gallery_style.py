@@ -20,6 +20,8 @@ The online, partial and offline colours exist only in Python
 itself; call it again at each refresh so a theme switch reaches them.
 """
 
+from typing import Dict, Optional
+
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPixmap, QTransform
 from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
@@ -139,18 +141,19 @@ def accent_color() -> QColor:
     return get_color_token('accent.primary')
 
 
-def set_status_color(widget: QWidget, key: str) -> None:
+def set_status_color(widget: QWidget, key: str, colors: Optional[Dict[str, QColor]] = None) -> None:
     """Colour a widget's text (or a StatusDot) with a status colour.
 
-    'online', 'partial' and 'offline' come from get_online_status_colors() and are
-    set on the widget's own stylesheet, which this helper owns. 'secondary'
-    (text.secondary, everything the spec calls muted) and 'placeholder'
+    'online', 'partial' and 'offline' come from ``colors`` (get_online_status_colors(), read
+    here when not given) and are set on the widget's own stylesheet, which this helper owns.
+    'secondary' (text.secondary, everything the spec calls muted) and 'placeholder'
     (text.muted: "click to add" and struck-through links only) come from the theme QSS.
     """
     if key not in STATUS_KEYS:
         raise ValueError(f"Unknown status colour {key!r}; expected one of {STATUS_KEYS}")
     if key in _ONLINE_KEYS:
-        widget.setStyleSheet(f"color: {get_online_status_colors()[key].name()};")
+        colors = colors if colors is not None else get_online_status_colors()
+        widget.setStyleSheet(f"color: {colors[key].name()};")
     else:
         widget.setStyleSheet("")
     widget.setProperty(STATUS_PROPERTY, key)
