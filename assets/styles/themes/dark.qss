@@ -299,20 +299,23 @@ QDialog#galleryPropertiesWindow QTabBar QLabel[galleryStyle="badge"] { margin-ri
 QDialog#galleryPropertiesWindow [statusColor="secondary"] { color: $colors.dark.text.secondary; }
 QDialog#galleryPropertiesWindow [statusColor="placeholder"] { color: $colors.dark.text.muted; }
 
-/* Gallery Properties window: Overview left column */
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="label"] { color: $colors.dark.text.muted; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="caption"] { color: $colors.dark.text.muted; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="cover"],
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="thumb"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 4px; color: $colors.dark.text.muted; }
-QWidget#galleryPropertiesPanel QPushButton[propertiesRole="plusTile"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 4px; color: $colors.dark.text.primary; font-weight: bold; }
-QWidget#galleryPropertiesPanel QPushButton[propertiesRole="plusTile"]:hover { background-color: $colors.dark.accent.hover; border: 1px solid $colors.dark.accent.primary; }
-QWidget#galleryPropertiesPanel QTextEdit[propertiesRole="value"] { background: transparent; border: none; color: $colors.dark.text.primary; }
-QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="editor"],
-QWidget#galleryPropertiesPanel QComboBox[propertiesRole="editor"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 2px 4px; color: $colors.dark.text.primary; }
-QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="editor"]:focus,
-QWidget#galleryPropertiesPanel QComboBox[propertiesRole="editor"]:focus { border: 1px solid $colors.dark.accent.primary; }
-QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields { background: transparent; border: none; color: $colors.dark.accent.primary; }
-QWidget#galleryPropertiesPanel QToolButton#propertiesMoreFields:hover { color: $colors.dark.accent.highlight; }
+/* Gallery Properties window: Overview left column (the mockup's .cover, .thumbs, .hdg and .props).
+   The cover and the tiles paint their images with a rounded clip; these fills show without one. */
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="cover"] { background-color: $colors.dark.border.light; border: none; border-radius: 4px; color: $colors.dark.text.secondary; font-size: 9pt; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="caption"] { background-color: rgba(0, 0, 0, 128); color: #ffffff; border: none; border-radius: 3px; padding: 1px 6px; font-size: 7.875pt; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="thumb"] { background-color: $colors.dark.border.light; border: none; border-radius: 3px; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="plusTile"] { background-color: $colors.dark.text.muted; color: #ffffff; border: none; border-radius: 3px; font-size: 8.25pt; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="heading"] { color: $colors.dark.text.primary; font-size: 9pt; font-weight: 600; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="label"] { color: $colors.dark.text.secondary; font-size: 9pt; font-weight: normal; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="value"],
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="plain"] { font-size: 9pt; border: none; padding: 0px; }
+/* .ed: the panel paints the 1 px dashed underline in the bottom padding (QSS dashes are dotted at 1 px).
+   A drop-down is 1 px taller: the mockup's drop arrow comes from a fallback font with a taller line. */
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="editable"] { font-size: 9pt; border: none; padding: 0px 0px 1px 0px; qproperty-underlineColor: $colors.dark.border.default; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="editable"][propertiesDrop="true"] { padding-bottom: 2px; }
+QWidget#galleryPropertiesPanel QLabel[propertiesRole="editable"][statusColor="placeholder"] { color: $colors.dark.text.muted; font-style: italic; }
+QWidget#galleryPropertiesPanel QTextEdit[propertiesRole="path"] { background: transparent; border: none; padding: 0px; color: $colors.dark.text.primary; font-family: Consolas; font-size: 8.25pt; }
+QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="inlineEdit"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.accent.primary; border-radius: 2px; padding: 0px 2px; color: $colors.dark.text.primary; font-size: 9pt; }
 
 /* Gallery Properties window: attention bar (the mockup's .attn) */
 QWidget#galleryAttentionBar { background-color: $colors.dark.status.attention_bg; border: none; border-bottom: 1px solid $colors.dark.status.warning_light; }

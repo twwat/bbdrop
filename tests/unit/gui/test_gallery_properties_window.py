@@ -767,11 +767,22 @@ class TestWindow:
 
     def test_show_files_requests_open_the_files_tab(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery().path)
-        window.properties_panel.show_files_requested.emit()
+        with patch.object(window.files_panel, 'select_file') as select_file:
+            window.properties_panel.show_files_requested.emit('')  # "+N": no file selected
         assert window.current_tab() == 'files'
+        select_file.assert_not_called()
         window.select_tab('overview')
         window.journey.show_files_requested.emit()
         assert window.current_tab() == 'files'
+
+    def test_thumbnail_click_selects_its_file(self, env):
+        item = env.add_gallery(status='ready', files=3)
+        window = open_gallery_properties(env.mw, item.path)
+        names = sorted(os.listdir(item.path))
+        window.properties_panel.show_files_requested.emit(names[1])
+        assert window.current_tab() == 'files'
+        assert window.files_panel._selected_names() == [names[1]]
+        assert window.files_panel.select_file('not-there.jpg') is False
 
     def test_offline_images_link_selects_them_in_files(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery().path)
@@ -802,7 +813,7 @@ class TestWindow:
             env.wait_loaded(window)
         panel_renamed.assert_called_with(True)
         journey_renamed.assert_called_with(True)
-        sources.assert_called_with(snap.local_files)
+        sources.assert_called_with(snap.local_files, folder_exists=snap.folder_exists)
         assert window.journey.host_ids() == ['keep2share']
         assert window.attention_bar.isVisibleTo(window)
         assert window.attention_bar.fix_button.text() == "Reupload to Keep2Share"

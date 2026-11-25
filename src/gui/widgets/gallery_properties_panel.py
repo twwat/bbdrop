@@ -1,59 +1,107 @@
 """
 Gallery Properties Panel
-The left column of the gallery Properties window's Overview tab: the gallery's
-cover, a strip of thumbnails and every table column's value for the gallery.
-Template, Image host and the Custom and Ext fields can be edited here.
+The left column of the gallery Properties window's Overview tab, as the approved
+mockup draws it (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html):
+the cover with its caption, a strip of thumbnails, and the Properties list.
+Template, Image host and the Custom and Ext fields are edited in place.
 
-The panel does no network or database work on the GUI thread. It reads the
-queue item it is given and the file list the window passes in, and loads
-images on its own thread pool.
+The panel does no network or database work on the GUI thread, and no
+filesystem checks: it reads the queue item it is given and the file list (and
+the folder's existence) the window passes in, and loads images on its own
+thread pool.
 """
 
 import os
-from typing import Dict, List, Optional
+import re
+from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import Qt, QThreadPool, pyqtSignal
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtCore import QEvent, QRectF, QSize, Qt, QThreadPool, pyqtProperty, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextOption, QTransform
 from PyQt6.QtWidgets import (
-    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout,
-    QWidget,
+    QFrame, QGridLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QSpacerItem, QStackedWidget, QTextEdit,
+    QVBoxLayout, QWidget,
 )
-from PyQt6.QtGui import QTextOption
 
 from src.core.host_registry import get_display_name
-from src.gui.table_row_manager import format_timestamp_for_display, format_transfer_text, status_label
-from src.gui.widgets.gallery_files_panel import read_scaled_image
+from src.gui.table_row_manager import format_timestamp_for_display
+from src.gui.widgets.gallery_style import STATUS_PROPERTY, link_label, repolish, set_status_color
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.gui.widgets.video_sheet_utils import resolve_sheet_path
 from src.processing.tasks import BackgroundTask
-from src.utils.format_utils import format_binary_size
+from src.utils.format_utils import format_binary_rate, format_binary_size
 from src.utils.logger import log
 
-COVER_SIZE = 240
-THUMB_SIZE = 56
-THUMB_COUNT = 5
-COVER_CAPTION = "Cover"
-FIRST_IMAGE_CAPTION = "First image"
-SHEET_CAPTION = "Screenshot sheet"
-UNKNOWN = "—"
+# Sizes, in logical pixels, from the mockup's CSS
+COVER_WIDTH, COVER_HEIGHT = 270, 170   # .cover (the column is 270 wide)
+COVER_RADIUS = 4
+CAPTION_INSET = 8                      # .cover span: left 8, bottom 8
+STRIP_GAP_ABOVE = 5                    # .thumbs margin-top
+TILE_HEIGHT = 36                       # .thumbs div
+TILE_GAP = 4
+TILE_RADIUS = 3
+STRIP_SLOTS = 5                        # repeat(5, 1fr)
+HEADING_GAP_ABOVE = 12                 # .hdg margin-top
+GRID_GAP_ABOVE = 6                     # .props margin-top (the .hdg's 2 px bottom margin collapses into it)
+LABEL_COLUMN = 88                      # grid-template-columns: 88px 1fr
+ROW_GAP = 5                            # row-gap
+
+COVER_CAPTION = "cover"
+FIRST_IMAGE_CAPTION = "first image"
+SHEET_CAPTION = "screenshot sheet"
 NO_PREVIEW = "No preview"
+NO_PREVIEW_FOLDER_MISSING = "No preview, the folder is missing"
+PLACEHOLDER = "click to add"
+DASH = "—"
+DROP = " ▾"     # a value that opens a menu, and folded fields
+UNFOLD = " ▴"   # the More link once the folded fields show
 # set_image_host_for_galleries skips galleries in these states
 HOST_LOCKED_STATUSES = ("uploading", "completed")
 HOST_LOCKED_TOOLTIP = "The image host can't be changed once a gallery has started uploading or has completed."
 
-# Column values shown as rows, in column order. Left out: the order number, the
-# status icon (its text is the "status text" row), the progress bar, the cover
-# and action columns, the file host columns and the forum post column.
-_ROW_COLUMNS = (
-    'NAME', 'UPLOADED', 'STATUS_TEXT', 'ADDED', 'FINISHED', 'SIZE', 'TRANSFER', 'RENAMED',
-    'TEMPLATE', 'IMAGE_HOST', 'GALLERY_ID',
-    'CUSTOM1', 'CUSTOM2', 'CUSTOM3', 'CUSTOM4',
-    'EXT1', 'EXT2', 'EXT3', 'EXT4',
-    'ONLINE_IMX', 'MEDIA_TYPE',
-)
 _CUSTOM_COLUMNS = ('CUSTOM1', 'CUSTOM2', 'CUSTOM3', 'CUSTOM4', 'EXT1', 'EXT2', 'EXT3', 'EXT4')
-_COLUMN_LABELS = {name: label for _idx, name, label, *_rest in GalleryTableWidget.COLUMNS}
+_LONG_RUN = re.compile(r'(\S{24})(?=\S)')
+
+def _field_label(name: str) -> str:
+    """'CUSTOM3' -> 'Custom 3', 'EXT1' -> 'Ext 1'."""
+    kind, number = name.rstrip('1234'), name[len(name.rstrip('1234')):]
+    return f"{kind.capitalize()} {number}"
+
+
+def _fold_text(names: List[str]) -> str:
+    """The folded fields as the More link lists them: 'Custom 3–4, Ext 2–4'."""
+    parts = []
+    for kind in ('CUSTOM', 'EXT'):
+        numbers = [int(n[len(kind):]) for n in names if n.startswith(kind)]
+        runs: List[List[int]] = []
+        for number in numbers:
+            if runs and number == runs[-1][-1] + 1:
+                runs[-1].append(number)
+            else:
+                runs.append([number])
+        if runs:
+            spans = [f"{r[0]}–{r[-1]}" if len(r) > 1 else str(r[0]) for r in runs]
+            parts.append(f"{kind.capitalize()} {', '.join(spans)}")
+    return ", ".join(parts)
+
+
+def _breakable(text: str) -> str:
+    """Let a long unbroken run wrap: a zero-width space every 24 characters (a label wraps only at breaks)."""
+    return _LONG_RUN.sub('\\1\u200b', text)
+
+
+def read_cover_image(path: str, side: int) -> QImage:
+    """Read an image scaled so its short side is at least `side` (runs on a pool thread).
+
+    Enough to fill a box up to side x side, cropped, whatever the image's orientation.
+    """
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid():
+        target = size.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+        if target.width() < size.width():
+            reader.setScaledSize(target)
+    return reader.read()
 
 
 class _ValueText(QTextEdit):
@@ -84,21 +132,255 @@ class _ValueText(QTextEdit):
             self.setPlainText(text)
         self._fit()
 
+    def set_document_margin(self, margin: int) -> None:
+        self.document().setDocumentMargin(margin)
+        self._fit()
+
     def _fit(self) -> None:
         width = self.viewport().width()
         doc = self.document()
         doc.setTextWidth(width if width > 0 else 200)
         self.setFixedHeight(int(doc.size().height()) + 2 * self.frameWidth())
 
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()  # a theme's font reaches the document only now
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._fit()
 
 
-class GalleryPropertiesPanel(QWidget):
-    """Cover, thumbnails and every column value of one gallery."""
+class _ClickLabel(QLabel):
+    """A label that emits ``clicked`` on a left click while it is clickable.
 
-    show_files_requested = pyqtSignal()
+    With ``propertiesRole="editable"`` it draws the mockup's dashed underline (.ed: 1 px
+    dashed border.default) along its bottom row: 3 px dashes, 2 px gaps, as the browser draws
+    it. QSS's own dashed border is a dotted half-tone at 1 px. The theme QSS sets the colour
+    through ``qproperty-underlineColor`` and keeps the row free with ``padding-bottom``.
+    """
+
+    clicked = pyqtSignal()
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._clickable = True
+        self._underline = QColor()
+        self.setIndent(0)  # QLabel indents its text when the style gives it a frame
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _get_underline(self) -> QColor:
+        return self._underline
+
+    def _set_underline(self, color) -> None:
+        self._underline = QColor(color)
+        self.update()
+
+    underlineColor = pyqtProperty(QColor, _get_underline, _set_underline)
+
+    def set_clickable(self, clickable: bool) -> None:
+        self._clickable = clickable
+        self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.property('propertiesRole') == 'editable' and self._underline.isValid():
+            painter = QPainter(self)
+            pen = QPen(self._underline, 1)
+            pen.setDashPattern([3, 2])
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            y = self.height() - 1
+            painter.drawLine(0, y, self.width(), y)
+            painter.end()
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if (self._clickable and event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            self.clicked.emit()
+
+
+class _RoundedImage(_ClickLabel):
+    """An image scaled to cover the widget, centred, cropped and clipped to rounded corners.
+
+    Without an image it is a plain label: the theme QSS draws its fill and text.
+    """
+
+    def __init__(self, radius: int, parent=None):
+        super().__init__("", parent)
+        self._radius = radius
+        self._image: Optional[QImage] = None
+        self._cache: Optional[QPixmap] = None
+        self.file_name = ""  # the file a thumbnail tile shows
+
+    def set_image(self, image: Optional[QImage]) -> None:
+        self._image = image if image is not None and not image.isNull() else None
+        self._cache = None
+        self.update()
+
+    def has_image(self) -> bool:
+        return self._image is not None
+
+    def _scaled(self, ratio: float) -> QPixmap:
+        size = QSize(max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)))
+        if self._cache is None or self._cache.size() != size:
+            image = self._image.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                       Qt.TransformationMode.SmoothTransformation)
+            x = (image.width() - size.width()) // 2
+            y = (image.height() - size.height()) // 2
+            self._cache = QPixmap.fromImage(image.copy(x, y, size.width(), size.height()))
+        return self._cache
+
+    def paintEvent(self, event) -> None:
+        if self._image is None:
+            super().paintEvent(event)
+            return
+        ratio = max(1.0, self.devicePixelRatioF())
+        brush = QBrush(self._scaled(ratio))
+        brush.setTransform(QTransform.fromScale(1 / ratio, 1 / ratio))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(brush)
+        painter.drawRoundedRect(QRectF(self.rect()), self._radius, self._radius)
+        painter.end()
+
+
+class _ThumbStrip(QWidget):
+    """Five equal slots, 4 px apart, filled in order by the visible tiles (the mockup's .thumbs grid)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(TILE_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.tiles: List[QWidget] = []
+
+    def sizeHint(self) -> QSize:
+        return QSize(COVER_WIDTH, TILE_HEIGHT)
+
+    def relayout(self) -> None:
+        shown = [t for t in self.tiles if not t.isHidden()][:STRIP_SLOTS]
+        pitch = (self.width() + TILE_GAP) / STRIP_SLOTS
+        for i, tile in enumerate(shown):
+            x = round(i * pitch)
+            tile.setGeometry(x, 0, round((i + 1) * pitch) - TILE_GAP - x, TILE_HEIGHT)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.relayout()
+
+
+class _InlineEdit(QLineEdit):
+    """The line edit a Custom or Ext value turns into; Escape emits ``cancelled``."""
+
+    cancelled = pyqtSignal()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancelled.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _InPlaceEditor(QStackedWidget):
+    """A Custom or Ext value: dashed-underlined text that turns into a line edit when clicked.
+
+    Enter or leaving the field emits ``committed`` with the text; Escape puts the value back.
+    It is as tall as the page showing, so at rest a row is the label's height.
+    """
+
+    committed = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.value = ""
+        self._active = False
+        self.label = _ClickLabel()
+        self.label.setProperty('propertiesRole', 'editable')
+        self.label.setWordWrap(True)
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.edit = _InlineEdit()
+        self.edit.setProperty('propertiesRole', 'inlineEdit')
+        # The stacked layout sizes itself by every page's minimum, shown or not: at rest the
+        # line edit must not hold the row at its own height
+        self.edit.setMinimumHeight(1)
+        self.addWidget(self.label)
+        self.addWidget(self.edit)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.label.clicked.connect(self.start_edit)
+        self.edit.editingFinished.connect(self._finish)
+        self.edit.cancelled.connect(self._cancel)
+        self.currentChanged.connect(lambda _index: self.updateGeometry())
+        self._show_value()
+
+    def sizeHint(self) -> QSize:
+        return self.currentWidget().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        return self.currentWidget().minimumSizeHint()
+
+    def hasHeightForWidth(self) -> bool:
+        return self.currentWidget().hasHeightForWidth()
+
+    def heightForWidth(self, width: int) -> int:
+        return self.currentWidget().heightForWidth(width)
+
+    def editing(self) -> bool:
+        return self._active
+
+    def set_value(self, value: str) -> None:
+        """The stored value; the text being typed is left alone."""
+        self.value = value
+        if not self._active:
+            self._show_value()
+
+    def _show_value(self) -> None:
+        if self.value:
+            self.label.setText(_breakable(self.value))
+            if self.label.property(STATUS_PROPERTY) is not None:
+                self.label.setProperty(STATUS_PROPERTY, None)
+                repolish(self.label)
+        else:
+            self.label.setText(PLACEHOLDER)
+            if self.label.property(STATUS_PROPERTY) != 'placeholder':
+                set_status_color(self.label, 'placeholder')
+
+    def start_edit(self) -> None:
+        self._active = True
+        self.edit.setMinimumHeight(self.edit.sizeHint().height())
+        self.edit.setText(self.value)
+        self.setCurrentWidget(self.edit)
+        self.edit.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.edit.selectAll()
+
+    def _finish(self) -> None:
+        if not self._active:
+            return
+        self._active = False
+        text = self.edit.text()
+        self._show_value()
+        self.edit.setMinimumHeight(1)
+        self.setCurrentWidget(self.label)
+        self.committed.emit(text)
+
+    def _cancel(self) -> None:
+        if not self._active:
+            return
+        self._active = False
+        self.edit.setText(self.value)
+        self._show_value()
+        self.edit.setMinimumHeight(1)
+        self.setCurrentWidget(self.label)
+
+
+class GalleryPropertiesPanel(QWidget):
+    """The cover, the thumbnail strip and the Properties list of one gallery."""
+
+    # A thumbnail's filename, or '' for "+N": the window opens the Files tab on it
+    show_files_requested = pyqtSignal(str)
 
     def __init__(self, main_window, gallery_path: str, parent=None):
         super().__init__(parent)
@@ -109,21 +391,22 @@ class GalleryPropertiesPanel(QWidget):
         self._renamed: Optional[bool] = None
 
         self._sources: List[str] = []
-        self._shown_sources: Optional[tuple] = None
+        self._folder_exists = True  # until a snapshot says otherwise
+        self._shown_strip: Optional[tuple] = None
         self._cover_source: Optional[str] = None
+        self._caption_text = ""
         self._saved: Dict[str, str] = {}  # custom/ext field -> value last known to be stored
+        self._unfolded = False
 
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(2)
         # A result is used only while its group's generation is current
         self._gens = {'cover': 0, 'thumbs': 0}
         self._live_signals: dict = {}  # (group, gen, key) -> task signals, kept until delivered
-        self._targets: Dict[str, QLabel] = {}
+        self._targets: Dict[str, _RoundedImage] = {}
 
         self.value_widgets: Dict[str, QWidget] = {}
-        self._row_widgets: Dict[str, tuple] = {}  # key -> (label, widget)
-        self._thumb_labels: List[QLabel] = []
-        self.plus_tile: Optional[QPushButton] = None
+        self._rows: Dict[str, Tuple[QLabel, QWidget]] = {}  # key -> (label, value widget), in order
 
         self._build_ui()
 
@@ -133,104 +416,121 @@ class GalleryPropertiesPanel(QWidget):
         # No scroll area of its own: the window's body scrolls as one page
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(0)
 
-        # Cover
-        self.cover_label = QLabel(NO_PREVIEW)
-        self.cover_label.setProperty('propertiesRole', 'cover')
-        self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover_label.setMinimumSize(COVER_SIZE, COVER_SIZE * 2 // 3)
-        self.cover_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        layout.addWidget(self.cover_label)
-        self._targets['cover'] = self.cover_label
-
-        self.cover_caption = QLabel(FIRST_IMAGE_CAPTION)
+        # The cover, with its caption overlaid bottom-left
+        self.cover_box = _RoundedImage(COVER_RADIUS)
+        self.cover_box.setProperty('propertiesRole', 'cover')
+        self.cover_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cover_box.setWordWrap(True)
+        self.cover_box.setFixedSize(COVER_WIDTH, COVER_HEIGHT)
+        self.cover_box.set_clickable(False)
+        self.cover_box.setText(NO_PREVIEW)
+        self._targets['cover'] = self.cover_box
+        self.cover_caption = QLabel(self.cover_box)
         self.cover_caption.setProperty('propertiesRole', 'caption')
-        self.cover_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.cover_caption)
+        self.cover_caption.setVisible(False)
+        layout.addWidget(self.cover_box)
 
-        # Thumbnail strip
-        self.thumb_strip = QWidget()
-        self.thumb_layout = QHBoxLayout(self.thumb_strip)
-        self.thumb_layout.setContentsMargins(0, 0, 0, 0)
-        self.thumb_layout.setSpacing(4)
-        self.thumb_layout.addStretch(1)
-        layout.addWidget(self.thumb_strip)
+        # The strip: four thumbnails and "+N", or up to five thumbnails
+        self._strip_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        layout.addItem(self._strip_gap)  # 5 px while the strip shows
+        self.thumb_strip = _ThumbStrip()
+        self._tiles: List[_RoundedImage] = []
+        for i in range(STRIP_SLOTS):
+            tile = _RoundedImage(TILE_RADIUS, self.thumb_strip)
+            tile.setObjectName(f"thumb{i}")
+            tile.setProperty('propertiesRole', 'thumb')
+            tile.clicked.connect(lambda t=tile: self.show_files_requested.emit(t.file_name))
+            tile.setVisible(False)
+            self._tiles.append(tile)
+            self._targets[tile.objectName()] = tile
+        self.plus_tile = _RoundedImage(TILE_RADIUS, self.thumb_strip)
+        self.plus_tile.setProperty('propertiesRole', 'plusTile')
+        self.plus_tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.plus_tile.setToolTip("Show all files")
+        self.plus_tile.clicked.connect(lambda: self.show_files_requested.emit(''))
+        self.plus_tile.setVisible(False)
+        self.thumb_strip.tiles = self._tiles + [self.plus_tile]
         self.thumb_strip.setVisible(False)
+        layout.addWidget(self.thumb_strip)
 
-        # Properties
+        layout.addSpacing(HEADING_GAP_ABOVE)
+        self.heading = QLabel("Properties")
+        self.heading.setProperty('propertiesRole', 'heading')
+        layout.addWidget(self.heading)
+        layout.addSpacing(GRID_GAP_ABOVE)
+
         grid = QGridLayout()
-        grid.setContentsMargins(0, 4, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(4)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(0)
+        grid.setVerticalSpacing(ROW_GAP)
+        grid.setColumnMinimumWidth(0, LABEL_COLUMN)
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
         self._grid = grid
 
-        self._add_row('path', "Folder or source", _ValueText())
-        self._add_row('tab', "Tab", _ValueText())
-        for name in _ROW_COLUMNS:
-            self._add_row(name, _COLUMN_LABELS[name], self._make_value_widget(name))
-
-        self.more_button = QToolButton()
-        self.more_button.setObjectName("propertiesMoreFields")
-        self.more_button.setText("More fields")
-        self.more_button.setCheckable(True)
-        self.more_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.more_button.setArrowType(Qt.ArrowType.RightArrow)
-        self.more_button.toggled.connect(self._on_more_toggled)
-        self.more_button.setVisible(False)
-        layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignLeft)
+        folder = _ValueText()
+        folder.setProperty('propertiesRole', 'path')
+        folder.set_document_margin(0)
+        self._add_row('FOLDER', "Folder", folder)
+        for key, text in (('ADDED', "Added"), ('FINISHED', "Finished"), ('SIZE', "Size"), ('SPEED', "Avg speed")):
+            self._add_row(key, text, self._plain_value())
+        self._add_row('TEMPLATE', "Template", self._menu_value(self._open_template_menu))
+        self._add_row('IMAGE_HOST', "Image host", self._menu_value(self._open_image_host_menu))
+        self._add_row('RENAMED', "Renamed", self._plain_value())
+        for name in _CUSTOM_COLUMNS:
+            editor = _InPlaceEditor()
+            editor.committed.connect(lambda text, f=name.lower(): self._commit_custom(f, text))
+            self._add_row(name, _field_label(name), editor)
+        self.more_link = link_label("")
+        self.more_link.linkActivated.connect(self._toggle_folded)
+        self._add_row('MORE', "More", self.more_link)
         layout.addStretch(1)
 
-    def _make_value_widget(self, name: str) -> QWidget:
-        if name == 'TEMPLATE':
-            combo = QComboBox()
-            combo.setProperty('propertiesRole', 'editor')
-            self._fill_templates(combo)
-            combo.activated.connect(self._on_template_activated)
-            return combo
-        if name == 'IMAGE_HOST':
-            combo = QComboBox()
-            combo.setProperty('propertiesRole', 'editor')
-            self._fill_image_hosts(combo)
-            combo.activated.connect(self._on_image_host_activated)
-            return combo
-        if name in _CUSTOM_COLUMNS:
-            edit = QLineEdit()
-            edit.setProperty('propertiesRole', 'editor')
-            field = name.lower()
-            edit.editingFinished.connect(lambda f=field: self._commit_custom(f))
-            return edit
-        return _ValueText()
+    @staticmethod
+    def _plain_value() -> QLabel:
+        label = QLabel()
+        label.setProperty('propertiesRole', 'value')
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        return label
+
+    @staticmethod
+    def _menu_value(on_click) -> _ClickLabel:
+        label = _ClickLabel()
+        label.setProperty('propertiesRole', 'editable')
+        label.setProperty('propertiesDrop', True)  # a drop-down: the QSS gives it the mockup's taller row
+        label.setWordWrap(True)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        label.clicked.connect(on_click)
+        return label
 
     def _add_row(self, key: str, label_text: str, widget: QWidget) -> None:
         label = QLabel(label_text)
         label.setProperty('propertiesRole', 'label')
-        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         row = self._grid.rowCount()
         self._grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
         self._grid.addWidget(widget, row, 1)
         self.value_widgets[key] = widget
-        self._row_widgets[key] = (label, widget)
+        self._rows[key] = (label, widget)
 
-    @staticmethod
-    def _fill_templates(combo: QComboBox) -> None:
-        try:
-            from src.utils.templates import load_templates
-            for name in load_templates().keys():
-                combo.addItem(name, name)
-        except Exception as e:
-            log(f"Could not load templates for the properties panel: {e}", level="error", category="ui")
+    def _set_row_visible(self, key: str, visible: bool) -> None:
+        for widget in self._rows[key]:
+            widget.setVisible(visible)
 
-    @staticmethod
-    def _fill_image_hosts(combo: QComboBox) -> None:
-        try:
-            from src.core.image_host_config import get_image_host_config_manager
-            for host_id, config in get_image_host_config_manager().get_enabled_hosts().items():
-                combo.addItem(config.name, host_id)
-        except Exception as e:
-            log(f"Could not load image hosts for the properties panel: {e}", level="error", category="ui")
+    def row_labels(self) -> List[str]:
+        """The labels of the rows showing, top to bottom."""
+        return [label.text() for label, _widget in self._rows.values() if not label.isHidden()]
+
+    def value_text(self, key: str) -> str:
+        """The value a row shows (a Custom or Ext row: its stored value, '' when empty)."""
+        widget = self.value_widgets[key]
+        if isinstance(widget, _ValueText):
+            return widget.value()
+        if isinstance(widget, _InPlaceEditor):
+            return widget.value
+        return widget.text()
 
     # --------------------------------------------------------------- values
 
@@ -242,48 +542,35 @@ class GalleryPropertiesPanel(QWidget):
 
         is_archive = bool(getattr(item, 'is_from_archive', False))
         source = (getattr(item, 'source_archive_path', None) if is_archive else None) or item.path
-        self.value_widgets['path'].set_value(source or "")
-        self.value_widgets['tab'].set_value(getattr(item, 'tab_name', "") or "")
+        self.value_widgets['FOLDER'].set_value(source or "")
+        self.value_widgets['ADDED'].setText(
+            format_timestamp_for_display(getattr(item, 'added_time', None))[0] or DASH)
+        finished = self._finished(item)
+        self.value_widgets['FINISHED'].setText(
+            format_timestamp_for_display(getattr(item, 'finished_time', None))[0] if finished else DASH)
+        final = float(getattr(item, 'final_kibps', 0.0) or 0.0)
+        self.value_widgets['SPEED'].setText(format_binary_rate(final, precision=1) if finished and final > 0 else DASH)
+        self.value_widgets['SIZE'].setText(self._size_text(item))
 
-        for name in _ROW_COLUMNS:
-            widget = self.value_widgets[name]
-            if name == 'TEMPLATE':
-                self._select_combo(widget, getattr(item, 'template_name', "") or "", str)
-            elif name == 'IMAGE_HOST':
-                host_id = getattr(item, 'image_host_id', "") or ""
-                self._select_combo(widget, host_id, get_display_name)
-            elif name in _CUSTOM_COLUMNS:
-                self._show_custom(name.lower(), widget, str(getattr(item, name.lower(), "") or ""))
-            else:
-                widget.set_value(self._format_value(name, item))
+        template = getattr(item, 'template_name', "") or ""
+        self.value_widgets['TEMPLATE'].setText((template or DASH) + DROP)
+        self._show_image_host(item)
+        self._show_renamed()
 
-        host_combo = self.value_widgets['IMAGE_HOST']
-        host_locked = getattr(item, 'status', "") in HOST_LOCKED_STATUSES
-        host_combo.setEnabled(not host_locked)
-        host_combo.setToolTip(HOST_LOCKED_TOOLTIP if host_locked else "")
+        for name in _CUSTOM_COLUMNS:
+            field = name.lower()
+            value = str(getattr(item, field, "") or "")
+            self._saved[field] = value
+            self.value_widgets[name].set_value(value)
 
-        self._apply_more_fields()
+        self._apply_folding()
         self._apply_sources()
         self._update_cover()
 
     def set_renamed(self, renamed: Optional[bool]) -> None:
         """Whether the gallery has been renamed on its image host; None when not known or not applicable."""
         self._renamed = renamed
-        self.value_widgets['RENAMED'].set_value(self._format_value('RENAMED', self._item))
-
-    @staticmethod
-    def _select_combo(combo: QComboBox, data: str, display) -> None:
-        """Select the entry with this data, adding it when the list lacks it (for example a disabled host)."""
-        index = combo.findData(data)
-        if index < 0 and data:
-            combo.addItem(display(data), data)
-            index = combo.count() - 1
-        combo.setCurrentIndex(index)
-
-    def _show_custom(self, field: str, edit: QLineEdit, value: str) -> None:
-        self._saved[field] = value
-        if not edit.hasFocus() and edit.text() != value:
-            edit.setText(value)
+        self._show_renamed()
 
     def _display_status(self, item) -> str:
         """The status the table shows (it waits for file hosts); the item's own status without a tracker."""
@@ -295,38 +582,48 @@ class GalleryPropertiesPanel(QWidget):
                 log(f"Could not get the display status: {e}", level="debug", category="ui")
         return getattr(item, 'status', "") or ""
 
-    def _format_value(self, name: str, item) -> str:
-        """Format a column value the way the gallery table shows it."""
-        if name == 'NAME':
-            return item.name or os.path.basename(item.path) or "Unknown"
-        if name == 'UPLOADED':
-            total = getattr(item, 'total_images', 0) or 0
-            return f"{getattr(item, 'uploaded_images', 0) or 0}/{total}" if total > 0 else ""
-        if name == 'STATUS_TEXT':
-            status = self._display_status(item)
-            return status_label(status)
-        if name == 'ADDED':
-            return format_timestamp_for_display(getattr(item, 'added_time', None))[0]
-        if name == 'FINISHED':
-            if self._display_status(item) == 'uploading':
-                return ""
-            return format_timestamp_for_display(getattr(item, 'finished_time', None))[0]
-        if name == 'SIZE':
-            size = getattr(item, 'total_size', 0) or 0
-            return format_binary_size(size, precision=2) if size > 0 else ""
-        if name == 'TRANSFER':
-            return format_transfer_text(item, precision=2)
-        if name == 'RENAMED':
-            return UNKNOWN if self._renamed is None else ("Yes" if self._renamed else "No")
-        if name == 'GALLERY_ID':
-            return getattr(item, 'gallery_id', "") or ""
-        if name == 'ONLINE_IMX':
-            status = getattr(item, 'imx_status', "") or ""
-            checked, _tooltip = format_timestamp_for_display(getattr(item, 'imx_status_checked', None))
-            return f"{status}, checked {checked}" if status and checked else status
-        if name == 'MEDIA_TYPE':
-            return (getattr(item, 'media_type', "") or "image").capitalize()
-        return ""
+    def _finished(self, item) -> bool:
+        return bool(getattr(item, 'finished_time', None)) and self._display_status(item) != 'uploading'
+
+    @staticmethod
+    def _size_text(item) -> str:
+        """'412.6 MiB · 87 images', or '<size> · video'."""
+        parts = []
+        size = getattr(item, 'total_size', 0) or 0
+        if size > 0:
+            parts.append(format_binary_size(size, precision=1))
+        if (getattr(item, 'media_type', 'image') or 'image') == 'video':
+            parts.append("video")
+        else:
+            count = getattr(item, 'total_images', 0) or 0
+            if count > 0:
+                parts.append(f"{count} image" + ("" if count == 1 else "s"))
+        return " · ".join(parts) or DASH
+
+    def _show_image_host(self, item) -> None:
+        label = self.value_widgets['IMAGE_HOST']
+        host_id = getattr(item, 'image_host_id', "") or ""
+        name = get_display_name(host_id) if host_id else DASH
+        locked = getattr(item, 'status', "") in HOST_LOCKED_STATUSES
+        # Once it can't change, it doesn't look editable: plain text, and the tooltip says why
+        label.setText(name if locked else name + DROP)
+        label.setToolTip(HOST_LOCKED_TOOLTIP if locked else "")
+        label.set_clickable(not locked)
+        role = 'plain' if locked else 'editable'
+        if label.property('propertiesRole') != role:
+            label.setProperty('propertiesRole', role)
+            repolish(label)
+
+    def _show_renamed(self) -> None:
+        """IMX galleries with a gallery ID: "Yes", or "Pending" while on the rename backlog."""
+        item = self._item
+        shown = (item is not None and self._renamed is not None
+                 and getattr(item, 'image_host_id', None) == 'imx' and bool(getattr(item, 'gallery_id', None)))
+        self._set_row_visible('RENAMED', shown)
+        if shown:
+            value = self.value_widgets['RENAMED']
+            value.setText("Yes" if self._renamed else "Pending")
+            set_status_color(value, 'online' if self._renamed else 'secondary')
 
     def _column_hidden(self, name: str) -> bool:
         """True when the table's header hides this column right now."""
@@ -338,49 +635,91 @@ class GalleryPropertiesPanel(QWidget):
             log(f"Could not read the table's column state: {e}", level="debug", category="ui")
             return False
 
-    def _apply_more_fields(self) -> None:
-        """Collapse Custom and Ext fields that are empty and whose table column is hidden."""
-        expanded = self.more_button.isChecked()
-        collapsed = 0
+    def _apply_folding(self) -> None:
+        """Fold the Custom and Ext fields that are empty and whose table column is hidden under More."""
+        folded = [name for name in _CUSTOM_COLUMNS
+                  if not self._saved.get(name.lower()) and not self.value_widgets[name].editing()
+                  and self._column_hidden(name)]
+        if not folded:
+            self._unfolded = False
         for name in _CUSTOM_COLUMNS:
-            label, edit = self._row_widgets[name]
-            empty = not edit.text() and not self._saved.get(name.lower())
-            hide = empty and self._column_hidden(name)
-            if hide:
-                collapsed += 1
-            label.setVisible(expanded or not hide)
-            edit.setVisible(expanded or not hide)
-        self.more_button.setVisible(collapsed > 0 or expanded)
+            self._set_row_visible(name, self._unfolded or name not in folded)
+        self._set_row_visible('MORE', bool(folded))
+        if folded:
+            self.more_link.setText(_fold_text(folded) + (UNFOLD if self._unfolded else DROP))
 
-    def _on_more_toggled(self, checked: bool) -> None:
-        self.more_button.setArrowType(Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow)
-        self._apply_more_fields()
+    def _toggle_folded(self, _text: str = "") -> None:
+        self._unfolded = not self._unfolded
+        self._apply_folding()
 
     # -------------------------------------------------------------- editing
 
-    def _commit_custom(self, field: str) -> None:
-        edit = self.value_widgets[field.upper()]
-        value = edit.text()
-        if value == self._saved.get(field, ""):
+    def _commit_custom(self, field: str, value: str) -> None:
+        editor = self.value_widgets[field.upper()]
+        saved = self._saved.get(field, "")
+        if value == saved:
             return
         controller = self._main_window.gallery_table_controller
         if controller.set_custom_field(self.gallery_path, field, value):
             self._saved[field] = value
+            editor.set_value(value)
         else:
-            edit.setText(self._saved.get(field, ""))
+            editor.set_value(saved)
 
-    def _on_template_activated(self, index: int) -> None:
-        combo = self.value_widgets['TEMPLATE']
-        name = combo.itemData(index)
-        if not name or name == getattr(self._item, 'template_name', None):
+    def _popup(self, label: QLabel, choices: List[Tuple[str, str]], current: str) -> Optional[str]:
+        """Show a drop-down of (data, text) choices under the label; the chosen data, or None."""
+        menu = QMenu(self)
+        for data, text in choices:
+            action = menu.addAction(text)
+            action.setData(data)
+            action.setCheckable(True)
+            action.setChecked(data == current)
+        chosen = menu.exec(label.mapToGlobal(label.rect().bottomLeft()))
+        menu.deleteLater()
+        return chosen.data() if chosen is not None else None
+
+    def _template_choices(self) -> List[Tuple[str, str]]:
+        names: List[str] = []
+        try:
+            from src.utils.templates import load_templates
+            names = list(load_templates().keys())
+        except Exception as e:
+            log(f"Could not load templates for the properties panel: {e}", level="error", category="ui")
+        current = getattr(self._item, 'template_name', "") or ""
+        if current and current not in names:
+            names.append(current)
+        return [(name, name) for name in names]
+
+    def _image_host_choices(self) -> List[Tuple[str, str]]:
+        """The enabled image hosts, and the gallery's own even when it is disabled."""
+        host_ids: List[str] = []
+        try:
+            from src.core.image_host_config import get_image_host_config_manager
+            host_ids = list(get_image_host_config_manager().get_enabled_hosts().keys())
+        except Exception as e:
+            log(f"Could not load image hosts for the properties panel: {e}", level="error", category="ui")
+        current = getattr(self._item, 'image_host_id', "") or ""
+        if current and current not in host_ids:
+            host_ids.append(current)
+        return [(host_id, get_display_name(host_id)) for host_id in host_ids]
+
+    def _open_template_menu(self) -> None:
+        if self._item is None:
+            return
+        current = getattr(self._item, 'template_name', "") or ""
+        name = self._popup(self.value_widgets['TEMPLATE'], self._template_choices(), current)
+        if not name or name == current:
             return
         self._main_window.context_menu_helper.set_template_for_galleries([self.gallery_path], name)
         self._resync()
 
-    def _on_image_host_activated(self, index: int) -> None:
-        combo = self.value_widgets['IMAGE_HOST']
-        host_id = combo.itemData(index)
-        if not host_id or host_id == getattr(self._item, 'image_host_id', None):
+    def _open_image_host_menu(self) -> None:
+        item = self._item
+        if item is None or getattr(item, 'status', "") in HOST_LOCKED_STATUSES:
+            return
+        current = getattr(item, 'image_host_id', "") or ""
+        host_id = self._popup(self.value_widgets['IMAGE_HOST'], self._image_host_choices(), current)
+        if not host_id or host_id == current:
             return
         self._main_window.set_image_host_for_galleries([self.gallery_path], host_id)
         self._resync()
@@ -395,103 +734,113 @@ class GalleryPropertiesPanel(QWidget):
         if current is not None:
             self.refresh(current)
 
-    # ------------------------------------------------------- cover and thumbs
+    # ------------------------------------------------------- cover and strip
 
-    def set_thumbnail_sources(self, paths: List[str]) -> None:
-        """Full paths of the gallery's images, in Explorer order (GallerySnapshot.local_files)."""
+    def set_thumbnail_sources(self, paths: List[str], folder_exists: bool = True) -> None:
+        """Full paths of the gallery's images, in Explorer order (GallerySnapshot.local_files),
+        and whether its folder exists (GallerySnapshot.folder_exists, read on a pool thread)."""
         self._sources = list(paths or [])
+        self._folder_exists = bool(folder_exists)
         self._apply_sources()
         self._update_cover()
 
-    def _effective_sources(self) -> List[str]:
+    def _is_image_folder(self) -> bool:
         item = self._item
-        if item is not None and (getattr(item, 'is_from_archive', False)
-                                 or getattr(item, 'media_type', 'image') == 'video'):
+        return (item is not None and not getattr(item, 'is_from_archive', False)
+                and (getattr(item, 'media_type', 'image') or 'image') != 'video')
+
+    def _folder_missing(self) -> bool:
+        return self._is_image_folder() and not self._folder_exists
+
+    def _cover_choice(self) -> Tuple[str, Optional[str], str]:
+        """(caption word, image path or None, the text shown without an image)."""
+        item = self._item
+        if item is None:
+            return "", None, NO_PREVIEW
+        if self._folder_missing():
+            return "", None, NO_PREVIEW_FOLDER_MISSING
+        parts = [p.strip() for p in (getattr(item, 'cover_source_path', None) or "").split(";")]
+        cover = next((p for p in parts if p), "")
+        if cover:
+            return COVER_CAPTION, cover, NO_PREVIEW
+        if getattr(item, 'is_from_archive', False):
+            return "", None, NO_PREVIEW
+        if (getattr(item, 'media_type', 'image') or 'image') == 'video':
+            sheet = resolve_sheet_path(item) or None
+            return (SHEET_CAPTION if sheet else ""), sheet, NO_PREVIEW
+        if self._sources:
+            return FIRST_IMAGE_CAPTION, self._sources[0], NO_PREVIEW
+        return "", None, NO_PREVIEW
+
+    def _strip_files(self) -> List[str]:
+        """The images after the one the cover shows."""
+        if not self._is_image_folder() or self._folder_missing():
             return []
-        return self._sources
+        _word, cover, _text = self._cover_choice()
+        key = os.path.normcase(os.path.normpath(cover)) if cover else None
+        return [p for p in self._sources if os.path.normcase(os.path.normpath(p)) != key]
 
     def _apply_sources(self) -> None:
-        sources = self._effective_sources()
-        key = tuple(sources)
-        if key == self._shown_sources:
+        rest = self._strip_files()
+        if len(rest) <= STRIP_SLOTS:
+            shown, extra = rest, 0
+        else:
+            shown, extra = rest[:STRIP_SLOTS - 1], len(rest) - (STRIP_SLOTS - 1)
+        key = (tuple(shown), extra)
+        if key == self._shown_strip:
             return
-        self._shown_sources = key
-        self._rebuild_thumbs(sources)
-
-    def _rebuild_thumbs(self, sources: List[str]) -> None:
+        self._shown_strip = key
         self._gens['thumbs'] += 1
-        for label in self._thumb_labels:
-            self._targets.pop(self._thumb_key(label), None)
-            self.thumb_layout.removeWidget(label)
-            label.deleteLater()
-        self._thumb_labels = []
-        if self.plus_tile is not None:
-            self.thumb_layout.removeWidget(self.plus_tile)
-            self.plus_tile.deleteLater()
-            self.plus_tile = None
-
-        shown = sources[:THUMB_COUNT]
-        for i, path in enumerate(shown):
-            label = QLabel()
-            label.setProperty('propertiesRole', 'thumb')
-            label.setFixedSize(THUMB_SIZE, THUMB_SIZE)
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            label.setToolTip(path)
-            label.setObjectName(f"thumb{i}")
-            self._thumb_labels.append(label)
-            self.thumb_layout.insertWidget(self.thumb_layout.count() - 1, label)
-            self._targets[self._thumb_key(label)] = label
-            self._load('thumbs', self._thumb_key(label), path, THUMB_SIZE)
-
-        extra = len(sources) - len(shown)
-        if extra > 0:
-            tile = QPushButton(f"+{extra}")
-            tile.setProperty('propertiesRole', 'plusTile')
-            tile.setFixedSize(THUMB_SIZE, THUMB_SIZE)
-            tile.setToolTip("Show all files")
-            tile.clicked.connect(self.show_files_requested)
-            self.plus_tile = tile
-            self.thumb_layout.insertWidget(self.thumb_layout.count() - 1, tile)
-
+        for i, tile in enumerate(self._tiles):
+            path = shown[i] if i < len(shown) else None
+            tile.set_image(None)
+            tile.file_name = os.path.basename(path) if path else ""
+            tile.setToolTip(tile.file_name)
+            tile.setVisible(path is not None)
+            if path is not None:
+                self._load('thumbs', tile.objectName(), path, TILE_HEIGHT * 2)
+        self.plus_tile.setText(f"+{extra}" if extra else "")
+        self.plus_tile.setVisible(extra > 0)
         self.thumb_strip.setVisible(bool(shown))
+        self._strip_gap.changeSize(0, STRIP_GAP_ABOVE if shown else 0,
+                                   QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.layout().invalidate()
+        self.thumb_strip.relayout()
 
-    @staticmethod
-    def _thumb_key(label: QLabel) -> str:
-        return label.objectName()
-
-    def _cover_choice(self) -> tuple:
-        """(caption, path or None) for the big preview."""
-        item = self._item
-        cover = ""
-        if item is not None:
-            parts = [p.strip() for p in (getattr(item, 'cover_source_path', None) or "").split(";")]
-            cover = next((p for p in parts if p), "")
-        if cover:
-            return COVER_CAPTION, cover
-        if item is None or getattr(item, 'is_from_archive', False):
-            return FIRST_IMAGE_CAPTION, None
-        if getattr(item, 'media_type', 'image') == 'video':
-            sheet = resolve_sheet_path(item) or None
-            return (SHEET_CAPTION if sheet else FIRST_IMAGE_CAPTION), sheet
-        return FIRST_IMAGE_CAPTION, (self._sources[0] if self._sources else None)
+    def thumb_tiles(self) -> List[_RoundedImage]:
+        """The thumbnail tiles showing, left to right (not "+N")."""
+        return [t for t in self._tiles if not t.isHidden()]
 
     def _update_cover(self) -> None:
-        caption, source = self._cover_choice()
-        self.cover_caption.setText(caption)
+        word, source, empty_text = self._cover_choice()
+        self._caption_text = f"{word} · {os.path.basename(source)}" if source else ""
         if source == self._cover_source:
+            if source is None:
+                self.cover_box.setText(empty_text)
+            self._show_caption()
             return
         self._cover_source = source
         self._gens['cover'] += 1  # drops a load of the previous cover
-        self.cover_label.clear()
+        self.cover_box.set_image(None)
+        self._show_caption()
         if source is None:
-            self.cover_label.setText(NO_PREVIEW)
+            self.cover_box.setText(empty_text)
             return
-        self.cover_label.setText("")
-        self._load('cover', 'cover', source, COVER_SIZE)
+        self.cover_box.setText("")
+        self._load('cover', 'cover', source, COVER_WIDTH)
 
-    def _load(self, group: str, key: str, path: str, max_side: int) -> None:
+    def _show_caption(self) -> None:
+        """The caption sits on the image, 8 px from its bottom-left corner; no image, no caption."""
+        caption = self.cover_caption
+        caption.setText(self._caption_text)
+        caption.adjustSize()
+        caption.move(CAPTION_INSET, self.cover_box.height() - CAPTION_INSET - caption.height())
+        caption.setVisible(bool(self._caption_text) and self.cover_box.has_image())
+
+    def _load(self, group: str, key: str, path: str, side: int) -> None:
         gen = self._gens[group]
-        task = BackgroundTask(lambda: ((group, gen), key, read_scaled_image(path, max_side)))
+        side = round(side * max(1.0, self.devicePixelRatioF()))
+        task = BackgroundTask(lambda: ((group, gen), key, read_cover_image(path, side)))
         task.signals.finished.connect(self._on_image_loaded)
         self._live_signals[(group, gen, key)] = task.signals
         self._pool.start(task)
@@ -501,14 +850,14 @@ class GalleryPropertiesPanel(QWidget):
         self._live_signals.pop((group, gen, key), None)
         if gen != self._gens[group]:
             return
-        label = self._targets.get(key)
-        if label is None:
+        target = self._targets.get(key)
+        if target is None:
             return
-        if image is None or image.isNull():
-            label.setText(NO_PREVIEW if key == 'cover' else "")
-            return
-        label.setText("")
-        label.setPixmap(QPixmap.fromImage(image))
+        ok = image is not None and not image.isNull()
+        target.set_image(image if ok else None)
+        if key == 'cover':
+            self.cover_box.setText("" if ok else NO_PREVIEW)
+            self._show_caption()
 
     # ------------------------------------------------------------ lifecycle
 

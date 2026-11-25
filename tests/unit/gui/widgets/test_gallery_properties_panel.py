@@ -1,25 +1,37 @@
 #!/usr/bin/env python3
 """
-pytest-qt tests for GalleryPropertiesPanel (the Properties window's Overview left column).
+pytest-qt tests for GalleryPropertiesPanel (the Properties window's Overview left column):
+the cover, the thumbnail strip and the Properties list of the approved mockup
+(docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html).
 
 Every panel is shut down at teardown, so no test leaves image-loading tasks running.
 """
 
 import io
-from unittest.mock import Mock, create_autospec
+import os
+from types import SimpleNamespace
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
-from PyQt6.QtWidgets import QLineEdit
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from src.gui.gallery_table_controller import GalleryTableController
 from src.gui.progress_tracker import ProgressTracker
 from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
 from src.gui.widgets.gallery_properties_panel import (
-    GalleryPropertiesPanel, _ValueText, THUMB_COUNT, COVER_SIZE,
+    COVER_HEIGHT, COVER_WIDTH, GalleryPropertiesPanel, HOST_LOCKED_TOOLTIP, TILE_HEIGHT,
 )
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.storage.queue_manager import GalleryQueueItem, QueueManager
-from src.utils.format_utils import format_binary_size
+from src.utils.format_utils import format_binary_rate, format_binary_size
+from tests.visual.gallery_window_mockup_data import make_mockup_folder, mockup_item
+
+MIB = 1024 * 1024
+# The Custom/Ext columns the mockup's table shows; the rest are hidden
+_SHOWN = ('CUSTOM1', 'CUSTOM2', 'EXT1')
+_HIDEABLE = ('CUSTOM1', 'CUSTOM2', 'CUSTOM3', 'CUSTOM4', 'EXT1', 'EXT2', 'EXT3', 'EXT4')
+MOCKUP_HIDDEN = tuple(getattr(GalleryTableWidget, f'COL_{n}') for n in _HIDEABLE if n not in _SHOWN)
 
 
 def _write_jpeg(path, size=(64, 48)):
@@ -47,6 +59,21 @@ class FakeMainWindow:
         self.progress_tracker.display_status.side_effect = lambda item: item.status
 
 
+@pytest.fixture(scope="module")
+def mockup_folder(tmp_path_factory):
+    """The mockup's 87 images, made once for the module (R1)."""
+    return make_mockup_folder(str(tmp_path_factory.mktemp("mockup")))
+
+
+@pytest.fixture
+def mock_item(mockup_folder):
+    return mockup_item(mockup_folder)
+
+
+def mockup_sources(folder):
+    return [os.path.join(folder, n) for n in sorted(os.listdir(folder))]
+
+
 @pytest.fixture
 def gallery_dir(tmp_path):
     d = tmp_path / "gallery"
@@ -64,17 +91,27 @@ def item(gallery_dir):
 def make_panel(qtbot, item):
     panels = []
 
-    def _make(item_=None, hidden=(), sources=None, refresh=True):
+    def _make(item_=None, hidden=(), sources=None, refresh=True, show=False, folder_exists=True):
+        it = item_ or item
         mw = FakeMainWindow(hidden_columns=hidden)
-        panel = GalleryPropertiesPanel(mw, (item_ or item).path)
-        qtbot.addWidget(panel)
+        holder = QWidget()
+        holder.setFixedWidth(COVER_WIDTH)  # the window's 270 px left column
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        panel = GalleryPropertiesPanel(mw, it.path)
+        lay.addWidget(panel)
+        qtbot.addWidget(holder)
         panel.mw = mw
-        mw.queue_manager.get_item.return_value = item_ or item
+        panel.holder = holder
+        mw.queue_manager.get_item.return_value = it
         panels.append(panel)
         if refresh:
-            panel.refresh(item_ or item)
+            panel.refresh(it)
         if sources is not None:
-            panel.set_thumbnail_sources(sources)
+            panel.set_thumbnail_sources(sources, folder_exists=folder_exists)
+        if show:
+            holder.show()
+            qtbot.waitExposed(holder)
         return panel
 
     yield _make
@@ -82,267 +119,158 @@ def make_panel(qtbot, item):
         panel.shutdown()
 
 
-def panel_text(panel):
-    """Every value the panel shows, as one string."""
-    parts = []
-    for widget in panel.value_widgets.values():
-        if isinstance(widget, _ValueText):
-            parts.append(widget.value())
-        elif isinstance(widget, QLineEdit):
-            parts.append(widget.text())
-        else:
-            parts.append(widget.currentText())
-    return "\n".join(parts)
+@pytest.fixture
+def mockup_panel(make_panel, mock_item, mockup_folder):
+    def _make(**kw):
+        panel = make_panel(item_=mock_item, hidden=MOCKUP_HIDDEN, sources=mockup_sources(mockup_folder), **kw)
+        panel.set_renamed(True)
+        return panel
+    return _make
 
+
+@pytest.fixture
+def themed(qtbot):
+    """Apply a real theme's QSS; put the app's stylesheet and palette back afterwards."""
+    from src.gui.theme_manager import ThemeManager
+    app = QApplication.instance()
+    sheet, palette = app.styleSheet(), app.palette()
+    themes = ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                          refresh_all_status_icons=lambda: None))
+    yield themes.apply_theme
+    app.setStyleSheet(sheet)
+    app.setPalette(palette)
+
+
+def choose_from_menu(data):
+    """Patch QMenu.exec to pick the action carrying `data`."""
+    def _exec(menu, *args, **kwargs):
+        return next((a for a in menu.actions() if a.data() == data), None)
+    return patch.object(QMenu, 'exec', _exec)
+
+
+# ----------------------------------------------------------------- rows
 
 class TestRows:
-    def test_shows_hidden_column_values(self, make_panel, item):
-        item.gallery_id = '7xk2Pq'
-        item.custom1 = 'Beach, sunset'
-        panel = make_panel(hidden=(GalleryTableWidget.COL_GALLERY_ID, GalleryTableWidget.COL_CUSTOM1))
-        text = panel_text(panel)
-        assert '7xk2Pq' in text
-        assert 'Beach, sunset' in text
-        assert not panel.value_widgets['CUSTOM1'].isHidden()
+    def test_rows_and_labels_match_mockup(self, mockup_panel):
+        panel = mockup_panel()
+        assert panel.row_labels() == [
+            'Folder', 'Added', 'Finished', 'Size', 'Avg speed', 'Template',
+            'Image host', 'Renamed', 'Custom 1', 'Custom 2', 'Ext 1', 'More']
+        assert panel.more_link.text() == "Custom 3–4, Ext 2–4 ▾"
 
-    def test_shows_folder_and_tab_rows(self, make_panel, item):
+    def test_values_match_mockup(self, mockup_panel, mock_item):
+        mock_item.status = 'ready'  # the image host can still change: the ▾ shows
+        panel = mockup_panel()
+        assert panel.value_text('FOLDER') == mock_item.path
+        assert panel.value_text('ADDED') == "2026-11-20 13:55"
+        assert panel.value_text('FINISHED') == "2026-11-20 14:02"
+        assert panel.value_text('SIZE') == format_binary_size(int(412.6 * MIB), 1) + " · 87 images"
+        assert panel.value_text('SPEED') == format_binary_rate(9.8 * 1024, 1)
+        assert panel.value_text('TEMPLATE') == "Default ▾"
+        assert panel.value_text('IMAGE_HOST') == "IMX.to ▾"
+        assert panel.value_text('RENAMED') == "Yes"
+        assert panel.value_text('CUSTOM1') == "Beach, sunset"
+        assert panel.value_text('EXT1') == "tagged-ok"
+
+    def test_finished_and_speed_dash_before_finish(self, make_panel, item):
+        item.status = 'uploading'
+        item.current_kibps = 4000.0
         panel = make_panel()
-        assert panel.value_widgets['path'].value() == item.path
-        assert panel.value_widgets['tab'].value() == "Holidays"
+        assert panel.value_text('FINISHED') == "—"
+        assert panel.value_text('SPEED') == "—"
+
+    def test_finished_dash_while_display_status_is_uploading(self, make_panel, item):
+        item.status = 'completed'
+        item.finished_time = 1700000000
+        item.final_kibps = 2048.0
+        panel = make_panel(refresh=False)
+        panel.mw.progress_tracker.display_status.side_effect = lambda it: 'uploading'
+        panel.refresh(item)
+        assert panel.value_text('FINISHED') == "—"
+        assert panel.value_text('SPEED') == "—"
+
+    def test_video_size_reads_video(self, make_panel, item, monkeypatch):
+        item.media_type = 'video'
+        monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path', lambda it: "")
+        panel = make_panel()
+        assert panel.value_text('SIZE') == format_binary_size(5 * MIB, 1) + " · video"
+
+    def test_one_image_is_singular(self, make_panel, item):
+        item.total_images = 1
+        panel = make_panel()
+        assert panel.value_text('SIZE').endswith(" · 1 image")
 
     def test_archive_source_replaces_folder(self, make_panel, item):
         item.is_from_archive = True
         item.source_archive_path = "C:/archives/trip.zip"
         panel = make_panel()
-        assert panel.value_widgets['path'].value() == "C:/archives/trip.zip"
+        assert panel.value_text('FOLDER') == "C:/archives/trip.zip"
 
-    def test_rows_labelled_with_column_headers_and_formatted_like_the_table(self, make_panel):
+    def test_long_path_wraps_inside_270(self, make_panel, item, qtbot):
+        item.path = "D:\\" + "\\".join(["Summer_Trip_2026_long_folder_name"] * 4) + "\\x" * 2
+        assert len(item.path) >= 140
+        panel = make_panel(item_=item, show=True)
+        folder = panel.value_widgets['FOLDER']
+        assert panel.value_text('FOLDER') == item.path  # in full
+        assert panel.holder.width() == COVER_WIDTH  # the column did not grow
+        assert panel.width() == COVER_WIDTH
+        assert folder.geometry().right() < COVER_WIDTH
+        line = folder.fontMetrics().lineSpacing()
+        assert folder.height() >= 3 * line  # wrapped onto several lines
+
+    def test_no_old_rows(self, make_panel):
         panel = make_panel()
-        assert panel.value_widgets['SIZE'].value() == format_binary_size(5 * 1024 * 1024, precision=2)
-        assert panel.value_widgets['UPLOADED'].value() == "1/3"
-        label, _widget = panel._row_widgets['GALLERY_ID']
-        assert label.text() == 'gallery_id'
-        for excluded in ('ORDER', 'PROGRESS', 'ACTION', 'HOSTS_STATUS', 'HOSTS_ACTION', 'FORUM_POST', 'COVER'):
-            assert excluded not in panel.value_widgets
-
-    def test_long_path_is_shown_in_full(self, make_panel, item):
-        item.path = "C:/" + "very_long_folder_name_" * 12
-        panel = make_panel(item_=item)
-        assert panel.value_widgets['path'].value() == item.path
+        for gone in ('Tab', 'gallery name', 'uploaded', 'status text', 'gallery_id', 'type', 'online (imx)'):
+            assert gone not in panel.row_labels()
 
 
-class TestStatusAndRenamed:
-    def test_status_text_uses_the_tables_display_status(self, make_panel, item):
-        item.status = 'completed'
-        item.finished_time = 1700000000
-        panel = make_panel(refresh=False)
-        panel.mw.progress_tracker.display_status.side_effect = lambda it: 'hosts_incomplete'
-        panel.refresh(item)
-        assert panel.value_widgets['STATUS_TEXT'].value() == "File hosts incomplete"
-        panel.mw.progress_tracker.display_status.assert_called_with(item)
-
-    def test_finished_blank_while_display_status_is_uploading(self, make_panel, item):
-        item.status = 'completed'
-        item.finished_time = 1700000000
-        panel = make_panel(refresh=False)
-        panel.mw.progress_tracker.display_status.side_effect = lambda it: 'uploading'
-        panel.refresh(item)
-        assert panel.value_widgets['FINISHED'].value() == ""
-
-    def test_status_falls_back_to_item_status_without_tracker(self, make_panel, item):
-        item.status = 'failed'
-        panel = make_panel(refresh=False)
-        del panel.mw.progress_tracker
-        panel.refresh(item)
-        assert panel.value_widgets['STATUS_TEXT'].value() == "Failed"
-
-    @pytest.mark.parametrize("renamed, shown", [(True, "Yes"), (False, "No"), (None, "—")])
-    def test_set_renamed(self, make_panel, renamed, shown):
-        panel = make_panel()
-        panel.set_renamed(renamed)
-        assert panel.value_widgets['RENAMED'].value() == shown
-        label, _w = panel._row_widgets['RENAMED']
-        assert label.text() == 'renamed'
-
-    def test_renamed_is_unknown_until_set(self, make_panel):
-        panel = make_panel()
-        assert panel.value_widgets['RENAMED'].value() == "—"
-
-    def test_renamed_survives_refresh(self, make_panel, item):
-        panel = make_panel()
-        panel.set_renamed(True)
-        panel.refresh(item)
-        assert panel.value_widgets['RENAMED'].value() == "Yes"
-
-
-class TestMoreFields:
-    def test_empty_fields_with_hidden_columns_collapse(self, make_panel, item):
-        item.custom1 = "kept"
-        hidden = (GalleryTableWidget.COL_CUSTOM1, GalleryTableWidget.COL_CUSTOM2, GalleryTableWidget.COL_EXT1)
-        panel = make_panel(hidden=hidden)
-        assert not panel.value_widgets['CUSTOM1'].isHidden()   # has a value
-        assert panel.value_widgets['CUSTOM2'].isHidden()       # empty and hidden column
-        assert panel.value_widgets['EXT1'].isHidden()
-        assert not panel.value_widgets['CUSTOM3'].isHidden()   # empty but its column is shown
-        assert not panel.more_button.isHidden()
-
-    def test_more_fields_button_reveals_them(self, make_panel):
-        panel = make_panel(hidden=(GalleryTableWidget.COL_CUSTOM2,))
-        assert panel.value_widgets['CUSTOM2'].isHidden()
-        panel.more_button.setChecked(True)
-        assert not panel.value_widgets['CUSTOM2'].isHidden()
-
-    def test_no_button_when_nothing_collapsed(self, make_panel):
-        panel = make_panel()
-        assert panel.more_button.isHidden()
-
-
-class TestEditing:
-    def test_custom_field_edit_saves_once(self, make_panel):
-        panel = make_panel()
-        edit = panel.value_widgets['CUSTOM1']
-        edit.setText('new')
-        edit.editingFinished.emit()
-        edit.editingFinished.emit()  # focus loss after Return
-        panel.mw.gallery_table_controller.set_custom_field.assert_called_once_with(
-            panel.gallery_path, 'custom1', 'new')
-
-    def test_unchanged_custom_field_saves_nothing(self, make_panel, item):
-        item.ext2 = 'same'
-        panel = make_panel()
-        edit = panel.value_widgets['EXT2']
-        edit.editingFinished.emit()
-        panel.mw.gallery_table_controller.set_custom_field.assert_not_called()
-
-    def test_failed_save_restores_stored_value(self, make_panel):
-        panel = make_panel()
-        panel.mw.gallery_table_controller.set_custom_field.return_value = False
-        edit = panel.value_widgets['CUSTOM3']
-        edit.setText('lost')
-        edit.editingFinished.emit()
-        assert edit.text() == ''
-
-    def test_template_change_uses_helper(self, make_panel, item):
-        item.template_name = 'other'
-        panel = make_panel()
-        combo = panel.value_widgets['TEMPLATE']
-        index = combo.findData('default')
-        assert index >= 0
-        combo.activated.emit(index)
-        panel.mw.context_menu_helper.set_template_for_galleries.assert_called_once_with(
-            [panel.gallery_path], 'default')
-
-    def test_selecting_the_current_template_does_nothing(self, make_panel, item):
-        item.template_name = 'default'
-        panel = make_panel()
-        combo = panel.value_widgets['TEMPLATE']
-        combo.activated.emit(combo.findData('default'))
-        panel.mw.context_menu_helper.set_template_for_galleries.assert_not_called()
-
-    def test_image_host_change_uses_main_window(self, make_panel, item):
-        item.image_host_id = 'gone-host'  # not enabled: the combo still shows it
-        panel = make_panel()
-        combo = panel.value_widgets['IMAGE_HOST']
-        assert combo.findData('gone-host') >= 0
-        other = next(i for i in range(combo.count()) if combo.itemData(i) != 'gone-host')
-        combo.activated.emit(other)
-        panel.mw.set_image_host_for_galleries.assert_called_once_with(
-            [panel.gallery_path], combo.itemData(other))
-
-    def test_refresh_keeps_a_field_being_typed_in(self, make_panel, item, qtbot):
-        panel = make_panel()
-        panel.show()
-        edit = panel.value_widgets['CUSTOM1']
-        edit.setFocus()
-        qtbot.waitUntil(lambda: bool(edit.hasFocus()), timeout=2000)
-        edit.setText('typing')
-        item.custom1 = 'stored'
-        panel.refresh(item)
-        assert edit.text() == 'typing'
-
-
-class TestRefusedChanges:
-    """A change the app refuses must not leave the combo showing the new pick."""
-
-    def test_refused_image_host_change_reverts_the_combo(self, make_panel, item):
-        item.image_host_id = 'gone-host'
-        panel = make_panel()  # set_image_host_for_galleries is a mock: nothing is saved
-        combo = panel.value_widgets['IMAGE_HOST']
-        other = next(i for i in range(combo.count()) if combo.itemData(i) != 'gone-host')
-        combo.setCurrentIndex(other)
-        combo.activated.emit(other)
-        assert combo.currentData() == 'gone-host'
-
-    def test_refused_template_change_reverts_the_combo(self, make_panel, item):
-        item.template_name = 'other'
-        panel = make_panel()
-        combo = panel.value_widgets['TEMPLATE']
-        index = combo.findData('default')
-        combo.setCurrentIndex(index)
-        combo.activated.emit(index)
-        assert combo.currentData() == 'other'
-
-    def test_accepted_template_change_stays(self, make_panel, item):
-        item.template_name = 'other'
-        panel = make_panel()
-        panel.mw.context_menu_helper.set_template_for_galleries.side_effect = (
-            lambda paths, name: setattr(item, 'template_name', name))
-        combo = panel.value_widgets['TEMPLATE']
-        index = combo.findData('default')
-        combo.setCurrentIndex(index)
-        combo.activated.emit(index)
-        assert combo.currentData() == 'default'
-
-    @pytest.mark.parametrize("status, enabled", [
-        ("ready", True), ("queued", True), ("failed", True),
-        ("uploading", False), ("completed", False)])
-    def test_image_host_combo_locked_where_the_change_is_refused(self, make_panel, item, status, enabled):
-        item.status = status
-        panel = make_panel()
-        combo = panel.value_widgets['IMAGE_HOST']
-        assert combo.isEnabled() is enabled
-        assert (combo.toolTip() == "") is enabled
-        if not enabled:
-            assert "uploading" in combo.toolTip()
-
+# ------------------------------------------------------- cover and strip
 
 class TestCover:
-    def test_no_cover_shows_first_image_label(self, make_panel, gallery_dir):
-        img = _write_jpeg(gallery_dir / "a.jpg")
-        panel = make_panel(sources=[str(img)])
-        assert panel.cover_caption.text() == "First image"
+    def test_cover_box_and_caption(self, mockup_panel, make_panel, mockup_folder, qtbot):
+        panel = mockup_panel(show=True)
+        box, caption = panel.cover_box, panel.cover_caption
+        assert (box.width(), box.height()) == (COVER_WIDTH, COVER_HEIGHT) == (270, 170)
+        assert caption.text() == "cover · IMG_0412.jpg"
+        assert caption.parentWidget() is box
+        assert caption.isHidden()  # it sits on the image, so it waits for it
+        qtbot.waitUntil(box.has_image, timeout=5000)
+        assert caption.isVisibleTo(box)
+        assert caption.x() == 8
+        assert box.height() - caption.geometry().bottom() - 1 == 8
 
-    def test_cover_set_shows_cover_label(self, make_panel, item, gallery_dir, qtbot):
-        cover = _write_jpeg(gallery_dir / "cover.jpg")
-        other = _write_jpeg(gallery_dir / "other.jpg")
-        item.cover_source_path = f"{cover};{other}"
-        panel = make_panel(sources=[str(other)])
-        assert panel.cover_caption.text() == "Cover"
-        assert panel._cover_source == str(cover)
-        qtbot.waitUntil(lambda: panel.cover_label.pixmap() is not None
-                        and not panel.cover_label.pixmap().isNull(), timeout=5000)
+        plain = mockup_item(mockup_folder)
+        plain.cover_source_path = None
+        other = make_panel(item_=plain, sources=mockup_sources(mockup_folder))
+        assert other.cover_caption.text() == "first image · IMG_0398.jpg"
 
-    def test_first_image_loads_into_cover_and_thumbnail(self, make_panel, gallery_dir, qtbot):
-        img = _write_jpeg(gallery_dir / "a.jpg")
-        panel = make_panel(sources=[str(img)])
-        qtbot.waitUntil(lambda: panel.cover_label.pixmap() is not None
-                        and not panel.cover_label.pixmap().isNull(), timeout=5000)
-        thumb = panel._thumb_labels[0]
-        qtbot.waitUntil(lambda: thumb.pixmap() is not None and not thumb.pixmap().isNull(), timeout=5000)
-        assert max(panel.cover_label.pixmap().width(), panel.cover_label.pixmap().height()) <= COVER_SIZE
+    def test_cover_loads(self, mockup_panel, qtbot):
+        panel = mockup_panel()
+        qtbot.waitUntil(panel.cover_box.has_image, timeout=5000)
 
-    def test_missing_folder_placeholder_no_raise(self, make_panel, item, tmp_path):
+    def test_missing_folder_shows_no_preview_box(self, make_panel, item, tmp_path):
         item.path = str(tmp_path / "gone")
-        panel = make_panel(item_=item, sources=[])
-        assert panel.cover_label.text() == "No preview"
-        assert panel.cover_caption.text() == "First image"
+        item.cover_source_path = str(tmp_path / "gone" / "a.jpg")
+        panel = make_panel(item_=item, sources=[], folder_exists=False)
+        assert panel.cover_box.text() == "No preview, the folder is missing"
+        assert not panel.cover_box.has_image()
         assert panel.thumb_strip.isHidden()
+        assert panel.cover_caption.isHidden()
+        panel.holder.show()
+        # no strip, no strip gap: the heading sits 12 px under the box
+        assert panel.heading.y() - panel.cover_box.geometry().bottom() - 1 == 12
 
-    def test_archive_source_shows_placeholder(self, make_panel, item, gallery_dir):
+    def test_archive_source_shows_no_preview(self, make_panel, item, gallery_dir):
         item.is_from_archive = True
         item.source_archive_path = "C:/a.zip"
         panel = make_panel(sources=[str(_write_jpeg(gallery_dir / "a.jpg"))])
-        assert panel.cover_label.text() == "No preview"
+        assert panel.cover_box.text() == "No preview"
+        assert panel.thumb_strip.isHidden()
+        assert panel.cover_caption.isHidden()
+
+    def test_no_images_shows_no_preview(self, make_panel):
+        panel = make_panel(sources=[])
+        assert panel.cover_box.text() == "No preview"
         assert panel.thumb_strip.isHidden()
 
     def test_video_uses_screenshot_sheet(self, make_panel, item, gallery_dir, monkeypatch):
@@ -350,31 +278,23 @@ class TestCover:
         item.media_type = 'video'
         monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path',
                             lambda it: str(sheet))
-        panel = make_panel()
+        panel = make_panel(sources=[], folder_exists=False)  # a video's path is a file, not a folder
         assert panel._cover_source == str(sheet)
-        assert panel.cover_caption.text() == "Screenshot sheet"
+        assert panel.cover_caption.text() == "screenshot sheet · sheet.jpg"
 
-    def test_video_without_sheet_keeps_first_image_caption(self, make_panel, item, monkeypatch):
+    def test_video_without_sheet_shows_no_preview(self, make_panel, item, monkeypatch):
         item.media_type = 'video'
         monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path', lambda it: "")
-        panel = make_panel()
-        assert panel.cover_label.text() == "No preview"
-        assert panel.cover_caption.text() == "First image"
-
-    def test_video_with_cover_set_says_cover(self, make_panel, item, gallery_dir, monkeypatch):
-        cover = _write_jpeg(gallery_dir / "cover.jpg")
-        item.media_type = 'video'
-        item.cover_source_path = str(cover)
-        monkeypatch.setattr('src.gui.widgets.gallery_properties_panel.resolve_sheet_path', lambda it: "x")
-        panel = make_panel()
-        assert panel.cover_caption.text() == "Cover"
+        panel = make_panel(sources=[], folder_exists=False)
+        assert panel.cover_box.text() == "No preview"
 
     def test_unreadable_image_shows_placeholder(self, make_panel, gallery_dir, qtbot):
         bad = gallery_dir / "bad.jpg"
         bad.write_bytes(b"not an image")
         panel = make_panel(sources=[str(bad)])
         qtbot.waitUntil(lambda: not panel._live_signals, timeout=5000)
-        assert panel.cover_label.text() == "No preview"
+        assert panel.cover_box.text() == "No preview"
+        assert panel.cover_caption.isHidden()
 
     def test_stale_result_is_dropped(self, make_panel, gallery_dir):
         a = _write_jpeg(gallery_dir / "a.jpg")
@@ -384,26 +304,272 @@ class TestCover:
         assert panel._cover_source == str(b)
         stale = panel._gens['cover'] - 1
         panel._on_image_loaded((('cover', stale), 'cover', None))
-        assert panel.cover_label.text() == ""  # a stale failure did not put the placeholder back
+        assert panel.cover_box.text() == ""  # a stale failure did not put the placeholder back
 
 
-class TestThumbnails:
-    def test_plus_n_tile_emits_show_files(self, make_panel, gallery_dir, qtbot):
-        paths = [str(gallery_dir / f"img_{i:02d}.jpg") for i in range(87)]
-        panel = make_panel(sources=paths)
-        assert len(panel._thumb_labels) == THUMB_COUNT == 5
+class TestStrip:
+    def test_strip_has_four_thumbs_and_plus_n(self, mockup_panel, qtbot):
+        panel = mockup_panel(show=True)
+        tiles = panel.thumb_tiles()
+        assert [t.file_name for t in tiles] == ['IMG_0398.jpg', 'IMG_0401.jpg', 'IMG_0415.jpg', 'IMG_0419.jpg']
+        assert all(t.height() == TILE_HEIGHT == 36 for t in tiles)
+        assert panel.plus_tile.isVisibleTo(panel)
         assert panel.plus_tile.text() == "+82"
-        with qtbot.waitSignal(panel.show_files_requested, timeout=1000):
-            panel.plus_tile.click()
+        # 5 equal tiles across the 270 px column, 4 px apart
+        five = tiles + [panel.plus_tile]
+        assert sum(t.width() for t in five) + 4 * 4 == COVER_WIDTH
+        assert max(t.width() for t in five) - min(t.width() for t in five) <= 1
+        assert panel.thumb_strip.y() - panel.cover_box.geometry().bottom() - 1 == 5
 
-    def test_no_tile_when_all_images_fit(self, make_panel, gallery_dir):
-        paths = [str(gallery_dir / f"img_{i}.jpg") for i in range(THUMB_COUNT)]
+        with qtbot.waitSignal(panel.show_files_requested, timeout=1000) as blocker:
+            qtbot.mouseClick(tiles[1], Qt.MouseButton.LeftButton)
+        assert blocker.args == ['IMG_0401.jpg']
+        with qtbot.waitSignal(panel.show_files_requested, timeout=1000) as blocker:
+            qtbot.mouseClick(panel.plus_tile, Qt.MouseButton.LeftButton)
+        assert blocker.args == ['']
+
+    def test_tiles_follow_the_first_image_without_a_cover(self, make_panel, mock_item, mockup_folder):
+        mock_item.cover_source_path = None
+        panel = make_panel(item_=mock_item, sources=mockup_sources(mockup_folder))
+        assert [t.file_name for t in panel.thumb_tiles()] == [
+            'IMG_0401.jpg', 'IMG_0412.jpg', 'IMG_0415.jpg', 'IMG_0419.jpg']
+        assert panel.plus_tile.text() == "+82"
+
+    def test_five_or_fewer_images_show_without_plus_n(self, make_panel, gallery_dir):
+        paths = [str(gallery_dir / f"img_{i}.jpg") for i in range(6)]  # the cover and 5 more
         panel = make_panel(sources=paths)
-        assert panel.plus_tile is None
-        assert len(panel._thumb_labels) == THUMB_COUNT
+        assert len(panel.thumb_tiles()) == 5
+        assert panel.plus_tile.isHidden()
+
+    def test_tiles_load(self, mockup_panel, qtbot):
+        panel = mockup_panel()
+        qtbot.waitUntil(lambda: all(t.has_image() for t in panel.thumb_tiles()), timeout=5000)
 
     def test_shutdown_leaves_no_tasks_running(self, make_panel, gallery_dir):
         paths = [str(_write_jpeg(gallery_dir / f"img_{i}.jpg")) for i in range(8)]
         panel = make_panel(sources=paths)
         panel.shutdown()
         assert panel._pool.activeThreadCount() == 0
+
+
+# --------------------------------------------------------------- editing
+
+class TestEditableLook:
+    def test_editable_values_are_text_not_boxes(self, mockup_panel, mock_item):
+        mock_item.status = 'ready'
+        panel = mockup_panel(show=True)
+        for key in ('TEMPLATE', 'IMAGE_HOST'):
+            label = panel.value_widgets[key]
+            assert isinstance(label, QLabel)
+            assert label.property('propertiesRole') == 'editable'
+        for key in ('CUSTOM1', 'CUSTOM2', 'EXT1'):
+            label = panel.value_widgets[key].label
+            assert isinstance(label, QLabel)
+            assert label.property('propertiesRole') == 'editable'
+        assert panel.findChildren(QComboBox) == []
+        assert not any(e.isVisible() for e in panel.findChildren(QLineEdit))
+
+    def test_empty_custom_shows_click_to_add(self, mockup_panel, themed, qtbot):
+        themed('dark')
+        panel = mockup_panel(show=True)
+        label = panel.value_widgets['CUSTOM2'].label
+        assert label.text() == "click to add"
+        label.ensurePolished()
+        QApplication.processEvents()
+        assert label.font().italic()
+        from src.gui.theme_manager import get_color_token
+        assert label.palette().color(label.foregroundRole()).name() == \
+            get_color_token('text.muted', is_dark=True).name()
+        filled = panel.value_widgets['CUSTOM1'].label
+        assert not filled.font().italic()
+
+    def test_image_host_locked_is_plain_text_with_tooltip(self, mockup_panel):
+        panel = mockup_panel()  # completed
+        label = panel.value_widgets['IMAGE_HOST']
+        assert label.property('propertiesRole') == 'plain'
+        assert label.text() == "IMX.to"
+        assert "▾" not in label.text()
+        assert label.toolTip() == HOST_LOCKED_TOOLTIP
+
+    @pytest.mark.parametrize("status, locked", [
+        ("ready", False), ("queued", False), ("failed", False), ("uploading", True), ("completed", True)])
+    def test_image_host_locked_where_the_change_is_refused(self, make_panel, item, status, locked):
+        item.status = status
+        item.image_host_id = 'imx'
+        panel = make_panel()
+        label = panel.value_widgets['IMAGE_HOST']
+        assert (label.property('propertiesRole') == 'plain') is locked
+        assert (label.toolTip() == HOST_LOCKED_TOOLTIP) is locked
+
+    def test_locked_image_host_click_opens_nothing(self, mockup_panel, qtbot):
+        panel = mockup_panel(show=True)
+        with patch.object(QMenu, 'exec') as exec_:
+            qtbot.mouseClick(panel.value_widgets['IMAGE_HOST'], Qt.MouseButton.LeftButton)
+        exec_.assert_not_called()
+
+
+class TestRenamed:
+    def test_renamed_yes_pending_hidden(self, make_panel, item):
+        item.image_host_id = 'imx'
+        item.gallery_id = '7xk2Pq'
+        panel = make_panel()
+        label, value = panel._rows['RENAMED']
+        panel.set_renamed(True)
+        assert value.text() == "Yes"
+        assert value.property('statusColor') == 'online'
+        assert not label.isHidden()
+        panel.set_renamed(False)
+        assert value.text() == "Pending"
+        assert value.property('statusColor') == 'secondary'
+        assert 'Renamed' in panel.row_labels()
+
+    @pytest.mark.parametrize("host, gallery_id, renamed", [
+        ('turbo', '7xk2Pq', True), ('imx', '', True), ('imx', '7xk2Pq', None)])
+    def test_renamed_row_hidden(self, make_panel, item, host, gallery_id, renamed):
+        item.image_host_id = host
+        item.gallery_id = gallery_id
+        panel = make_panel()
+        panel.set_renamed(renamed)
+        assert 'Renamed' not in panel.row_labels()
+
+    def test_renamed_survives_refresh(self, make_panel, item):
+        item.image_host_id = 'imx'
+        item.gallery_id = '7xk2Pq'
+        panel = make_panel()
+        panel.set_renamed(True)
+        panel.refresh(item)
+        assert panel.value_text('RENAMED') == "Yes"
+
+
+class TestCustomFields:
+    def _start_edit(self, panel, key, qtbot):
+        stack = panel.value_widgets[key]
+        qtbot.mouseClick(stack.label, Qt.MouseButton.LeftButton)
+        assert stack.currentWidget() is stack.edit
+        qtbot.waitUntil(lambda: bool(stack.edit.hasFocus()), timeout=2000)
+        return stack
+
+    def test_clicking_custom_edits_in_place_and_saves(self, mockup_panel, qtbot):
+        panel = mockup_panel(show=True)
+        set_field = panel.mw.gallery_table_controller.set_custom_field
+
+        # Enter saves
+        stack = self._start_edit(panel, 'CUSTOM1', qtbot)
+        assert stack.edit.text() == "Beach, sunset"
+        stack.edit.selectAll()
+        qtbot.keyClicks(stack.edit, "Dunes")
+        qtbot.keyClick(stack.edit, Qt.Key.Key_Return)
+        set_field.assert_called_once_with(panel.gallery_path, 'custom1', 'Dunes')
+        assert stack.currentWidget() is stack.label
+        assert stack.label.text() == "Dunes"
+
+        # Escape cancels
+        set_field.reset_mock()
+        stack = self._start_edit(panel, 'CUSTOM2', qtbot)
+        qtbot.keyClicks(stack.edit, "nope")
+        qtbot.keyClick(stack.edit, Qt.Key.Key_Escape)
+        set_field.assert_not_called()
+        assert stack.currentWidget() is stack.label
+        assert stack.label.text() == "click to add"
+
+        # Leaving the field saves
+        stack = self._start_edit(panel, 'EXT1', qtbot)
+        stack.edit.selectAll()
+        qtbot.keyClicks(stack.edit, "checked")
+        stack.edit.clearFocus()
+        qtbot.waitUntil(lambda: set_field.called, timeout=2000)
+        set_field.assert_called_once_with(panel.gallery_path, 'ext1', 'checked')
+        assert stack.currentWidget() is stack.label
+
+    def test_unchanged_custom_field_saves_nothing(self, make_panel, item, qtbot):
+        item.ext2 = 'same'
+        panel = make_panel(show=True)
+        stack = self._start_edit(panel, 'EXT2', qtbot)
+        qtbot.keyClick(stack.edit, Qt.Key.Key_Return)
+        panel.mw.gallery_table_controller.set_custom_field.assert_not_called()
+
+    def test_failed_save_restores_stored_value(self, make_panel, qtbot):
+        panel = make_panel(show=True)
+        panel.mw.gallery_table_controller.set_custom_field.return_value = False
+        stack = self._start_edit(panel, 'CUSTOM3', qtbot)
+        qtbot.keyClicks(stack.edit, "lost")
+        qtbot.keyClick(stack.edit, Qt.Key.Key_Return)
+        assert stack.label.text() == "click to add"
+
+    def test_refresh_keeps_a_field_being_typed_in(self, make_panel, item, qtbot):
+        panel = make_panel(show=True)
+        stack = self._start_edit(panel, 'CUSTOM1', qtbot)
+        qtbot.keyClicks(stack.edit, "typing")
+        item.custom1 = 'stored'
+        panel.refresh(item)
+        assert stack.currentWidget() is stack.edit
+        assert stack.edit.text() == 'typing'
+
+    def test_more_unfolds_the_folded_fields(self, mockup_panel, qtbot):
+        panel = mockup_panel(show=True)
+        assert 'Custom 3' not in panel.row_labels()
+        qtbot.mouseClick(panel.more_link, Qt.MouseButton.LeftButton)
+        labels = panel.row_labels()
+        for name in ('Custom 3', 'Custom 4', 'Ext 2', 'Ext 3', 'Ext 4'):
+            assert name in labels
+        assert labels[-1] == 'More'
+        assert panel.more_link.text() == "Custom 3–4, Ext 2–4 ▴"
+
+    def test_no_more_row_when_nothing_folded(self, make_panel):
+        panel = make_panel()
+        assert 'More' not in panel.row_labels()
+
+    def test_hidden_column_with_a_value_stays(self, make_panel, item):
+        item.custom3 = 'kept'
+        panel = make_panel(hidden=(GalleryTableWidget.COL_CUSTOM3, GalleryTableWidget.COL_CUSTOM4))
+        labels = panel.row_labels()
+        assert 'Custom 3' in labels
+        assert 'Custom 4' not in labels
+        assert panel.more_link.text() == "Custom 4 ▾"
+
+
+class TestMenus:
+    def test_template_click_opens_menu_and_saves(self, mockup_panel, qtbot):
+        panel = mockup_panel(show=True)
+        with choose_from_menu('default'):
+            qtbot.mouseClick(panel.value_widgets['TEMPLATE'], Qt.MouseButton.LeftButton)
+        panel.mw.context_menu_helper.set_template_for_galleries.assert_called_once_with(
+            [panel.gallery_path], 'default')
+
+    def test_choosing_the_current_template_does_nothing(self, make_panel, item, qtbot):
+        item.template_name = 'default'
+        panel = make_panel(show=True)
+        with choose_from_menu('default'):
+            qtbot.mouseClick(panel.value_widgets['TEMPLATE'], Qt.MouseButton.LeftButton)
+        panel.mw.context_menu_helper.set_template_for_galleries.assert_not_called()
+
+    def test_refused_template_change_shows_the_stored_one(self, make_panel, item, qtbot):
+        item.template_name = 'other'
+        panel = make_panel(show=True)  # the helper is a mock: nothing is saved
+        with choose_from_menu('default'):
+            qtbot.mouseClick(panel.value_widgets['TEMPLATE'], Qt.MouseButton.LeftButton)
+        assert panel.value_text('TEMPLATE') == "other ▾"
+
+    def test_accepted_template_change_shows(self, make_panel, item, qtbot):
+        item.template_name = 'other'
+        panel = make_panel(show=True)
+        panel.mw.context_menu_helper.set_template_for_galleries.side_effect = (
+            lambda paths, name: setattr(item, 'template_name', name))
+        with choose_from_menu('default'):
+            qtbot.mouseClick(panel.value_widgets['TEMPLATE'], Qt.MouseButton.LeftButton)
+        assert panel.value_text('TEMPLATE') == "default ▾"
+
+    def test_image_host_click_opens_menu_and_saves(self, make_panel, item, qtbot):
+        item.image_host_id = 'gone-host'  # not enabled: the menu still lists it
+        panel = make_panel(show=True)
+        with patch.object(GalleryPropertiesPanel, '_image_host_choices',
+                          return_value=[('imx', 'IMX.to'), ('gone-host', 'gone-host')]):
+            with choose_from_menu('imx'):
+                qtbot.mouseClick(panel.value_widgets['IMAGE_HOST'], Qt.MouseButton.LeftButton)
+        panel.mw.set_image_host_for_galleries.assert_called_once_with([panel.gallery_path], 'imx')
+        assert panel.value_text('IMAGE_HOST') == "gone-host ▾"  # refused (a mock): the stored one shows
+
+    def test_image_host_menu_lists_the_current_host(self, make_panel, item):
+        item.image_host_id = 'gone-host'
+        panel = make_panel()
+        assert 'gone-host' in [host_id for host_id, _name in panel._image_host_choices()]

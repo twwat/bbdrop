@@ -181,7 +181,7 @@ class GalleryPropertiesWindow(QDialog):
         left_layout = QVBoxLayout(self.left_column)
         left_layout.setContentsMargins(0, 0, 0, 0)
         self.properties_panel = GalleryPropertiesPanel(self._mw, self.gallery_path)
-        self.properties_panel.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
+        self.properties_panel.show_files_requested.connect(self._show_file)
         left_layout.addWidget(self.properties_panel)
 
         self.right_column = QWidget()
@@ -367,7 +367,7 @@ class GalleryPropertiesWindow(QDialog):
         self._snapshot = snapshot
         self._refresh_item(item)
         self._set_files_count(snapshot)
-        self.properties_panel.set_thumbnail_sources(snapshot.local_files)
+        self.properties_panel.set_thumbnail_sources(snapshot.local_files, folder_exists=snapshot.folder_exists)
         self.properties_panel.set_renamed(snapshot.renamed)
         self.journey.set_renamed(snapshot.renamed)
         self.journey.refresh(item, snapshot)
@@ -422,6 +422,12 @@ class GalleryPropertiesWindow(QDialog):
             if item is not None:
                 self._refresh_item(item)
                 self._push_files_data(item)
+
+    def _show_file(self, name: str) -> None:
+        """A thumbnail was clicked: open the Files tab with its file selected ('' for "+N": none)."""
+        self.select_tab(TAB_FILES)
+        if name:
+            self.files_panel.select_file(name)
 
     def _show_offline_images(self) -> None:
         self.select_tab(TAB_FILES)
