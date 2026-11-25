@@ -3,7 +3,7 @@ Artifact finder utility for locating gallery JSON and BBCode files by gallery ID
 """
 import os
 import glob
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 
 def find_gallery_json_by_id(gallery_id: str, gallery_path: Optional[str] = None) -> Optional[str]:
@@ -53,23 +53,17 @@ def find_gallery_json_by_id(gallery_id: str, gallery_path: Optional[str] = None)
             search_locations.append(fallback_central)
 
     # Search for files matching the pattern
-    for location in search_locations:
-        matches = find_gallery_json_in_dir(location, gallery_id)
-        if matches:
-            # Return the first match (most recent if multiple exist)
-            return matches[0]
-
-    return None
-
-
-def find_gallery_json_in_dir(directory: str, gallery_id: str) -> List[str]:
-    """Every ``*_{gallery_id}.json`` in one directory, newest first."""
-    if not directory or not gallery_id:
-        return []
     # Escape gallery_id for glob — names with brackets like [1080p.HEVC]
     # would otherwise be interpreted as character classes
-    pattern = os.path.join(directory, f"*_{glob.escape(gallery_id)}.json")
-    return sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+    escaped_id = glob.escape(gallery_id)
+    for location in search_locations:
+        pattern = os.path.join(location, f"*_{escaped_id}.json")
+        matches = glob.glob(pattern)
+        if matches:
+            # Return the first match (most recent if multiple exist)
+            return sorted(matches, key=os.path.getmtime, reverse=True)[0]
+
+    return None
 
 
 def find_gallery_bbcode(
