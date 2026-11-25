@@ -287,7 +287,7 @@ class TestOnGalleryCompleted:
             handler.on_gallery_completed("/test/gallery", results)
 
         mock_main_window.completion_worker.process_completion.assert_called_once_with(
-            "/test/gallery", results, mock_main_window
+            "/test/gallery", results
         )
 
 

@@ -5,7 +5,7 @@ This module provides classes for managing gallery artifacts (BBCode, JSON, HTML 
 after upload completion and for regenerating BBCode when templates change.
 
 Classes:
-    CompletionWorker: Background thread for post-upload artifact processing
+    CompletionWorker: Background thread for post-upload processing (auto-rename tracking)
     ArtifactHandler: Manager for BBCode regeneration and artifact operations
 
 Thread Safety:
@@ -18,7 +18,6 @@ import json
 import queue
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
-from datetime import datetime
 
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal, QObject
 from PyQt6.QtWidgets import QMessageBox
@@ -36,14 +35,9 @@ AUTO_REGEN_DEBOUNCE_MS = 2000
 class CompletionWorker(QThread):
     """Background worker thread for post-upload gallery processing.
 
-    Handles time-intensive tasks after gallery upload completes to avoid blocking
-    the main GUI thread. Processes items from a queue sequentially.
-
-    Tasks Performed:
-        - BBCode file generation from templates
-        - Gallery artifact saving (HTML, JSON, BBCode files)
-        - Unnamed gallery tracking for auto-rename feature
-        - Central storage coordination
+    Tracks unnamed galleries for the auto-rename feature, off the GUI thread.
+    The gallery's record and BBCode files are written once, by the upload
+    worker's own save; this worker doesn't write them again.
 
     Signals:
         completion_processed(str): Emitted when processing finishes (gallery path)
@@ -51,13 +45,12 @@ class CompletionWorker(QThread):
 
     Thread Safety:
         Uses Queue.Queue for thread-safe task submission from main thread.
-        All heavy I/O and file operations run in this background thread.
 
     Example:
         >>> worker = CompletionWorker(parent=self)
         >>> worker.completion_processed.connect(self.on_completion_done)
         >>> worker.start()
-        >>> worker.process_completion(path, results, gui_parent)
+        >>> worker.process_completion(path, results)
     """
 
     # Signals
@@ -73,34 +66,17 @@ class CompletionWorker(QThread):
         self.running = False
         self.completion_queue.put(None)  # Signal to exit
 
-    def process_completion(self, path: str, results: dict, gui_parent):
+    def process_completion(self, path: str, results: dict):
         """Queue a gallery completion for background processing.
 
         Args:
             path: Absolute filesystem path to the gallery folder
-            results: Upload results dict containing:
-                - gallery_id: IMX.to gallery ID
-                - gallery_name: Gallery display name
-                - images: List of uploaded image data with BBCode
-                - failed_details: List of (filename, error) tuples
-                - total_size: Total bytes uploaded
-                - avg_width/height: Image dimension statistics
-            gui_parent: Reference to BBDropGUI for queue_manager access
+            results: Upload results dict (gallery_id, gallery_name, ...)
 
         Note:
             This method returns immediately; actual processing happens in background thread.
         """
-        # Read UI settings on GUI thread to avoid widget access from worker thread
-        ui_settings = {}
-        try:
-            from src.gui.thumbnail_size_combo import selected_thumbnail_size_id
-            ui_settings['thumbnail_size'] = selected_thumbnail_size_id(gui_parent.thumbnail_size_combo)
-            ui_settings['thumbnail_format'] = gui_parent.thumbnail_format_combo.currentIndex() + 1
-        except Exception:
-            # If reading fails, worker will use safe defaults
-            pass
-
-        self.completion_queue.put((path, results, gui_parent, ui_settings))
+        self.completion_queue.put((path, results))
 
     def run(self):
         """Process completions in background thread"""
@@ -110,8 +86,8 @@ class CompletionWorker(QThread):
                 if item is None:  # Exit signal
                     break
 
-                path, results, gui_parent, ui_settings = item
-                self._process_completion_background(path, results, gui_parent, ui_settings)
+                path, results = item
+                self._process_completion_background(path, results)
                 self.completion_processed.emit(path)
 
             except queue.Empty:
@@ -119,12 +95,9 @@ class CompletionWorker(QThread):
             except Exception as e:
                 log(f"Completion processing error: {e}", level="error", category="fileio")
 
-    def _process_completion_background(self, path: str, results: dict, gui_parent, ui_settings: dict = None):
-        """Do the heavy completion processing in background thread"""
-        if ui_settings is None:
-            ui_settings = {}
+    def _process_completion_background(self, path: str, results: dict):
+        """Track the gallery for auto-rename when it is still unnamed (background thread)"""
         try:
-            # Create gallery files with new naming format
             gallery_id = results.get('gallery_id', '')
             gallery_name = results.get('gallery_name', os.path.basename(path))
 
@@ -145,91 +118,6 @@ class CompletionWorker(QThread):
             except Exception as e:
                 log(f"Error tracking gallery for rename: {e}", level="error", category="renaming")
                 raise
-
-            # Use cached template functions to avoid blocking import
-            getattr(self, '_generate_bbcode_from_template', lambda *args, **kwargs: "")
-
-            # Prepare template data (include successes; failed shown separately)
-            all_images_bbcode = ""
-            for image_data in results.get('images', []):
-                all_images_bbcode += (image_data.get('bbcode') or '') + "  "
-            failed_details = results.get('failed_details', [])
-            if failed_details:
-                failed_summary_lines = [f"[b]Failed ({len(failed_details)}):[/b]"]
-                for fname, reason in failed_details[:20]:
-                    failed_summary_lines.append(f"- {fname}: {reason}")
-                if len(failed_details) > 20:
-                    failed_summary_lines.append(f"... and {len(failed_details) - 20} more")
-                "\n" + "\n".join(failed_summary_lines)
-
-            # Calculate statistics (always, not only when failures exist)
-            queue_item = gui_parent.queue_manager.get_item(path)
-            total_size = results.get('total_size', 0) or (queue_item.total_size if queue_item and getattr(queue_item, 'total_size', 0) else 0)
-            try:
-                format_binary_size = getattr(self, '_format_binary_size', lambda size, precision=2: f"{size} B" if size else "")
-                format_binary_size(total_size, precision=1)
-            except Exception:
-                pass
-            # Get most common extension from uploaded images
-            extensions = []
-            for image_data in results.get('images', []):
-                if 'image_url' in image_data:
-                    url = image_data['image_url']
-                    if '.' in url:
-                        ext = url.split('.')[-1].upper()
-                        if ext in ['JPG', 'PNG', 'GIF', 'BMP', 'WEBP']:
-                            extensions.append(ext)
-            max(set(extensions), key=extensions.count) if extensions else "JPG"
-
-            # Get template name and custom fields from the item
-            item = gui_parent.queue_manager.get_item(path)
-            template_name = item.template_name if item else "default"
-
-            # Prepare custom fields dict
-            custom_fields = {
-                'custom1': item.custom1 if item else '',
-                'custom2': item.custom2 if item else '',
-                'custom3': item.custom3 if item else '',
-                'custom4': item.custom4 if item else '',
-                'ext1': item.ext1 if item else '',
-                'ext2': item.ext2 if item else '',
-                'ext3': item.ext3 if item else '',
-                'ext4': item.ext4 if item else ''
-            }
-
-            # Use centralized save_gallery_artifacts function
-            try:
-                from src.utils.templates import save_gallery_artifacts
-                from src.utils.paths import load_user_defaults
-                written = save_gallery_artifacts(
-                    folder_path=path,
-                    results={
-                        **results,
-                        'started_at': (
-                            datetime.fromtimestamp(queue_item.start_time).strftime('%Y-%m-%d %H:%M:%S')
-                            if queue_item and getattr(queue_item, 'start_time', None)
-                            else None
-                        ),
-                        'thumbnail_size': ui_settings.get('thumbnail_size', 1),
-                        'thumbnail_format': ui_settings.get('thumbnail_format', 1),
-                        'parallel_batch_size': load_user_defaults().get('parallel_batch_size', 4),
-                    },
-                    template_name=template_name,
-                    custom_fields=custom_fields,
-                    image_host_id=(getattr(item, 'image_host_id', '') or '') if item else '',
-                )
-                try:
-                    parts = []
-                    if written.get('central'):
-                        parts.append(f"central: {os.path.dirname(list(written['central'].values())[0])}")
-                    if written.get('uploaded'):
-                        parts.append(f"folder: {os.path.dirname(list(written['uploaded'].values())[0])}")
-                    if parts:
-                        log(f"Saved gallery files to {', '.join(parts)}", category="fileio", level="debug")
-                except Exception as e:
-                    log(f"Error logging artifact paths: {e}", level="error", category="fileio")
-            except Exception as e:
-                log(f"Artifact save error: {e}", level="error", category="fileio")
 
         except Exception as e:
             log(f"Background completion processing error: {e}", level="error", category="fileio")
@@ -468,7 +356,13 @@ class ArtifactHandler(QObject):
             'ext4': getattr(item, 'ext4', '')
         }
 
-        # Use existing save_gallery_artifacts function to regenerate with new template
+        # The DB rows hold each image's size and upload time even where the
+        # record still has 0 or nothing; the save fills those in every copy
+        db_images = self._queue_manager.store.get_uploaded_images(item.path)
+
+        # Use existing save_gallery_artifacts function to regenerate with new
+        # template. Given the loaded record, it updates each copy in place and
+        # leaves the upload's own facts as they are.
         save_gallery_artifacts(
             folder_path=gallery_path,
             results=results,
@@ -480,6 +374,8 @@ class ArtifactHandler(QObject):
                 or json_data['meta'].get('image_host', '')
                 or ''
             ),
+            existing_record=json_data,
+            db_images=db_images,
         )
 
         # Notify forum-posting hub so any tracked forum_post can be stale-flagged
@@ -552,6 +448,19 @@ class ArtifactHandler(QObject):
             timer.deleteLater()
         self._pending_regen_timers.clear()
         self._regen_executor.shutdown(wait=False, cancel_futures=True)
+
+    def queue_regeneration(self, gallery_path: str) -> None:
+        """Queue an automatic regeneration of one gallery (callable from any thread).
+
+        It runs on the regen executor, one at a time with every other automatic
+        regeneration. _auto_regen_background acts only on completed galleries,
+        honours auto_regenerate_bbcode and logs a failure.
+        """
+        try:
+            self._regen_executor.submit(self._auto_regen_background, 0, gallery_path)
+        except RuntimeError:
+            # Executor already shut down — app is tearing down, skip.
+            pass
 
     def _run_auto_regen(self, db_id: int, gallery_path: str = ""):
         """Hand the deferred regen to the background executor.

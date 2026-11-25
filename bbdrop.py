@@ -335,7 +335,9 @@ def main():
 
             # One-time background jobs (on their own daemon threads). Started here
             # and nowhere else: constructing a QueueManager must never start them.
-            window.queue_manager.start_background_jobs()
+            # The dimension backfill hands each gallery it fixed to the automatic
+            # regeneration, which writes the sizes into its record files.
+            window.queue_manager.start_background_jobs(window.artifact_handler.queue_regeneration)
 
             # Initialize file host workers AFTER GUI is loaded and displayed
             if hasattr(window, "file_host_manager") and window.file_host_manager:

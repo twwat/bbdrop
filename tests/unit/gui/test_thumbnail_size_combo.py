@@ -70,28 +70,3 @@ def test_population_does_not_emit_signals(qapp):
 def test_empty_combo_yields_default(qapp):
     combo = QComboBox()
     assert selected_thumbnail_size_id(combo) == 3
-
-
-def test_completion_worker_reads_size_id_from_real_combo(qapp):
-    """A combo showing 150x150 must hand the worker size ID 6, not position 2."""
-    from unittest.mock import Mock
-
-    from src.processing.artifact_handler import CompletionWorker
-
-    combo = QComboBox()
-    populate_thumbnail_size_combo(combo, IMX_SIZES, 6)
-    assert combo.currentText() == "150x150"
-
-    gui_parent = Mock()
-    gui_parent.thumbnail_size_combo = combo
-    gui_parent.thumbnail_format_combo = Mock()
-    gui_parent.thumbnail_format_combo.currentIndex = Mock(return_value=0)
-
-    worker = CompletionWorker()
-    try:
-        worker.process_completion("/test/gallery", {"gallery_id": "x"}, gui_parent)
-        _path, _results, _parent, ui_settings = worker.completion_queue.get(timeout=1.0)
-    finally:
-        worker.stop()
-        worker.wait(2000)
-    assert ui_settings["thumbnail_size"] == 6

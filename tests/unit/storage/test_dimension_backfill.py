@@ -1,6 +1,8 @@
 """One-time backfill of sizes in pixels, measured from the files that still exist.
 
-Every test uses tmp DBs, tmp gallery folders and tmp record directories.
+The backfill writes the DB only, then hands each gallery it changed to a
+``regenerate`` callable; regeneration rewrites the record files. Every test uses
+tmp DBs and tmp gallery folders.
 """
 
 import json
@@ -8,7 +10,7 @@ import os
 import queue
 import sqlite3
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from PIL import Image
@@ -25,13 +27,6 @@ def store(tmp_path):
     s = QueueStore(db_path=str(tmp_path / "t.db"))
     yield s
     s._executor.shutdown(wait=True)
-
-
-@pytest.fixture
-def central(tmp_path):
-    d = tmp_path / "central"
-    d.mkdir()
-    return str(d)
 
 
 def _jpg(path, size):
@@ -66,21 +61,25 @@ def _marker(store):
     return row[0] if row else None
 
 
-def _write_record(directory, name, gallery_id, images, **extra):
+def _write_record(directory, name, gallery_id, images):
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{name}_{gallery_id}.json")
-    payload = {'meta': {'gallery_id': gallery_id, 'gallery_name': name},
-               'images': images, **extra}
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-    return path, payload
+        json.dump({'meta': {'gallery_id': gallery_id, 'gallery_name': name},
+                   'images': images}, f, ensure_ascii=False, indent=2)
+    return path
+
+
+def _read_bytes(path):
+    with open(path, 'rb') as f:
+        return f.read()
 
 
 def _never_stop():
     return False
 
 
-def test_fills_zero_rows_from_file_headers(store, central, tmp_path):
+def test_fills_zero_rows_from_file_headers(store, tmp_path):
     folder = tmp_path / "gal"
     folder.mkdir()
     _jpg(folder / "a.jpg", (30, 20))
@@ -89,146 +88,92 @@ def test_fills_zero_rows_from_file_headers(store, central, tmp_path):
     _add_gallery(store, gpath, [("a.jpg", _image()), ("b.jpg", _image(5, 6)),
                                 ("c.jpg", _image())])        # c.jpg is not on disk
 
-    fixed, _ = backfill_missing_dimensions(store, [central], _never_stop)
+    fixed = backfill_missing_dimensions(store, None, _never_stop)
 
     assert fixed == 1
     assert _db_sizes(store, gpath) == {"a.jpg": (30, 20), "b.jpg": (5, 6), "c.jpg": (0, 0)}
 
 
-def test_skips_galleries_whose_folder_is_missing(store, central, tmp_path):
+def test_skips_galleries_whose_folder_is_missing(store, tmp_path):
     gpath = str(tmp_path / "gone")
     _add_gallery(store, gpath, [("a.jpg", _image()), ("b.jpg", _image())])
+    regenerate = Mock()
 
     with patch("os.path.getsize") as getsize, \
             patch.object(dimension_backfill, "read_image_size") as measure, \
             patch("PIL.Image.open") as pil_open:
-        fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
+        fixed = backfill_missing_dimensions(store, regenerate, _never_stop)
 
-    assert (fixed, records) == (0, 0)
+    assert fixed == 0
     getsize.assert_not_called()
     measure.assert_not_called()
     pil_open.assert_not_called()
+    regenerate.assert_not_called()
     assert _db_sizes(store, gpath) == {"a.jpg": (0, 0), "b.jpg": (0, 0)}
 
 
-def test_updates_both_record_copies_case_insensitively(store, central, tmp_path):
-    folder = tmp_path / "gal"
-    folder.mkdir()
-    _jpg(folder / "IMG_1.JPG", (64, 48))
-    gpath = str(folder)
-    _add_gallery(store, gpath, [("IMG_1.JPG", _image())])
-    entry = {'original_filename': 'img_1.jpg', 'width': 0, 'height': 0, 'size_bytes': 100}
-    up_path, _ = _write_record(str(folder / ".uploaded"), "Gal", "GID1", [dict(entry)])
-    ce_path, _ = _write_record(central, "Gal", "GID1", [dict(entry)])
-
-    fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
-
-    assert (fixed, records) == (1, 2)
-    for p in (up_path, ce_path):
-        with open(p, encoding='utf-8') as f:
-            img = json.load(f)['images'][0]
-        assert (img['width'], img['height']) == (64, 48)
-    assert _db_sizes(store, gpath) == {"IMG_1.JPG": (64, 48)}
-
-
-def test_record_write_is_atomic_and_minimal(store, central, tmp_path):
-    folder = tmp_path / "gal"
-    folder.mkdir()
-    _jpg(folder / "a.jpg", (30, 20))
-    _jpg(folder / "b.jpg", (11, 12))
-    gpath = str(folder)
-    _add_gallery(store, gpath, [("a.jpg", _image()), ("b.jpg", _image(7, 8))])
-    images = [
-        {'original_filename': 'a.jpg', 'width': 0, 'height': 0, 'image_url': 'ué'},
-        {'original_filename': 'b.jpg', 'width': 7, 'height': 8, 'image_url': 'v'},
-        {'original_filename': 'z.jpg', 'width': 0, 'height': 0},      # not in the DB
-    ]
-    up_dir = str(folder / ".uploaded")
-    path, original = _write_record(up_dir, "Gal", "GID1", images,
-                                   stats={'total_images': 3}, bbcode_full="café [img]")
-
-    _, records = backfill_missing_dimensions(store, [central], _never_stop)
-
-    assert records == 1
-    with open(path, encoding='utf-8') as f:
-        after = json.load(f)
-    expected = json.loads(json.dumps(original))
-    expected['images'][0]['width'] = 30
-    expected['images'][0]['height'] = 20
-    assert after == expected
-    assert os.listdir(up_dir) == [os.path.basename(path)]       # no temp file left
-
-
-def test_skips_record_changed_meanwhile(store, central, tmp_path):
-    folder = tmp_path / "gal"
-    folder.mkdir()
-    _jpg(folder / "a.jpg", (30, 20))
-    gpath = str(folder)
-    _add_gallery(store, gpath, [("a.jpg", _image())])
-    up_dir = str(folder / ".uploaded")
-    path, _ = _write_record(up_dir, "Gal", "GID1",
-                            [{'original_filename': 'a.jpg', 'width': 0, 'height': 0}])
-    real_load = json.load
-
-    def load_then_regenerate(fp, *a, **kw):
-        data = real_load(fp, *a, **kw)
-        # a template regeneration rewrites the file after we read it
-        st = os.stat(path)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
-        return data
-
-    with patch.object(dimension_backfill.json, "load", side_effect=load_then_regenerate):
-        fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
-
-    assert records == 0
-    with open(path, encoding='utf-8') as f:
-        assert json.load(f)['images'][0]['width'] == 0
-    assert os.listdir(up_dir) == [os.path.basename(path)]
-    assert fixed == 0                      # its DB rows wait, so DB and record agree
-    assert _db_sizes(store, gpath) == {"a.jpg": (0, 0)}
-    assert _marker(store) is None
-
-
-def test_failed_record_write_leaves_db_and_marker_for_retry(store, central, tmp_path):
-    paths = {}
-    for gid in ("GLOCK", "GFREE"):
-        folder = tmp_path / gid
+def test_backfill_writes_db_then_hands_over(store, tmp_path):
+    paths = []
+    records = []
+    for n in ("one", "two"):
+        folder = tmp_path / n
         folder.mkdir()
-        _jpg(folder / "a.jpg", (30, 20))
-        paths[gid] = str(folder)
-        _add_gallery(store, str(folder), [("a.jpg", _image())], gallery_id=gid, name="n")
-        entry = {'original_filename': 'a.jpg', 'width': 0, 'height': 0}
-        _write_record(str(folder / ".uploaded"), "n", gid, [dict(entry)])
-        _write_record(central, "n", gid, [dict(entry)])
+        _jpg(folder / "IMG_1.JPG", (64, 48))
+        _add_gallery(store, str(folder), [("IMG_1.JPG", _image())],
+                     gallery_id=f"G{n}", name=n)
+        paths.append(str(folder))
+        records.append(_write_record(str(folder / ".uploaded"), n, f"G{n}",
+                                     [{'original_filename': 'img_1.jpg', 'width': 0,
+                                       'height': 0}]))
+    # Nothing to measure: not handed over
+    unchanged = tmp_path / "unchanged"
+    unchanged.mkdir()
+    (unchanged / "bad.jpg").write_bytes(b"not an image")
+    _add_gallery(store, str(unchanged), [("bad.jpg", _image())], gallery_id="GU", name="u")
+    before = {p: _read_bytes(p) for p in records}
 
-    real_replace = os.replace
+    seen = {}
 
-    def locked(src, dst):
-        if "GLOCK" in os.path.basename(dst):
-            raise PermissionError("locked")
-        return real_replace(src, dst)
+    def regenerate(path):
+        seen[path] = _db_sizes(store, path)       # what the DB holds when handed over
 
-    with patch.object(dimension_backfill.os, "replace", side_effect=locked):
-        fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
+    fixed = backfill_missing_dimensions(store, Mock(side_effect=regenerate), _never_stop)
 
-    assert (fixed, records) == (1, 2)                   # only the free gallery
-    assert _db_sizes(store, paths["GLOCK"]) == {"a.jpg": (0, 0)}
-    assert _db_sizes(store, paths["GFREE"]) == {"a.jpg": (30, 20)}
-    assert _marker(store) is None
-    for d in (central, os.path.join(paths["GLOCK"], ".uploaded")):
-        assert not [f for f in os.listdir(d) if f.endswith(".tmp")]
-
-    fixed, records = backfill_missing_dimensions(store, [central], _never_stop)
-
-    assert (fixed, records) == (1, 2)                   # both copies of the locked one
-    assert _db_sizes(store, paths["GLOCK"]) == {"a.jpg": (30, 20)}
-    for d in (central, os.path.join(paths["GLOCK"], ".uploaded")):
-        with open(os.path.join(d, "n_GLOCK.json"), encoding='utf-8') as f:
-            assert json.load(f)['images'][0]['width'] == 30
+    assert fixed == 2
+    assert seen == {p: {"IMG_1.JPG": (64, 48)} for p in paths}
+    for p in paths:
+        assert _db_sizes(store, p) == {"IMG_1.JPG": (64, 48)}
+    for p, data in before.items():
+        assert _read_bytes(p) == data              # the backfill wrote no record
     assert _marker(store) == "1"
 
 
-def test_stops_when_asked_and_sets_no_marker(store, central, tmp_path):
+def test_backfill_skips_nothing_on_regen_failure(store, tmp_path):
+    paths = []
+    for n in ("one", "two", "three"):
+        folder = tmp_path / n
+        folder.mkdir()
+        _jpg(folder / "a.jpg", (30, 20))
+        _add_gallery(store, str(folder), [("a.jpg", _image())], gallery_id=f"G{n}", name=n)
+        paths.append(str(folder))
+    def fail_for_the_second(path):
+        if path == paths[1]:
+            raise OSError("locked")
+
+    regenerate = Mock(side_effect=fail_for_the_second)
+
+    with patch.object(dimension_backfill, "log") as log:
+        fixed = backfill_missing_dimensions(store, regenerate, _never_stop)
+
+    assert fixed == 3
+    assert [c.args[0] for c in regenerate.call_args_list] == paths
+    for p in paths:
+        assert _db_sizes(store, p) == {"a.jpg": (30, 20)}
+    assert _marker(store) == "1"
+    assert any("locked" in c.args[0] for c in log.call_args_list)
+
+
+def test_stops_when_asked_and_sets_no_marker(store, tmp_path):
     paths = []
     for n in ("one", "two"):
         folder = tmp_path / n
@@ -244,7 +189,7 @@ def test_stops_when_asked_and_sets_no_marker(store, central, tmp_path):
         calls["n"] += 1
         return calls["n"] > 1
 
-    fixed, _ = backfill_missing_dimensions(store, [central], stop_after_first_gallery)
+    fixed = backfill_missing_dimensions(store, None, stop_after_first_gallery)
 
     assert fixed == 1
     sizes = [_db_sizes(store, p)["a.jpg"] for p in paths]
@@ -252,7 +197,7 @@ def test_stops_when_asked_and_sets_no_marker(store, central, tmp_path):
     assert _marker(store) is None
 
 
-def test_marker_makes_second_run_noop(store, central, tmp_path):
+def test_marker_makes_second_run_noop(store, tmp_path):
     folder = tmp_path / "gal"
     folder.mkdir()
     _jpg(folder / "a.jpg", (30, 20))
@@ -260,18 +205,20 @@ def test_marker_makes_second_run_noop(store, central, tmp_path):
     gpath = str(folder)
     _add_gallery(store, gpath, [("a.jpg", _image()), ("bad.jpg", _image())])
 
-    assert backfill_missing_dimensions(store, [central], _never_stop) == (1, 0)
+    assert backfill_missing_dimensions(store, None, _never_stop) == 1
     assert _marker(store) == "1"
     assert _db_sizes(store, gpath)["bad.jpg"] == (0, 0)
 
     _jpg(folder / "bad.jpg", (9, 9))                        # would be measured by a rerun
+    regenerate = Mock()
     with patch.object(dimension_backfill, "read_image_size") as measure:
-        assert backfill_missing_dimensions(store, [central], _never_stop) == (0, 0)
+        assert backfill_missing_dimensions(store, regenerate, _never_stop) == 0
     measure.assert_not_called()
+    regenerate.assert_not_called()
     assert _db_sizes(store, gpath)["bad.jpg"] == (0, 0)
 
 
-def test_runs_in_batches_of_500(store, central, tmp_path):
+def test_runs_in_batches_of_500(store, tmp_path):
     folder = tmp_path / "gal"
     folder.mkdir()
     names = [f"i{n:04d}.jpg" for n in range(1100)]
@@ -284,12 +231,14 @@ def test_runs_in_batches_of_500(store, central, tmp_path):
         batches.append(len(sizes))
         return real_fill(gallery, sizes, *a, **kw)
 
+    regenerate = Mock()
     with patch.object(store, "fill_missing_image_sizes", side_effect=spy), \
             patch.object(dimension_backfill, "read_image_size", return_value=(4, 3)):
-        fixed, _ = backfill_missing_dimensions(store, [central], _never_stop)
+        fixed = backfill_missing_dimensions(store, regenerate, _never_stop)
 
     assert batches == [500, 500, 100]
     assert fixed == 1100
+    regenerate.assert_called_once_with(str(folder))          # once per gallery
 
 
 # ---------------------------------------------------------------- QueueManager
@@ -333,25 +282,27 @@ def test_constructor_starts_no_backfill(store):
     assert getattr(manager, "_background_thread", None) is None
 
 
-def test_start_background_jobs_runs_the_backfill_once(queue_manager, tmp_path):
+def test_start_background_jobs_runs_the_backfill_once(queue_manager):
     done = threading.Event()
     calls = []
 
-    def fake(store_arg, record_dirs, should_stop):
-        calls.append((store_arg, record_dirs, should_stop))
+    def fake(store_arg, regenerate, should_stop):
+        calls.append((store_arg, regenerate, should_stop))
         done.set()
-        return (0, 0)
+        return 0
 
-    with patch('src.storage.queue_manager.backfill_missing_dimensions', side_effect=fake), \
-            patch('src.utils.paths.get_central_storage_path', return_value=str(tmp_path)):
-        queue_manager.start_background_jobs()
-        queue_manager.start_background_jobs()           # a second call does nothing
+    def regenerate(path):
+        pass
+
+    with patch('src.storage.queue_manager.backfill_missing_dimensions', side_effect=fake):
+        queue_manager.start_background_jobs(regenerate)
+        queue_manager.start_background_jobs(regenerate)     # a second call does nothing
         assert done.wait(5)
         queue_manager._background_thread.join(timeout=5)
 
     assert len(calls) == 1
     assert calls[0][0] is queue_manager.store
-    assert calls[0][1] == [str(tmp_path)]
+    assert calls[0][1] is regenerate
     assert calls[0][2]() is False
     queue_manager._backfill_stop.set()
     assert calls[0][2]() is True

@@ -1,5 +1,6 @@
 """The record file names the image host, and its images carry no per-image gallery_id."""
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -76,3 +77,57 @@ def test_no_host_id_writes_an_empty_image_host(tmp_path):
     written = save_gallery_artifacts(str(folder), _results(), store_in_uploaded=True, store_in_central=False)
 
     assert _read(written['uploaded']['json'])['meta']['image_host'] == ''
+
+
+def _store_with_gallery(folder):
+    from src.storage.database import QueueStore
+    store = QueueStore()
+    store.bulk_upsert([{'path': str(folder), 'name': 'My Gallery', 'status': 'completed',
+                        'gallery_id': 'GAL1', 'total_images': 2, 'tab_name': 'Main'}])
+    return store
+
+
+def test_file_hosts_record_when_each_finished(tmp_path):
+    from datetime import datetime
+    folder = tmp_path / "My Gallery"
+    folder.mkdir()
+    store = _store_with_gallery(folder)
+    try:
+        finished = {'rapidgator': 1764000123, 'gofile': 1764100456}
+        for host, ts in finished.items():
+            upload_id = store.add_file_host_upload(str(folder), host, status='completed')
+            store.update_file_host_upload(upload_id, download_url=f'https://{host}/f',
+                                          finished_ts=ts)
+
+        written = save_gallery_artifacts(str(folder), _results(), store_in_uploaded=True,
+                                         store_in_central=False, image_host_id='imx')
+    finally:
+        store._executor.shutdown(wait=True)
+
+    hosts = {h['host']: h for h in _read(written['uploaded']['json'])['file_hosts']}
+    assert set(hosts) == set(finished)
+    for host, ts in finished.items():
+        assert hosts[host]['uploaded_at'] == datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def test_bbcode_mirrored_before_files(tmp_path):
+    import builtins
+    folder = tmp_path / "My Gallery"
+    folder.mkdir()
+    store = _store_with_gallery(folder)
+    real_open = builtins.open
+
+    def no_writes(file, mode='r', *args, **kwargs):
+        if 'w' in mode:
+            raise PermissionError(13, 'locked by a reader', str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    try:
+        with patch('builtins.open', side_effect=no_writes), pytest.raises(PermissionError):
+            save_gallery_artifacts(str(folder), _results(), store_in_uploaded=True,
+                                   store_in_central=True, image_host_id='imx')
+        mirrored = store.get_gallery_bbcode(str(folder))
+    finally:
+        store._executor.shutdown(wait=True)
+
+    assert 'https://imx.to/i/a' in mirrored

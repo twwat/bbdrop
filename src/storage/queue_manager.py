@@ -300,23 +300,25 @@ class QueueManager(QObject):
         self._backfill_stop = threading.Event()
         self._background_thread: Optional[threading.Thread] = None
 
-    def start_background_jobs(self):
+    def start_background_jobs(self, regenerate=None):
         """Start the one-time background jobs. Called once, from the GUI start-up
-        in bbdrop.py; a constructor must stay free of side effects."""
+        in bbdrop.py; a constructor must stay free of side effects.
+
+        regenerate(path) queues a gallery's regeneration; the dimension backfill
+        hands it each gallery whose sizes it filled in the database."""
         if self._background_thread is not None:
             return
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._backfill_stop.set)
         self._background_thread = threading.Thread(
-            target=self._run_dimension_backfill, name="dimension-backfill", daemon=True)
+            target=self._run_dimension_backfill, args=(regenerate,),
+            name="dimension-backfill", daemon=True)
         self._background_thread.start()
 
-    def _run_dimension_backfill(self):
+    def _run_dimension_backfill(self, regenerate=None):
         try:
-            from src.utils.paths import get_central_storage_path
-            backfill_missing_dimensions(
-                self.store, [get_central_storage_path()], self._backfill_stop.is_set)
+            backfill_missing_dimensions(self.store, regenerate, self._backfill_stop.is_set)
         except Exception as e:
             log(f"Dimension backfill failed: {e}", level="warning", category="database")
 

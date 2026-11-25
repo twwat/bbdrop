@@ -1,6 +1,7 @@
 """Template loading, conditional processing, and gallery artifact generation."""
 
 import os
+import copy
 import json
 import re
 from datetime import datetime
@@ -398,6 +399,24 @@ def extract_post_title(title_template: Optional[str], body_template: Optional[st
     return fallback_title
 
 
+_RECORD_TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
+_IMAGE_FACTS = ('width', 'height', 'size_bytes', 'uploaded_ts')
+
+
+def _fill_missing_image_facts(images: Optional[list], db_images: Optional[list]) -> None:
+    """Fill each record image's missing (0 or absent) width, height, size_bytes and
+    uploaded_ts from the gallery's DB rows (``QueueStore.get_uploaded_images``),
+    matching filenames case-insensitively. A real record value is never replaced."""
+    by_name = {name.lower(): row for name, row in (db_images or [])}
+    for entry in images or []:
+        row = by_name.get((entry.get('original_filename') or '').lower())
+        if not row:
+            continue
+        for key in _IMAGE_FACTS:
+            if not entry.get(key) and row.get(key):
+                entry[key] = row[key]
+
+
 def save_gallery_artifacts(
     folder_path: str,
     results: dict,
@@ -407,6 +426,8 @@ def save_gallery_artifacts(
     custom_fields: Optional[dict] = None,
     cover_bbcode: str = "",
     image_host_id: str = "",
+    existing_record: Optional[dict] = None,
+    db_images: Optional[list] = None,
 ) -> dict:
     """Save BBCode and JSON artifacts for a completed gallery.
 
@@ -418,6 +439,16 @@ def save_gallery_artifacts(
     - custom_fields: optional dict with custom1-4 and ext1-4 values
     - image_host_id: id of the image host the gallery was uploaded to (for example
       "imx"); written to meta.image_host so the record names its host on its own
+    - existing_record: the record a regeneration loaded. When given, each location's
+      record is updated in place instead of rebuilt. It starts from that location's
+      own file, or from existing_record when the file is missing or isn't valid JSON.
+      Only the BBCode, settings.template_name, meta.regenerated_at, file_hosts,
+      cover_result and the gallery's name, title and id are written, plus the values
+      still missing: images' sizes and upload times (from db_images), stats
+      dimensions while 0, meta.gallery_url and meta.image_host while empty. The
+      upload's own facts (finished_at, uploader_version, stats, failures, settings)
+      are written by the upload save only.
+    - db_images: the gallery's ``get_uploaded_images`` rows, used with existing_record
 
     Returns: dict with paths written: { 'uploaded': {'bbcode': str, 'json': str}, 'central': {...}}
     """
@@ -546,6 +577,10 @@ def save_gallery_artifacts(
                         'file_size': u.get('file_size', 0),
                         'deduped': u.get('deduped', False),
                         'part': u.get('part_number', 0) + 1,
+                        'uploaded_at': (
+                            datetime.fromtimestamp(u['finished_ts']).strftime(_RECORD_TIME_FORMAT)
+                            if u.get('finished_ts') else None
+                        ),
                     })
         except Exception as e:
             log(f"Failed to build file_hosts artifact data: {e}", level="warning", category="artifact")
@@ -725,38 +760,76 @@ def save_gallery_artifacts(
         'bbcode_full': bbcode_content,
     }
 
-    written_paths = {}
-    # Save BBCode and JSON to .uploaded
-    if store_in_uploaded:
-        with open(os.path.join(uploaded_subdir, bbcode_filename), 'w', encoding='utf-8') as f:
-            f.write(bbcode_content)
-        with open(os.path.join(uploaded_subdir, json_filename), 'w', encoding='utf-8') as jf:
-            json.dump(json_payload, jf, ensure_ascii=False, indent=2)
-        written_paths.setdefault('uploaded', {})['bbcode'] = os.path.join(uploaded_subdir, bbcode_filename)
-        written_paths.setdefault('uploaded', {})['json'] = os.path.join(uploaded_subdir, json_filename)
+    regenerated_at = datetime.now().strftime(_RECORD_TIME_FORMAT)
 
-    # Save to central location as well
-    if store_in_central:
-        central_path = get_central_storage_path()
-        os.makedirs(central_path, exist_ok=True)
-        with open(os.path.join(central_path, bbcode_filename), 'w', encoding='utf-8') as f:
-            f.write(bbcode_content)
-        with open(os.path.join(central_path, json_filename), 'w', encoding='utf-8') as jf:
-            json.dump(json_payload, jf, ensure_ascii=False, indent=2)
-        written_paths.setdefault('central', {})['bbcode'] = os.path.join(central_path, bbcode_filename)
-        written_paths.setdefault('central', {})['json'] = os.path.join(central_path, json_filename)
+    def record_for(json_path: str) -> dict:
+        """The record to write at json_path."""
+        if existing_record is None:
+            return json_payload
+        try:
+            with open(json_path, 'r', encoding='utf-8') as jf:
+                record = json.load(jf)
+            if not isinstance(record, dict):
+                raise ValueError("not a JSON object")
+        except (OSError, ValueError):
+            record = copy.deepcopy(existing_record)
+        meta = record.setdefault('meta', {})
+        stats = record.setdefault('stats', {})
+        record['bbcode_full'] = bbcode_content
+        record.setdefault('settings', {})['template_name'] = template_name
+        meta['regenerated_at'] = regenerated_at
+        record['file_hosts'] = file_hosts_data
+        record['cover_result'] = cover_results
+        meta['gallery_name'] = gallery_name
+        meta['gallery_title'] = resolved_post_title
+        meta['gallery_id'] = gallery_id
+        if not meta.get('gallery_url'):
+            meta['gallery_url'] = results.get('gallery_url', '')
+        if not meta.get('image_host'):
+            meta['image_host'] = image_host_id or ''
+        for key, value in dimensions.items():
+            if not stats.get(key):
+                stats[key] = value
+        _fill_missing_image_facts(record.get('images'), db_images)
+        return record
 
     # Mirror the rendered BBCode into the database so Ctrl-C, the BBCode
     # viewer, and any future read site can resolve content via the queue
     # item's path without filename archaeology. Also persist the resolved
     # gallery_id when the row didn't previously have one (set_gallery_bbcode
     # only updates gallery_id when the existing value is empty, so a real
-    # host-issued id is never clobbered).
+    # host-issued id is never clobbered). Written before the files, so a file
+    # that can't be written never leaves the copied BBCode stale.
     try:
         from src.storage.database import QueueStore
         QueueStore().set_gallery_bbcode(folder_path, bbcode_content, gallery_id=gallery_id)
     except Exception as e:
         log(f"Failed to persist BBCode to database for {folder_path}: {e}",
             level="warning", category="database")
+
+    written_paths = {}
+    # Save BBCode and JSON to .uploaded
+    if store_in_uploaded:
+        json_path = os.path.join(uploaded_subdir, json_filename)
+        record = record_for(json_path)
+        with open(os.path.join(uploaded_subdir, bbcode_filename), 'w', encoding='utf-8') as f:
+            f.write(bbcode_content)
+        with open(json_path, 'w', encoding='utf-8') as jf:
+            json.dump(record, jf, ensure_ascii=False, indent=2)
+        written_paths.setdefault('uploaded', {})['bbcode'] = os.path.join(uploaded_subdir, bbcode_filename)
+        written_paths.setdefault('uploaded', {})['json'] = json_path
+
+    # Save to central location as well
+    if store_in_central:
+        central_path = get_central_storage_path()
+        os.makedirs(central_path, exist_ok=True)
+        json_path = os.path.join(central_path, json_filename)
+        record = record_for(json_path)
+        with open(os.path.join(central_path, bbcode_filename), 'w', encoding='utf-8') as f:
+            f.write(bbcode_content)
+        with open(json_path, 'w', encoding='utf-8') as jf:
+            json.dump(record, jf, ensure_ascii=False, indent=2)
+        written_paths.setdefault('central', {})['bbcode'] = os.path.join(central_path, bbcode_filename)
+        written_paths.setdefault('central', {})['json'] = json_path
 
     return written_paths

@@ -1034,16 +1034,7 @@ class TestConcurrentOperations:
         worker.start()
 
         # Add item to queue
-        mock_parent = Mock()
-        mock_parent.queue_manager = Mock()
-        mock_parent.queue_manager.get_item.return_value = Mock(
-            start_time=0,
-            template_name='default',
-            custom1='', custom2='', custom3='', custom4='',
-            ext1='', ext2='', ext3='', ext4=''
-        )
-
-        worker.process_completion('/test/path', {'gallery_id': '123', 'gallery_name': 'Test'}, mock_parent)
+        worker.process_completion('/test/path', {'gallery_id': '123', 'gallery_name': 'Test'})
 
         # Wait for processing
         qtbot.wait(100)

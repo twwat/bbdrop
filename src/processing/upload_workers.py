@@ -7,6 +7,7 @@ Handles gallery uploads and completion tracking in background threads
 import os
 import time
 import threading
+from datetime import datetime
 from typing import Optional, Dict, Any, List, Tuple
 
 from PyQt6.QtCore import QThread, pyqtSignal, QMutex, QSettings
@@ -634,6 +635,13 @@ class UploadWorker(QThread):
             upload_time = (time.time() - float(item.start_time)) if item.start_time else 0
         except (TypeError, ValueError):
             upload_time = 0
+        try:
+            started_at = (
+                datetime.fromtimestamp(float(item.start_time)).strftime('%Y-%m-%d %H:%M:%S')
+                if item.start_time else None
+            )
+        except (TypeError, ValueError, OverflowError, OSError):
+            started_at = None
 
         # The sheet is a real uploaded image: its record carries size in pixels,
         # file size and upload time like any other image's
@@ -667,6 +675,7 @@ class UploadWorker(QThread):
             'min_height': meta.get('height', 0),
             'thumbnail_size': thumbnail_size,
             'thumbnail_format': thumbnail_format,
+            'started_at': started_at,
         }
 
         # Track uploaded bytes

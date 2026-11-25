@@ -314,8 +314,8 @@ class UploadLifecycleHandler(QObject):
             if getattr(final_item, 'is_from_archive', False):
                 QTimer.singleShot(0, lambda p=path: mw.archive_coordinator.service.cleanup_temp_dir(p))
 
-        # Delegate heavy file I/O to background thread immediately
-        mw.completion_worker.process_completion(path, results, mw)
+        # Auto-rename tracking, off the GUI thread
+        mw.completion_worker.process_completion(path, results)
 
         # Handle other completion work synchronously to avoid UI race conditions
         self._handle_completion_immediate(path, results)
