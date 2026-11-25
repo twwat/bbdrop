@@ -8,7 +8,8 @@ Usage:
 
 --base is a COPY of the BBDrop base folder (bbdrop.db, bbdrop.ini): it becomes
 BBDROP_BASE_PATH, and the script refuses the real ~/.bbdrop. Nothing is shown
-on screen and no network is used.
+on screen and no network is used. Every QSettings goes to a temporary INI, so the user's
+real settings are never read or written.
 
 Writes to --out:
     mockup-data-{theme}-overview.png        the window at 980 x 760, fed the mockup's data
@@ -21,8 +22,10 @@ Not collected by pytest (the name has no test_ prefix).
 
 import argparse
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -78,17 +81,50 @@ def wait_for_snapshot(app, window, timeout: float = 20.0) -> None:
         raise RuntimeError("The window never received its snapshot")
 
 
-def theme_patches(stack: ExitStack, theme: str) -> None:
-    """Make every is_dark_mode (the function and each module's own name for it) answer for `theme`."""
-    import src.gui.theme_manager as theme_manager
-    original = theme_manager.is_dark_mode
+def patch_everywhere(stack: ExitStack, name: str, original, replacement) -> None:
+    """Replace `original` by `replacement` in every loaded module that holds it under `name`.
 
-    def answer() -> bool:
-        return theme == "dark"
-
+    Modules bind `from x import name` at import, so patching the defining module is not enough.
+    """
     for module in list(sys.modules.values()):
-        if getattr(module, "is_dark_mode", None) is original:
-            stack.enter_context(patch.object(module, "is_dark_mode", answer))
+        if getattr(module, name, None) is original:
+            stack.enter_context(patch.object(module, name, replacement))
+
+
+def isolate_settings(stack: ExitStack, root: str) -> None:
+    """Send every QSettings(org, app) to an INI file under `root`, so a render never touches
+    the user's real settings (the registry on Windows).
+
+    The window, the queue and the theme code all name the app's own ("BBDropUploader",
+    "BBDropGUI") and friends explicitly, so the BBDropRenderTest application name doesn't
+    isolate them. Explicit file paths pass through unchanged.
+    """
+    from PyQt6 import QtCore
+    real = QtCore.QSettings
+
+    class RenderQSettings(real):
+        def __init__(self, *args, **kwargs):
+            if len(args) >= 2 and isinstance(args[0], str) and isinstance(args[1], real.Format):
+                super().__init__(*args, **kwargs)  # QSettings(fileName, format)
+                return
+            names = [a for a in args if isinstance(a, str)]
+            org = names[0] if names else (QtCore.QCoreApplication.organizationName() or "default")
+            app = names[1] if len(names) > 1 else (QtCore.QCoreApplication.applicationName() or org)
+            safe = lambda text: "".join(c if c.isalnum() or c in "-_." else "_" for c in text)  # noqa: E731
+            folder = os.path.join(root, safe(org))
+            os.makedirs(folder, exist_ok=True)
+            super().__init__(os.path.join(folder, f"{safe(app)}.ini"), real.Format.IniFormat)
+
+    patch_everywhere(stack, "QSettings", real, RenderQSettings)
+
+
+def theme_patches(stack: ExitStack, theme: str) -> None:
+    """Make every is_dark_mode (the function and each module's own name for it) answer for `theme`,
+    and show host logos whatever the user's 'Show host logos' setting is."""
+    import src.gui.icon_manager as icon_manager
+    import src.gui.theme_manager as theme_manager
+    patch_everywhere(stack, "is_dark_mode", theme_manager.is_dark_mode, lambda: theme == "dark")
+    patch_everywhere(stack, "should_show_host_logos", icon_manager.should_show_host_logos, lambda: True)
 
 
 def make_stub_main_window(queue_manager):
@@ -211,15 +247,31 @@ def main(argv=None) -> list:
 
     from PyQt6.QtCore import QCoreApplication
     from PyQt6.QtWidgets import QApplication
-    QCoreApplication.setOrganizationName("BBDropRenderTest")  # not the user's QSettings
+    QCoreApplication.setOrganizationName("BBDropRenderTest")
     QCoreApplication.setApplicationName("BBDropRenderTest")
     app = QApplication(sys.argv[:1])
 
+    settings_root = tempfile.mkdtemp(prefix="bbdrop-render-settings-")
+    try:
+        with ExitStack() as run:
+            # Before any src import: modules bind QSettings when they are imported
+            isolate_settings(run, settings_root)
+            return render_all(app, args)
+    finally:
+        shutil.rmtree(settings_root, ignore_errors=True)
+
+
+def render_all(app, args) -> list:
+    from PyQt6.QtCore import QDir
     from src.gui.icon_manager import init_icon_manager
     from src.gui.theme_manager import ThemeManager, get_assets_dir
     from tests.visual.gallery_window_mockup_data import (
         make_mockup_folder, mockup_item, mockup_snapshot,
     )
+
+    # What main_window.py does at start-up: the stylesheets' url(assets:...) images (FileJoker's
+    # logo, the combo, spin and check indicators) load through this search path
+    QDir.addSearchPath("assets", get_assets_dir())
 
     folder = make_mockup_folder(os.path.join(args.out, "mockup-folder"))
     item = mockup_item(folder)
@@ -250,4 +302,4 @@ def main(argv=None) -> list:
 if __name__ == "__main__":
     main()
     sys.stdout.flush()
-    os._exit(0)  # skip closeEvent and QSettings writes
+    os._exit(0)
