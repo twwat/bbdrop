@@ -160,9 +160,10 @@ def set_status_color(widget: QWidget, key: str) -> None:
 def paint_rounded_pixmap(painter: QPainter, rect: QRectF, pixmap: QPixmap, radius: float) -> None:
     """Paint a pixmap into rect with rounded, antialiased corners (QSS radius doesn't clip a pixmap).
 
-    The pixmap is drawn 1:1 in device pixels: make it rect's size times the device pixel ratio.
+    The pixmap is drawn 1:1 in device pixels: make it rect's size times the device pixel ratio, or
+    give it that ratio (setDevicePixelRatio), which the brush applies by itself.
     """
-    ratio = max(1.0, pixmap.width() / rect.width()) if rect.width() > 0 else 1.0
+    ratio = max(1.0, pixmap.deviceIndependentSize().width() / rect.width()) if rect.width() > 0 else 1.0
     brush = QBrush(pixmap)
     brush.setTransform(QTransform().translate(rect.x(), rect.y()).scale(1 / ratio, 1 / ratio))
     painter.save()

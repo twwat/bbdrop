@@ -10,6 +10,7 @@ to the Recycle Bin. The window puts its Apply / Discard strip under the toolbar
 (set_pending_strip).
 """
 
+import math
 import os
 from bisect import bisect_left
 from typing import Dict, List, Mapping, Optional, Set
@@ -19,16 +20,18 @@ from PyQt6.QtWidgets import (
     QTreeWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QApplication, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem,
 )
-from PyQt6.QtCore import QFile, QRectF, QSize, Qt, QThread, QThreadPool, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import (
+    QFile, QPointF, QRectF, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, pyqtSignal, pyqtSlot,
+)
 from PyQt6.QtGui import (
-    QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QFontMetricsF, QIcon, QImage, QImageReader,
-    QPainter, QPalette, QPixmap,
+    QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QFontMetricsF, QIcon, QImage, QImageReader,
+    QPainter, QPalette, QPixmap, QTextLayout, QTextOption,
 )
 
 from src.core.constants import IMAGE_EXTENSIONS, QUEUE_STATE_COMPLETED
 from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.gui.widgets.gallery_properties_panel import (
-    NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING, _PathText, _RoundedImage, _ValueText,
+    NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING, _PathText, _RoundedImage, _ValueText, cover_crop, read_cover_image,
 )
 from src.gui.widgets.gallery_style import (
     GLYPH_NUDGE_PROPERTY, icon_button, link_label, paint_rounded_pixmap, set_gallery_style, set_status_color,
@@ -65,6 +68,7 @@ FILES_BUTTON_SIZE = 24             # layout-v3's .ic box
 ICON_GAP = 2                       # .ic margin-left
 ROW_HEIGHT = 26 + 1                # td: a 26 px row and its 1 px divider
 CELL_PADDING = 8                   # td padding 4px 8px
+ROW_PADDING = 4
 SWATCH_SIZE = QSize(26, 18)        # .sw
 SWATCH_RADIUS = 3
 SWATCH_GAP = 7                     # .sw margin-right
@@ -89,19 +93,57 @@ _DETAIL_ROWS = (('path', "Path"), ('dims', "Dimensions"), ('size', "Size"), ('im
 def swatch_image(path: str) -> QImage:
     """The Name cell's swatch: the image scaled to cover 26 x 18 (at SWATCH_SCALE), centred and
     cropped. Runs on the scanner's thread; a null image when it can't be read."""
-    reader = QImageReader(path)
-    reader.setAutoTransform(True)
     target = SWATCH_SIZE * SWATCH_SCALE
-    size = reader.size()
-    if size.isValid():
-        reader.setScaledSize(size.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding))
-    image = reader.read()
-    if image.isNull():
-        return image
-    image = image.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                         Qt.TransformationMode.SmoothTransformation)
-    return image.copy((image.width() - target.width()) // 2, (image.height() - target.height()) // 2,
-                      target.width(), target.height())
+    image = read_cover_image(path, max(target.width(), target.height()))
+    return image if image.isNull() else cover_crop(image, target)
+
+
+FOLDER_GLYPH = "📂"
+FOLDER_GLYPH_PX = 14               # .ic font-size 14px
+FOLDER_INK_AT = (10, 7)            # where the mockup's browser puts the glyph's ink in its 24 px box
+_FOLDER_ICON: Optional[QIcon] = None
+
+
+def folder_icon() -> QIcon:
+    """📂 drawn into a 24 px box with its ink at the mockup's place (made once, on the GUI thread)."""
+    global _FOLDER_ICON
+    if _FOLDER_ICON is not None:
+        return _FOLDER_ICON
+    scale = SWATCH_SCALE  # sharp on a high-DPI screen
+    side = FILES_BUTTON_SIZE * scale
+    canvas = QImage(side * 4, side * 4, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(canvas)
+    font = QFont("Segoe UI Emoji")
+    font.setPixelSize(FOLDER_GLYPH_PX * scale)
+    painter.setFont(font)
+    painter.drawText(QPointF(side, side * 2), FOLDER_GLYPH)
+    painter.end()
+    ink = _alpha_bounds(canvas)
+    out = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(Qt.GlobalColor.transparent)
+    if ink is not None:
+        painter = QPainter(out)
+        painter.drawImage(QPointF(FOLDER_INK_AT[0] * scale - ink[0], FOLDER_INK_AT[1] * scale - ink[1]), canvas)
+        painter.end()
+    pixmap = QPixmap.fromImage(out)
+    pixmap.setDevicePixelRatio(scale)
+    _FOLDER_ICON = QIcon(pixmap)
+    return _FOLDER_ICON
+
+
+def _alpha_bounds(image: QImage) -> Optional[tuple]:
+    """(left, top) of an ARGB32 image's painted pixels, or None when nothing was painted."""
+    bits = image.constBits()
+    bits.setsize(image.sizeInBytes())
+    data = bytes(bits)
+    stride = image.bytesPerLine()
+    rows = [y for y in range(image.height()) if any(data[y * stride + 3:(y + 1) * stride:4])]
+    if not rows:
+        return None
+    left = min(next(x for x in range(image.width()) if data[y * stride + 4 * x + 3])
+               for y in rows)
+    return left, rows[0]
 
 
 class FileScanner(QThread):
@@ -208,18 +250,70 @@ class _CellDelegate(QStyledItemDelegate):
 
     QSS gives an item's text one colour, which would hide the status colours (get_online_status_colors)
     the rows set. The Name cell adds a 26 x 18 rounded swatch and 7 px before the filename, and the
-    cover's "cover" badge after it. The swatch's slot is kept while the gallery's folder is there,
-    so the names line up before the swatches arrive.
+    cover's "cover" badge after it. A filename too long for its column wraps (anywhere, when it has
+    no spaces) and the row grows to hold it; a one-line row is the mockup's 26 px and its divider.
+    The swatch's slot is kept while the gallery's folder is there, so the names line up before the
+    swatches arrive. The badge's colours are the panel's, read at each refresh (set_badge_colors).
     """
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, view: QTreeWidget):
+        super().__init__(view)
+        self._view = view
         self.show_swatches = False
+        self._badge_bg = QColor()
+        self._badge_fg = QColor()
+
+    def set_badge_colors(self, background: QColor, text: QColor) -> None:
+        self._badge_bg, self._badge_fg = QColor(background), QColor(text)
+
+    @staticmethod
+    def _badge_font(font: QFont) -> QFont:
+        badge_font = QFont(font)
+        badge_font.setStrikeOut(False)
+        badge_font.setPointSizeF(BADGE_POINT_SIZE)
+        return badge_font
+
+    def _badge_width(self, font: QFont) -> float:
+        return QFontMetricsF(self._badge_font(font)).horizontalAdvance(BADGE_TEXT) + 2 * BADGE_PADDING
+
+    def _name_width(self, index, font: QFont, cell_width: float) -> float:
+        """The width the filename wraps at: the cell less its padding, the swatch's slot and the badge."""
+        width = cell_width - 2 * CELL_PADDING
+        if self.show_swatches:
+            width -= SWATCH_SIZE.width() + SWATCH_GAP
+        if index.data(COVER_ROLE):
+            width -= QFontMetricsF(font).horizontalAdvance(" ") + BADGE_GAP + self._badge_width(font)
+        return max(1.0, width)
+
+    @staticmethod
+    def _layout(text: str, font: QFont, width: float) -> QTextLayout:
+        layout = QTextLayout(text, font)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        y = 0.0
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+        layout.endLayout()
+        return layout
 
     def sizeHint(self, option, index) -> QSize:
         hint = super().sizeHint(option, index)
-        extra = SWATCH_SIZE.width() + SWATCH_GAP if index.column() == COL_NAME else 0
-        return QSize(hint.width() + extra, ROW_HEIGHT)
+        if index.column() != COL_NAME:
+            return QSize(hint.width(), ROW_HEIGHT)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        width = self._name_width(index, opt.font, self._view.header().sectionSize(COL_NAME))
+        text_height = self._layout(opt.text, opt.font, width).boundingRect().height()
+        # td padding 4px above and below; a one-line row stays the mockup's 26 px
+        body = max(ROW_HEIGHT - 1, math.ceil(text_height) + 2 * ROW_PADDING)
+        return QSize(hint.width() + SWATCH_SIZE.width() + SWATCH_GAP, body + 1)
 
     def paint(self, painter: QPainter, option, index) -> None:
         opt = QStyleOptionViewItem(option)
@@ -230,44 +324,51 @@ class _CellDelegate(QStyledItemDelegate):
         widget = opt.widget
         style = widget.style() if widget is not None else QApplication.style()
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
-        # td padding 4px 8px: the text 8 px in, centred in the 26 px above the 1 px divider
+        # td padding 4px 8px: the text 8 px in, centred in the row above its 1 px divider
         body = QRectF(opt.rect.x() + CELL_PADDING, opt.rect.y(),
-                      opt.rect.width() - 2 * CELL_PADDING, ROW_HEIGHT - 1)
+                      opt.rect.width() - 2 * CELL_PADDING, opt.rect.height() - 1)
+        name_cell = index.column() == COL_NAME
+        color = index.data(Qt.ItemDataRole.ForegroundRole)
+        color = color.color() if color is not None else opt.palette.color(QPalette.ColorRole.Text)
 
         painter.save()
         painter.setClipRect(opt.rect)
+        if not name_cell:
+            painter.setFont(opt.font)
+            painter.setPen(color)
+            painter.drawText(body, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            painter.restore()
+            return
+
+        layout = self._layout(text, opt.font, self._name_width(index, opt.font, opt.rect.width()))
+        lines = [layout.lineAt(i) for i in range(layout.lineCount())]
+        text_height = layout.boundingRect().height()
+        top = body.y() + (body.height() - text_height) / 2
         x = body.x()
-        name_cell = index.column() == COL_NAME
-        if name_cell and self.show_swatches:
+        if self.show_swatches:
             swatch = index.data(SWATCH_ROLE)
-            box = QRectF(x, body.y() + (body.height() - SWATCH_SIZE.height()) // 2,
+            first_line = lines[0].height() if lines else text_height
+            # .sw: 18 px, its middle on the first line's (4 px below a one-line row's top)
+            box = QRectF(x, math.floor(top + (first_line - SWATCH_SIZE.height()) / 2),
                          SWATCH_SIZE.width(), SWATCH_SIZE.height())
             if isinstance(swatch, QPixmap) and not swatch.isNull():
                 paint_rounded_pixmap(painter, box, swatch, SWATCH_RADIUS)
             x += SWATCH_SIZE.width() + SWATCH_GAP
+        painter.setPen(color)
+        layout.draw(painter, QPointF(x, top))
 
-        painter.setFont(opt.font)
-        foreground = index.data(Qt.ItemDataRole.ForegroundRole)
-        painter.setPen(foreground.color() if foreground is not None
-                       else opt.palette.color(QPalette.ColorRole.Text))
-        text_rect = QRectF(x, body.y(), body.right() - x, body.height())
-        painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
-
-        if name_cell and index.data(COVER_ROLE):
-            metrics = QFontMetricsF(opt.font)
-            badge_font = QFont(opt.font)
-            badge_font.setStrikeOut(False)
-            badge_font.setPointSizeF(BADGE_POINT_SIZE)
-            badge_metrics = QFontMetricsF(badge_font)
-            left = x + metrics.horizontalAdvance(text + " ") + BADGE_GAP
-            badge = QRectF(round(left), body.y() + (body.height() - BADGE_HEIGHT) // 2,
-                           badge_metrics.horizontalAdvance(BADGE_TEXT) + 2 * BADGE_PADDING, BADGE_HEIGHT)
+        if index.data(COVER_ROLE) and lines:
+            last = lines[-1]
+            left = x + last.naturalTextWidth() + QFontMetricsF(opt.font).horizontalAdvance(" ") + BADGE_GAP
+            middle = top + last.y() + last.height() / 2
+            badge = QRectF(round(left), math.floor(middle - BADGE_HEIGHT / 2),
+                           self._badge_width(opt.font), BADGE_HEIGHT)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(get_color_token('border.light'))  # the theme's .cnt, read at each paint
+            painter.setBrush(self._badge_bg)
             painter.drawRoundedRect(badge, BADGE_HEIGHT / 2, BADGE_HEIGHT / 2)
-            painter.setFont(badge_font)
-            painter.setPen(get_color_token('text.secondary'))
+            painter.setFont(self._badge_font(opt.font))
+            painter.setPen(self._badge_fg)
             painter.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), BADGE_TEXT)
         painter.restore()
 
@@ -315,6 +416,7 @@ class GalleryFilesPanel(QWidget):
         self._last_pending = False
         self._last_pending_text = ""
         self._colors = get_online_status_colors()
+        self._secondary = get_color_token('text.secondary')
 
         self._preview_pool = QThreadPool(self)
         self._preview_pool.setMaxThreadCount(1)
@@ -322,8 +424,16 @@ class GalleryFilesPanel(QWidget):
         self._preview_signals = None  # keeps the running task's signals alive
 
         self.setup_ui()
+        self._read_colors()
 
     # ----------------------------------------------------------------- UI
+
+    def _read_colors(self) -> None:
+        """The colours the rows and the cover badge paint with, read once per refresh (reading a
+        theme token asks the settings which theme is on, too slow for every paint)."""
+        self._colors = get_online_status_colors()
+        self._secondary = get_color_token('text.secondary')
+        self._cell_delegate.set_badge_colors(get_color_token('border.light'), self._secondary)
 
     @property
     def _is_completed(self) -> bool:
@@ -423,7 +533,13 @@ class GalleryFilesPanel(QWidget):
         self.file_list.setRootIsDecorated(False)
         self.file_list.setIndentation(0)
         self.file_list.setAlternatingRowColors(False)
-        self.file_list.setUniformRowHeights(True)
+        # A long filename wraps, so a row is as tall as its name: no uniform heights, and the rows are
+        # laid out again when the Name column's width changes
+        self.file_list.setUniformRowHeights(False)
+        self._relayout_timer = QTimer(self)
+        self._relayout_timer.setSingleShot(True)
+        self._relayout_timer.setInterval(0)
+        self._relayout_timer.timeout.connect(self.file_list.doItemsLayout)
         self.file_list.setTextElideMode(Qt.TextElideMode.ElideNone)  # values show in full, never "…"
         self.file_list.setFrameShape(QTreeWidget.Shape.NoFrame)
         self._cell_delegate = _CellDelegate(self.file_list)
@@ -441,7 +557,12 @@ class GalleryFilesPanel(QWidget):
                 header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
                 header.resizeSection(col, width)
             header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            header.sectionResized.connect(self._on_section_resized)
         return self.file_list
+
+    def _on_section_resized(self, index: int, _old: int, _new: int) -> None:
+        if index == COL_NAME:
+            self._relayout_timer.start()
 
     def _build_details_pane(self) -> QWidget:
         """The mockup's right column: preview, filename, the Path ... Thumbnail grid, then the buttons."""
@@ -511,12 +632,15 @@ class GalleryFilesPanel(QWidget):
         self.copy_link_btn.clicked.connect(self._copy_link)
         self.open_btn = icon_button("↗", "Open")
         self.open_btn.clicked.connect(self._open_file)
-        self.show_folder_btn = icon_button("📂", "Show in folder")
+        # An icon, not a glyph: Qt greys a disabled icon (an emoji keeps its colours) and places it
+        # at the mockup's pixel without padding, which would make Qt elide the glyph
+        self.show_folder_btn = icon_button("", "Show in folder")
+        self.show_folder_btn.setIcon(folder_icon())
+        self.show_folder_btn.setIconSize(QSize(FILES_BUTTON_SIZE, FILES_BUTTON_SIZE))
         self.show_folder_btn.clicked.connect(self._show_in_folder)
         actions.addWidget(self.cover_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         # layout-v3's 24 px glyph boxes, each glyph where the mockup's browser sets it (the theme QSS
-        # pads by glyphNudge): ⧉ centred, ↗ 2 px right of centre. 📂 stays centred, 4 px left of the
-        # mockup's: any padding in its box makes Qt elide it
+        # pads by glyphNudge): ⧉ centred, ↗ 2 px right of centre; 📂 is drawn in its icon
         for btn, nudge in ((self.copy_link_btn, None), (self.open_btn, 'filesArrow'),
                            (self.show_folder_btn, None)):
             btn.setFixedSize(FILES_BUTTON_SIZE, FILES_BUTTON_SIZE)
@@ -560,7 +684,7 @@ class GalleryFilesPanel(QWidget):
         self._sizes.clear()
         self._dims.clear()
         self.gallery_item = self.queue_manager.get_item(self.gallery_path)
-        self._colors = get_online_status_colors()
+        self._read_colors()
         self.notice_label.setVisible(False)
         self._folder_ok = False
         self._folder_missing = False
@@ -638,9 +762,10 @@ class GalleryFilesPanel(QWidget):
         self._halt_scanning()
         self._folder_missing = True
         self._folder_ok = False
-        self._cell_delegate.show_swatches = False
+        self._cell_delegate.show_swatches = False  # the names get the swatch's slot back
         for item in self._rows.values():
             item.setData(COL_NAME, SWATCH_ROLE, None)
+        self._relayout_timer.start()
         self._list_recorded_images()
         self._refresh_all_rows()
         self.on_selection_changed()
@@ -657,7 +782,8 @@ class GalleryFilesPanel(QWidget):
         once every file's size is known.
         """
         if self._folder_missing:
-            text = f"Folder missing: {self.gallery_path}"
+            # Native separators (many galleries are stored as C:/...); normpath is string work only
+            text = f"Folder missing: {os.path.normpath(self.gallery_path)}"
             count = len(self._image_links)
             if count:
                 noun = "image" if count == 1 else "images"
@@ -949,7 +1075,7 @@ class GalleryFilesPanel(QWidget):
     def _set_foreground(self, item: QTreeWidgetItem, col: int, color_key: Optional[str]) -> None:
         """A status colour (get_online_status_colors) or text.secondary; None leaves the QSS colour."""
         if color_key == 'secondary':
-            item.setForeground(col, get_color_token('text.secondary'))
+            item.setForeground(col, self._secondary)
         elif color_key:
             item.setForeground(col, self._colors[color_key])
         else:
@@ -966,7 +1092,7 @@ class GalleryFilesPanel(QWidget):
         self._dims.pop(filename, None)
 
     def _refresh_all_rows(self) -> None:
-        self._colors = get_online_status_colors()
+        self._read_colors()
         for filename in list(self._rows):
             self._update_row(filename)
         self.update_button_states()
@@ -1397,7 +1523,7 @@ class GalleryFilesPanel(QWidget):
             if upload_status == 'failed':
                 problem = upload_error or "The upload failed"
         values = {
-            'path': self._path_for(filename),
+            'path': os.path.normpath(self._path_for(filename)),  # shown with native separators
             'dims': f"{dims[0]} × {dims[1]}" if dims else "",
             'size': format_binary_size(size_bytes, 1) if size_bytes is not None else "",
             'image': data.get('image_url') or "",

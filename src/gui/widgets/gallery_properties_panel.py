@@ -173,6 +173,14 @@ def read_cover_image(path: str, side: int) -> QImage:
     return reader.read()
 
 
+def cover_crop(image: QImage, size: QSize) -> QImage:
+    """The image scaled to cover size, centred and cropped to it (safe on a pool thread)."""
+    scaled = image.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                          Qt.TransformationMode.SmoothTransformation)
+    return scaled.copy((scaled.width() - size.width()) // 2, (scaled.height() - size.height()) // 2,
+                       size.width(), size.height())
+
+
 class _ValueText(QTextEdit):
     """A read-only value that wraps anywhere, can be selected and always shows in full."""
 
@@ -356,11 +364,7 @@ class _RoundedImage(_ClickLabel):
     def _scaled(self, target: QRectF, ratio: float) -> QPixmap:
         size = QSize(max(1, round(target.width() * ratio)), max(1, round(target.height() * ratio)))
         if self._cache is None or self._cache.size() != size:
-            image = self._image.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                       Qt.TransformationMode.SmoothTransformation)
-            x = (image.width() - size.width()) // 2
-            y = (image.height() - size.height()) // 2
-            self._cache = QPixmap.fromImage(image.copy(x, y, size.width(), size.height()))
+            self._cache = QPixmap.fromImage(cover_crop(self._image, size))
         return self._cache
 
     def paintEvent(self, event) -> None:

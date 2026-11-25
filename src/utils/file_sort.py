@@ -41,4 +41,8 @@ def explorer_sort_key() -> Callable[[str], object]:
 
 def explorer_sort(names: List[str]) -> List[str]:
     """Windows Explorer (StrCmpLogicalW) ordering; fallback to natural sort on non-Windows."""
-    return sorted(names, key=explorer_sort_key())
+    try:
+        return sorted(names, key=explorer_sort_key())
+    except Exception as e:
+        log(f"Explorer sort failed, using natural sort: {e}", level="debug", category="engine")
+        return sorted(names, key=natural_sort_key)

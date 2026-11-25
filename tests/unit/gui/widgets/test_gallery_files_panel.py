@@ -17,7 +17,7 @@ import pytest
 from PyQt6.QtWidgets import (
     QApplication, QMessageBox, QFileDialog, QProgressDialog, QWidget,
 )
-from PyQt6.QtCore import Qt, QMimeData, QUrl, QFile
+from PyQt6.QtCore import Qt, QMimeData, QRectF, QUrl, QFile
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 from PyQt6.QtTest import QTest
 
@@ -1298,8 +1298,9 @@ class TestFilesTabLayout:
         assert panel.detail_labels() == ["Path", "Dimensions", "Size", "Image", "Thumbnail"]
         assert panel.detail_value("Path") == str(temp_gallery_dir / "image_0.jpg")
         assert panel.detail_value("Image") == 'https://imx.to/i/aaa'
-        assert [panel.cover_btn.text(), panel.copy_link_btn.text(), panel.open_btn.text(),
-                panel.show_folder_btn.text()] == ["Set as cover", "⧉", "↗", "📂"]
+        assert [panel.cover_btn.text(), panel.copy_link_btn.text(), panel.open_btn.text()] == \
+            ["Set as cover", "⧉", "↗"]
+        assert not panel.show_folder_btn.icon().isNull()  # 📂, drawn as an icon
         assert panel.cover_btn.property('galleryStyle') == 'b'
         assert [b.toolTip() for b in (panel.copy_link_btn, panel.open_btn, panel.show_folder_btn)] == \
             ["Copy image link", "Open", "Show in folder"]
@@ -1351,6 +1352,103 @@ class TestFilesTabLayout:
         panel.set_pending_strip(strip)
         layout = panel.layout()
         assert layout.indexOf(strip) == layout.indexOf(panel.toolbar) + 1
+
+
+class TestReviewFixes:
+    """Task 10 review, fix round 1."""
+
+    def test_swatch_is_drawn_once_not_tiled(self, make_panel):
+        """A swatch read at twice its size (device pixel ratio 2) fills its 26 x 18 box once."""
+        from PyQt6.QtGui import QColor, QImage, QPainter
+        from src.gui.widgets.gallery_style import paint_rounded_pixmap
+        panel = make_panel()
+        source = QImage(52, 36, QImage.Format.Format_RGB32)
+        source.fill(QColor('#ff0000'))
+        painter = QPainter(source)
+        painter.fillRect(26, 0, 26, 36, QColor('#0000ff'))  # right half blue
+        painter.end()
+        panel._on_file_swatch("image_0.jpg", source)
+        swatch = row(panel, "image_0.jpg").data(COL_NAME, SWATCH_ROLE)
+        for ratio in (1, 2):
+            target = QImage(26 * ratio, 18 * ratio, QImage.Format.Format_RGB32)
+            target.setDevicePixelRatio(ratio)
+            target.fill(QColor('#ffffff'))
+            painter = QPainter(target)
+            paint_rounded_pixmap(painter, QRectF(0, 0, 26, 18), swatch, 3)
+            painter.end()
+            sample = lambda x, y: target.pixelColor(x * ratio, y * ratio).name()  # noqa: E731
+            # Tiled 2 x 2, x 10 would be the first tile's blue half and x 16 the second tile's red
+            assert sample(4, 9) == sample(10, 9) == '#ff0000', ratio
+            assert sample(16, 9) == sample(22, 9) == '#0000ff', ratio
+
+    def test_paths_show_native_separators(self, make_panel, tmp_path, gallery_item):
+        """877 galleries store "/" paths: the Path value and the missing-folder summary show "\\"."""
+        gallery = tmp_path / "slashed"
+        gallery.mkdir()
+        _write_jpeg(gallery / "a.jpg")
+        forward = str(gallery).replace('\\', '/')
+        gallery_item.path = forward
+        panel = make_panel(path=forward)
+        select(panel, "a.jpg")
+        assert panel.detail_value("Path") == os.path.normpath(os.path.join(forward, "a.jpg"))
+        assert panel._path_for("a.jpg") == os.path.join(forward, "a.jpg")  # the file is read as stored
+
+        gone = str(tmp_path / "gone").replace('\\', '/')
+        gallery_item.path = gone
+        moved = make_panel(path=gone)
+        assert moved.summary_text() == f"Folder missing: {os.path.normpath(gone)}"
+        if os.sep == '\\':
+            assert '/' not in moved.summary_text()
+
+    def test_long_names_wrap_and_rows_grow(self, qtbot, make_panel, tmp_path, gallery_item):
+        gallery = tmp_path / "long"
+        gallery.mkdir()
+        long_name = "Nubiles_2026-11-10_Lexy_Heart_Lya_Cutie_Set_1_Tube_Top_3600px_HU_s1-001.jpg"
+        _write_jpeg(gallery / long_name)
+        _write_jpeg(gallery / "a.jpg")
+        gallery_item.path = str(gallery)
+        panel = make_panel(path=gallery)
+        panel.resize(700, 400)
+        panel.show()
+        qtbot.waitExposed(panel)
+        rows = {panel.file_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole): i for i in range(2)}
+        assert panel.file_list.sizeHintForRow(rows["a.jpg"]) == 27  # a one-line row: 26 and its divider
+        long_index = panel.file_list.indexFromItem(row(panel, long_name))
+        tall = panel.file_list.visualRect(long_index).height()
+        assert tall > 27
+        # Every character is laid out, over more than one line
+        delegate = panel._cell_delegate
+        font = panel.file_list.font()
+        layout = delegate._layout(long_name, font, delegate._name_width(
+            long_index, font, panel.file_list.header().sectionSize(0)))
+        lines = [layout.lineAt(i) for i in range(layout.lineCount())]
+        assert len(lines) > 1
+        assert "".join(long_name[ln.textStart():ln.textStart() + ln.textLength()] for ln in lines) == long_name
+        # A wider Name column re-lays the rows out: the name fits on fewer lines
+        panel.resize(1600, 400)
+        qtbot.waitUntil(lambda: panel.file_list.visualRect(long_index).height() < tall, timeout=2000)
+
+    def test_folder_button_is_an_icon_greyed_when_disabled(self, make_panel):
+        from PyQt6.QtGui import QIcon
+        panel = make_panel(load=False)
+        icon = panel.show_folder_btn.icon()
+        assert panel.show_folder_btn.text() == ""
+        normal = icon.pixmap(24, 24, QIcon.Mode.Normal).toImage()
+        disabled = icon.pixmap(24, 24, QIcon.Mode.Disabled).toImage()
+        assert normal != disabled
+
+    def test_painting_reads_no_theme_tokens(self, qtbot, make_panel, gallery_item, temp_gallery_dir):
+        """Reading a token asks the settings for the theme: once per refresh, never per paint."""
+        gallery_item.cover_source_path = str(temp_gallery_dir / "image_0.jpg")
+        gallery_item.uploaded_files = {"image_1.jpg"}
+        panel = make_panel()
+        panel.set_online_states({'image_1.jpg': 'not_checked'})
+        panel.show()
+        qtbot.waitExposed(panel)
+        with patch.object(panel_module, 'get_color_token') as token:
+            panel.file_list.viewport().grab()
+            panel._update_row("image_1.jpg")
+        token.assert_not_called()
 
 
 class TestExplorerOrder:
