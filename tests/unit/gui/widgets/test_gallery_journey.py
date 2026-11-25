@@ -1336,12 +1336,13 @@ class TestFixRound1:
         assert icon_button(glyph, "x").property('glyphNudge') == nudge
 
     def test_image_host_arrow_is_nudged_but_not_the_forums(self, make_journey):
-        """The mockup sets the Image host's ↗ left of centre, and the Forum's ↗ centred."""
+        """The mockup sets the Image host's ↗ left of centre and 2 px up; the Forum's is centred across
+        and only 2 px up (Task 9 fix round 1: measured +15..+21 below the row line, Qt drew +17..+23)."""
         j = make_journey(forum_posts=[dict(id=11, forum_fk=3, kind='thread', target_id='9', status='posted',
                                            posted_url='https://forum.example/t/9', posted_ts=1_700_000_000,
                                            last_error=None)])
         assert j.open_gallery_button.property('glyphNudge') == 'arrow'
-        assert j.forum_open_buttons()[0].property('glyphNudge') is None
+        assert j.forum_open_buttons()[0].property('glyphNudge') == 'arrowUp'
 
     def test_nudge_rules_exist_in_both_themes(self):
         for name in ('light.qss', 'dark.qss'):
@@ -1910,18 +1911,19 @@ class TestBBCodeMockup:
                     ) in theme_text(name)
 
     def test_bbcode_header_boxes_are_the_mockups(self, qtbot, mw, checker, mockup):
-        """The mockup's .ic is 22 px plus a 1 px border each side (24 px): a 22 px icon centred where the
-        mockup's sits is 1 px in from it, so Copy | 3 | ↻ | 4 | ⤢ | 1 to the card's inner edge."""
+        """The mockup's .ic is 22 px plus a 1 px border each side (24 px). The header's glyphs are bold,
+        and bold ink sits 1 px left of the regular ink in its box, so the 22 px boxes go 1 px right of
+        centre: Copy | 4 | ↻ | 4 | ⤢, flush with the card's inner edge (measured, fix round 1)."""
         j = mockup_journey(qtbot, mw, checker, mockup)
         j.resize(666, 900)
         j.show()
         qtbot.waitExposed(j)
         qtbot.wait(20)
         copy, regen, full = j.bbcode_copy_button, j.regenerate_button, j.full_view_button
-        assert regen.geometry().left() - copy.geometry().right() - 1 == 3
+        assert regen.geometry().left() - copy.geometry().right() - 1 == 4
         assert full.geometry().left() - regen.geometry().right() - 1 == 4
         host = j.step_widget("BBCode").actions_host
-        assert host.width() - full.geometry().right() - 1 == 1
+        assert host.width() - full.geometry().right() - 1 == 0
         assert copy.geometry().top() == 0  # the button at the top of the 24 px line box, as the host rows'
         j.shutdown()
 
@@ -2062,3 +2064,41 @@ class TestForumMockup:
         with patch.object(gallery_journey, 'get_online_status_colors', return_value=colours):
             j.refresh(item, make_snapshot(item, forum_posts=[post]))
         assert '<span style="color:#020202">out of date</span>' in j.forum_rows()[0].text_label.text()
+
+
+class TestTask9FixRound1:
+    def test_header_buttons_are_bold_in_both_themes(self):
+        """Copy, ↻ and ⤢ sit in the mockup's bold h5 (theme-check's .b sets no weight), as the header links."""
+        for name in ('light', 'dark'):
+            assert ('QWidget#galleryJourney QWidget[journeyRole="headerActions"] QPushButton[galleryStyle="b"], '
+                    'QWidget#galleryJourney QWidget[journeyRole="headerActions"] QToolButton[galleryStyle="ic"] '
+                    '{ font-weight: bold; }') in theme_text(name)
+
+    def test_header_bold_outranks_the_buttons_normal_weight(self, make_journey, qtbot):
+        """The window's .b rule says font-weight: normal; the header's rule wins, and row buttons stay normal."""
+        from PyQt6.QtGui import QFont
+        j = make_journey(forum_posts=[forum_post(status='stale')])
+        j.setStyleSheet(
+            'QPushButton[galleryStyle="b"] { font-weight: normal; } '
+            'QToolButton[galleryStyle="ic"] { font-weight: normal; } '
+            'QWidget#galleryJourney QWidget[journeyRole="headerActions"] QPushButton[galleryStyle="b"], '
+            'QWidget#galleryJourney QWidget[journeyRole="headerActions"] QToolButton[galleryStyle="ic"] '
+            '{ font-weight: bold; }')
+        j.show()
+        qtbot.waitExposed(j)
+        for button in (j.bbcode_copy_button, j.regenerate_button, j.full_view_button):
+            assert button.font().weight() == QFont.Weight.Bold, button.text()
+        row = j.forum_rows()[0]
+        assert row.update_button.font().weight() == QFont.Weight.Normal
+        assert row.open_button.font().weight() == QFont.Weight.Normal
+
+    def test_forum_arrow_up_rule_in_both_themes(self):
+        for name in ('light', 'dark'):
+            assert ('QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrowUp"] '
+                    '{ padding: 0px 0px 4px 0px; }') in theme_text(name)
+
+    def test_post_text_has_its_state_before_the_base_init(self):
+        """_render may run as soon as the widget exists: its colour and parts are set first."""
+        text = gallery_journey._PostText()
+        assert text.text() == "" and text.mutedColor.isValid()
+        text._render()  # no AttributeError

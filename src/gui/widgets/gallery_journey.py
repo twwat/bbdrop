@@ -299,9 +299,10 @@ class _PostText(_SentenceText):
     """
 
     def __init__(self, parent=None):
-        super().__init__('post', parent)
+        # Set before the base class runs: the QSS can call _set_muted (and so _render) once it polishes
         self._muted = get_color_token('text.secondary')
         self._sentence = []
+        super().__init__('post', parent)
 
     def _get_muted(self) -> QColor:
         return self._muted
@@ -364,7 +365,8 @@ class _PostRow(QFrame):
         if self._buttons.count():
             self._buttons.addSpacing(IC_SIDE)  # .ic's 2 px margin, and its 1 px border
         self._buttons.setContentsMargins(0, 0, IC_SIDE, 0)
-        button = icon_button("↗", "Open the post")  # centred, as the mockup's Forum ↗ (no nudge)
+        button = icon_button("↗", "Open the post")
+        button.setProperty(GLYPH_NUDGE_PROPERTY, 'arrowUp')  # centred across, as the mockup's, but 2 px up
         button.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
         self._buttons.addWidget(button)
         self.open_button = button
@@ -985,7 +987,9 @@ class GalleryJourney(QWidget):
         step.body.addLayout(self._hosts_layout)
 
     def _build_bbcode_step(self, step: _Step) -> None:
-        # The header: Copy (.b), then ↻ and ⤢, each centred in the mockup's 24 px .ic box (IC_SIDE)
+        # The header: Copy (.b), then ↻ and ⤢, bold as the h5 makes them (theme QSS). In the mockup's
+        # 24 px .ic boxes a regular glyph needs IC_SIDE either side, but bold ink sits 1 px further left,
+        # so the boxes go flush right, 4 px apart: Copy and both glyphs land on the mockup's pixels
         actions = step.header_actions()
         self.bbcode_copy_button = styled_button("Copy")
         self.bbcode_copy_button.clicked.connect(
@@ -996,9 +1000,8 @@ class GalleryJourney(QWidget):
         self.full_view_button = icon_button("⤢", "Open full")
         self.full_view_button.clicked.connect(
             self._with_item(lambda it: self._mw.view_bbcode_files(it.path)))
-        actions.setContentsMargins(0, 0, IC_SIDE, 0)
         actions.addWidget(self.bbcode_copy_button, 0, Qt.AlignmentFlag.AlignTop)
-        actions.addSpacing(IC_SIDE)          # 3 px: .ic's 2 px margin and its 1 px border
+        actions.addSpacing(BUTTON_GAP)       # 4 px, as the host rows' button
         actions.addWidget(self.regenerate_button)
         actions.addSpacing(2 * IC_SIDE)      # 4 px: two borders and the margin
         actions.addWidget(self.full_view_button)

@@ -39,8 +39,8 @@ GLYPH_FONTS = {"⋯": 'math', "✕": 'symbol', "⧉": 'math', "⟳": 'math', "�
 
 # Glyphs the mockup's browser sets off-centre in their box: the theme QSS pads the box on the
 # other side (glyphNudge) so the ink lands where the mockup's does. ⧉ sits 2 px left everywhere;
-# the Image host row's ↗ sits 5 px left and 2 px up (the row sets 'arrow' itself: the Forum's ↗
-# is centred, as Qt draws it).
+# the Image host row's ↗ sits 5 px left and 2 px up ('arrow'), the Forum row's only 2 px up
+# ('arrowUp'). Each row sets its own: the two arrows sit differently.
 GLYPH_NUDGE_PROPERTY = 'glyphNudge'
 GLYPH_NUDGES = {"⧉": 'copy'}
 

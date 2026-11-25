@@ -296,6 +296,8 @@ QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]::menu-indicator {
 /* Glyphs the mockup sets off-centre in their 22 px box (gallery_style.GLYPH_NUDGES): padding on the far side moves the ink */
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrow"] { padding: 0px 10px 4px 0px; }
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="copy"] { padding: 0px 4px 0px 0px; }
+/* The Forum row's arrow: centred across, as the mockup's, but 2 px up */
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrowUp"] { padding: 0px 0px 4px 0px; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"] { color: $colors.dark.accent.primary; font-size: 8.625pt; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"]:disabled { color: $colors.dark.text.secondary; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.dark.text.secondary; }
@@ -341,6 +343,8 @@ QWidget#galleryJourney QLabel[journeyRole="circle"][journeyCircle="done"], QWidg
 QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { color: $colors.dark.text.primary; font-size: 9pt; font-weight: bold; }
 QWidget#galleryJourney QLabel[journeyRole="summary"] { color: $colors.dark.text.secondary; font-size: 9pt; font-weight: normal; }
 QWidget#galleryJourney QWidget[journeyRole="headerActions"] QLabel[galleryStyle="link"] { font-weight: bold; }
+/* So are its buttons: theme-check's .b and .ic set no weight, so the h5's bold reaches them (row buttons stay normal) */
+QWidget#galleryJourney QWidget[journeyRole="headerActions"] QPushButton[galleryStyle="b"], QWidget#galleryJourney QWidget[journeyRole="headerActions"] QToolButton[galleryStyle="ic"] { font-weight: bold; }
 QWidget#galleryJourney QTextEdit[journeyRole] { background: transparent; border: none; padding: 0px; color: $colors.dark.text.primary; }
 QWidget#galleryJourney QTextEdit[journeyRole="status"] { color: $colors.dark.text.secondary; font-size: 8.5pt; }
 QWidget#galleryJourney QTextEdit[journeyRole="link"] { color: $colors.dark.accent.primary; font-family: Consolas; font-size: 8.25pt; }
