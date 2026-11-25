@@ -215,7 +215,8 @@ class CompletionWorker(QThread):
                         'parallel_batch_size': load_user_defaults().get('parallel_batch_size', 4),
                     },
                     template_name=template_name,
-                    custom_fields=custom_fields
+                    custom_fields=custom_fields,
+                    image_host_id=(getattr(item, 'image_host_id', '') or '') if item else '',
                 )
                 try:
                     parts = []
@@ -472,7 +473,13 @@ class ArtifactHandler(QObject):
             folder_path=gallery_path,
             results=results,
             template_name=new_template,
-            custom_fields=custom_fields
+            custom_fields=custom_fields,
+            # The record names its host: the item's, else the one already in the file
+            image_host_id=(
+                getattr(item, 'image_host_id', '')
+                or json_data['meta'].get('image_host', '')
+                or ''
+            ),
         )
 
         # Notify forum-posting hub so any tracked forum_post can be stale-flagged

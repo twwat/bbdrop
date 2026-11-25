@@ -20,7 +20,10 @@ from src.core.constants import QUEUE_STATE_UPLOAD_FAILED
 from src.utils.file_sort import explorer_sort
 from src.utils.format_utils import format_binary_size
 from src.storage.queue_manager import GalleryQueueItem
-from src.core.engine import UploadEngine, AtomicCounter, COVER_THUMBNAIL_SIZE, cover_result_from_response
+from src.core.engine import (
+    UploadEngine, AtomicCounter, COVER_THUMBNAIL_SIZE, cover_result_from_response,
+    complete_image_record,
+)
 from src.core.image_host_config import get_image_host_setting, get_image_host_config_manager, is_image_host_enabled, get_enabled_hosts
 from src.processing.hooks_executor import execute_gallery_hooks
 
@@ -632,6 +635,16 @@ class UploadWorker(QThread):
         except (TypeError, ValueError):
             upload_time = 0
 
+        # The sheet is a real uploaded image: its record carries size in pixels,
+        # file size and upload time like any other image's
+        sheet_image = {
+            'original_filename': os.path.basename(sheet_path),
+            'image_url': data.get('image_url', ''),
+            'thumb_url': data.get('thumb_url', ''),
+            'bbcode': data.get('bbcode', ''),
+        }
+        complete_image_record(sheet_image, sheet_path, stamp_upload_time=True)
+
         results = {
             'successful_count': 1,
             'failed_count': 0,
@@ -639,12 +652,7 @@ class UploadWorker(QThread):
             'gallery_id': data.get('gallery_id', ''),
             'gallery_name': item.name,
             'gallery_url': data.get('gallery_url', ''),
-            'images': [{
-                'original_filename': os.path.basename(sheet_path),
-                'image_url': data.get('image_url', ''),
-                'thumb_url': data.get('thumb_url', ''),
-                'bbcode': data.get('bbcode', ''),
-            }],
+            'images': [sheet_image],
             'screenshot_sheet_path': sheet_path,
             'media_type': 'video',
             'video_details_template': video_settings.get('video_details_template', ''),
@@ -1062,6 +1070,7 @@ class UploadWorker(QThread):
                     r['bbcode'] for r in (item.cover_result or [])
                     if r.get('status') == 'success' and r.get('bbcode')
                 ),
+                image_host_id=item.image_host_id or '',
             )
             # Artifact save successful, no need to log details here
             return written
@@ -1321,12 +1330,10 @@ class UploadWorker(QThread):
                                     img_id, ext_use)
                     except Exception:
                         pass
-                try:
-                    enriched.setdefault(
-                        'size_bytes',
-                        os.path.getsize(os.path.join(folder_path, fname)))
-                except Exception:
-                    enriched.setdefault('size_bytes', 0)
+                # Rows restored from the DB can carry a 0 size in pixels; the
+                # file header has the real one while the folder exists. Their
+                # uploaded_ts stays as recorded: a time is never invented.
+                complete_image_record(enriched, os.path.join(folder_path, fname))
                 combined_by_name[fname] = enriched
 
             ordered = sorted(combined_by_name.items(),

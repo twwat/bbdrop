@@ -406,6 +406,7 @@ def save_gallery_artifacts(
     store_in_central: Optional[bool] = None,
     custom_fields: Optional[dict] = None,
     cover_bbcode: str = "",
+    image_host_id: str = "",
 ) -> dict:
     """Save BBCode and JSON artifacts for a completed gallery.
 
@@ -415,6 +416,8 @@ def save_gallery_artifacts(
     - template_name: which template to use for full bbcode generation
     - store_in_uploaded/store_in_central: overrides for storage locations. When None, read defaults
     - custom_fields: optional dict with custom1-4 and ext1-4 values
+    - image_host_id: id of the image host the gallery was uploaded to (for example
+      "imx"); written to meta.image_host so the record names its host on its own
 
     Returns: dict with paths written: { 'uploaded': {'bbcode': str, 'json': str}, 'central': {...}}
     """
@@ -683,6 +686,7 @@ def save_gallery_artifacts(
             'finished_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
             'uploader_version': __version__,
             'media_type': results.get('media_type', 'image'),
+            'image_host': image_host_id or '',
         },
         'settings': {
             'thumbnail_size': results.get('thumbnail_size'),
@@ -702,7 +706,12 @@ def save_gallery_artifacts(
             **dimensions,
             'transfer_speed_mb_s': (results.get('transfer_speed', 0) / (1024*1024)) if results.get('transfer_speed', 0) else 0,
         },
-        'images': results.get('images', []),
+        # meta.gallery_id is the gallery's id; a per-image copy was only ever
+        # filled on the first image
+        'images': [
+            {key: value for key, value in img.items() if key != 'gallery_id'}
+            for img in results.get('images', [])
+        ],
         'cover_result': cover_results,
         'file_hosts': file_hosts_data,
         'failures': [

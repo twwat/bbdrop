@@ -39,7 +39,7 @@ def test_get_uploaded_images_round_trips_bulk_upsert(store):
     rows = store.get_uploaded_images("/g/one")
 
     assert [fname for fname, _ in rows] == ["a.jpg", "b.jpg"]
-    assert rows[0][1] == A[1]
+    assert rows[0][1] == {**A[1], 'uploaded_ts': None}
     assert rows[1][1]['thumb_url'] == ''
 
 
@@ -115,4 +115,4 @@ def test_worker_thread_incomplete_save_persists_uploaded_images(store, queue_man
 
     rows = store.get_uploaded_images(path)
     assert [fname for fname, _ in rows] == ["a.jpg", "b.jpg"]
-    assert rows[0][1] == A[1]
+    assert rows[0][1] == {**A[1], 'uploaded_ts': None}

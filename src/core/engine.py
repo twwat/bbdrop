@@ -19,6 +19,7 @@ from typing import Callable, Optional, Tuple, List, Dict, Any, Set
 from src.utils.file_sort import explorer_sort
 from src.utils.format_utils import format_binary_size, format_binary_rate
 from src.utils.logger import log
+from src.utils.sampling_utils import read_image_size
 from src.utils.log_entry import DONE, RETRY, WARN, entry, gallery_ref
 from src.network.image_host_client import ImageHostClient
 
@@ -51,6 +52,35 @@ def cover_result_from_response(response: Optional[Dict[str, Any]], path: str) ->
         'thumb_url': thumb_url,
         'source_path': path,
     }
+
+
+def complete_image_record(
+    data: Dict[str, Any],
+    image_path: str,
+    dimensions: Optional[Dict[str, Tuple[int, int]]] = None,
+    stamp_upload_time: bool = False,
+) -> None:
+    """Fill a per-image result dict with what the record file must describe.
+
+    Width and height come from the scan's map when it has them, else from the
+    file header (a restart loses the map, and the scan skips a folder with an
+    invalid file); a 0 already in ``data`` is replaced the same way.
+    ``size_bytes`` is set when missing. With ``stamp_upload_time`` the dict gets
+    ``uploaded_ts``, the moment the host answered with success; it is never
+    overwritten once set.
+    """
+    if stamp_upload_time and not data.get('uploaded_ts'):
+        data['uploaded_ts'] = int(time.time())
+    if not (data.get('width') and data.get('height')):
+        width, height = (dimensions or {}).get(os.path.basename(image_path), (0, 0))
+        if not (width and height):
+            width, height = read_image_size(image_path)
+        data['width'], data['height'] = int(width or 0), int(height or 0)
+    if not data.get('size_bytes'):
+        try:
+            data['size_bytes'] = os.path.getsize(image_path)
+        except OSError:
+            data.setdefault('size_bytes', 0)
 
 
 class AtomicCounter:
@@ -442,6 +472,9 @@ class UploadEngine:
                     log(f"Gallery create rejected, raw response: {first_response}", level="debug", category="uploads")
                     raise Exception(f"Failed to create gallery: {first_response.get('error') or 'no error message from the host'}")
                 gallery_id = first_response['data'].get('gallery_id')
+                # Stamp time and size before the callback hands the dict to the DB save
+                complete_image_record(first_response['data'], first_image_path,
+                                      image_dimensions_map, stamp_upload_time=True)
                 preseed_images = [first_response['data']]
                 # Log first image success with URL
                 try:
@@ -510,6 +543,9 @@ class UploadEngine:
                 )
                 upload_duration = time.time() - upload_start
                 if response.get('status') == 'success':
+                    # On this worker thread, before the callback sees the dict
+                    complete_image_record(response['data'], image_path,
+                                          image_dimensions_map, stamp_upload_time=True)
                     return image_file, response['data'], None, upload_duration, image_path
                 log(f"Upload of {image_file} rejected, raw response: {response}", level="debug", category="uploads")
                 return image_file, None, f"API error: {response.get('error') or 'no error message from the host'}", None, image_path
@@ -710,6 +746,8 @@ class UploadEngine:
             except Exception:
                 size_bytes = 0
             w, h = dims_by_name.get(fname, (0, 0))
+            if not (data.get('width') and data.get('height')) and not (w and h):
+                w, h = read_image_size(os.path.join(folder_path, fname))
             try:
                 base, ext = os.path.splitext(fname)
                 fname_norm = base + ext.lower()
@@ -733,17 +771,21 @@ class UploadEngine:
             data.setdefault('original_filename', fname_norm)
             data.setdefault('width', w)
             data.setdefault('height', h)
+            if not data['width'] or not data['height']:
+                data['width'], data['height'] = w, h
             data.setdefault('size_bytes', size_bytes)
         # Also enrich the preseed (first) image if present in results
         try:
             if preseed_images:
                 first_data = preseed_images[0]
-                fname = all_image_files[0]
+                fname = first_file
                 try:
                     size_bytes = os.path.getsize(os.path.join(folder_path, fname))
                 except Exception:
                     size_bytes = 0
                 w, h = dims_by_name.get(fname, (0, 0))
+                if not (first_data.get('width') and first_data.get('height')) and not (w and h):
+                    w, h = read_image_size(os.path.join(folder_path, fname))
                 try:
                     base, ext = os.path.splitext(fname)
                     fname_norm = base + (ext.lower() if ext else '')
@@ -765,6 +807,8 @@ class UploadEngine:
                 first_data.setdefault('original_filename', fname_norm)
                 first_data.setdefault('width', w)
                 first_data.setdefault('height', h)
+                if not first_data['width'] or not first_data['height']:
+                    first_data['width'], first_data['height'] = w, h
                 first_data.setdefault('size_bytes', size_bytes)
         except Exception:
             pass

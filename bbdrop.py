@@ -571,6 +571,7 @@ def main():
                         folder_path=folder_path,
                         results=results,
                         template_name=args.template or "default",
+                        image_host_id=uploader.config.host_id,
                     )
                 except Exception as e:
                     debug_print(f"WARNING: Artifact save error: {e}")

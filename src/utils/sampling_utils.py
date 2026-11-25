@@ -185,6 +185,19 @@ def calculate_dimensions_with_outlier_exclusion(
     }
 
 
+def read_image_size(path: str) -> Tuple[int, int]:
+    """Width and height in pixels, read from the file header only.
+
+    Returns (0, 0) when the file is missing or isn't a readable image.
+    """
+    try:
+        with Image.open(path) as img:
+            width, height = img.size
+        return int(width), int(height)
+    except Exception:
+        return 0, 0
+
+
 def calculate_folder_dimensions(folder_path: str) -> Dict[str, float]:
     """Calculate image dimensions from a folder with sampling.
 

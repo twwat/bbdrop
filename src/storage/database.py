@@ -45,6 +45,14 @@ _LOW_DISK_THRESHOLD_BYTES = 50 * 1024 * 1024  # 50 MB
 from src.utils.paths import get_central_store_base_path
 
 
+def _uploaded_ts_or_none(image_data: Dict[str, Any]) -> Optional[int]:
+    """The time (unix seconds) the host accepted an image, or None when unrecorded."""
+    try:
+        return int(image_data.get('uploaded_ts') or 0) or None
+    except (TypeError, ValueError):
+        return None
+
+
 def _get_db_path() -> str:
     base_dir = get_central_store_base_path()
     return os.path.join(base_dir, "bbdrop.db")
@@ -1015,7 +1023,7 @@ class QueueStore:
                                     int(d.get('size_bytes', 0) or 0),
                                     int(d.get('width', 0) or 0),
                                     int(d.get('height', 0) or 0),
-                                    None,
+                                    _uploaded_ts_or_none(d),
                                     d.get('image_url') or d.get('url') or "",
                                     d.get('thumb_url') or "",
                                 ),
@@ -1224,7 +1232,7 @@ class QueueStore:
                                             int(d.get('size_bytes', 0) or 0),
                                             int(d.get('width', 0) or 0),
                                             int(d.get('height', 0) or 0),
-                                            None,
+                                            _uploaded_ts_or_none(d),
                                             d.get('image_url') or d.get('url') or "",
                                             d.get('thumb_url') or "",
                                         ),
@@ -2822,14 +2830,15 @@ class QueueStore:
 
         Used to resume a partial upload after an app restart (the gallery
         loaders leave uploaded_files empty for speed). Returns
-        [(filename, {'image_url', 'thumb_url', 'size_bytes', 'width', 'height'})]
+        [(filename, {'image_url', 'thumb_url', 'size_bytes', 'width', 'height',
+        'uploaded_ts'})] ('uploaded_ts' is None for rows with no recorded time)
         ordered by filename; [] if the gallery has no rows.
         """
         with _ConnectionContext(self.db_path) as conn:
             _ensure_schema(conn)
             rows = conn.execute(
                 """
-                SELECT i.filename, i.url, i.thumb_url, i.size_bytes, i.width, i.height
+                SELECT i.filename, i.url, i.thumb_url, i.size_bytes, i.width, i.height, i.uploaded_ts
                 FROM images i
                 JOIN galleries g ON i.gallery_fk = g.id
                 WHERE g.path = ?
@@ -2844,6 +2853,7 @@ class QueueStore:
                 'size_bytes': int(row[3] or 0),
                 'width': int(row[4] or 0),
                 'height': int(row[5] or 0),
+                'uploaded_ts': int(row[6]) if row[6] else None,
             })
             for row in rows
         ]

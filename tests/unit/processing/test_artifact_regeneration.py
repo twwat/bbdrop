@@ -89,3 +89,32 @@ def test_regeneration_fills_zero_dimensions_from_gallery_record(tmp_path):
     assert (results["avg_width"], results["avg_height"]) == (3600.0, 2400.0)
     assert (results["max_width"], results["max_height"]) == (3600.0, 2700.0)
     assert (results["min_width"], results["min_height"]) == (2400.0, 1600.0)
+
+
+def _regenerate_host(gallery_dir, item):
+    qm = SimpleNamespace(get_item=lambda p: item)
+    with patch("src.utils.templates.save_gallery_artifacts") as save:
+        ArtifactHandler(qm, {}).regenerate_gallery_bbcode(gallery_dir, "default")
+    return save.call_args.kwargs["image_host_id"]
+
+
+def test_regeneration_passes_the_items_image_host(tmp_path):
+    gallery = str(tmp_path)
+    _write_json(gallery, FULL_STATS, SETTINGS)
+    item = _item(gallery)
+    item.image_host_id = "turbo"
+
+    assert _regenerate_host(gallery, item) == "turbo"
+
+
+def test_regeneration_keeps_the_host_already_in_the_record(tmp_path):
+    gallery = str(tmp_path)
+    path = _write_json(gallery, FULL_STATS, SETTINGS)
+    with open(path, encoding="utf-8") as f:
+        record = json.load(f)
+    record["meta"]["image_host"] = "pixhost"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(record, f)
+
+    # An item with no host of its own: the record's stays
+    assert _regenerate_host(gallery, _item(gallery)) == "pixhost"
