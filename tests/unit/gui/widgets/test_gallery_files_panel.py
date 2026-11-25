@@ -611,6 +611,7 @@ class TestFileOperations:
         panel = make_panel()
         select(panel, "image_0.jpg")
         panel.remove_selected()
+        panel._preview_pool.waitForDone(5000)  # the preview's reader holds the file open: a move then fails on Windows
         os.replace(temp_gallery_dir, tmp_path / "moved_away")
 
         panel.apply_changes()
