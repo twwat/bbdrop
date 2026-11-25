@@ -20,11 +20,11 @@ from typing import Callable, Dict, List, Optional
 
 from PyQt6.QtCore import QRect, QRectF, Qt, QThreadPool, QTimer, QUrl, pyqtProperty, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QDesktopServices, QPainter, QPainterPath, QTextBlockFormat, QTextCursor,
+    QColor, QDesktopServices, QPainter, QPainterPath, QTextBlockFormat, QTextCursor, QTextOption,
 )
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar,
-    QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from src.core.file_host_config import get_config_manager
@@ -42,7 +42,7 @@ from src.gui.widgets.gallery_properties_panel import _ValueText
 from src.gui.widgets.gallery_style import (
     GLYPH_NUDGE_PROPERTY, icon_button, link_label, repolish as _repolish, set_status_color, styled_button,
 )
-from src.gui.table_row_manager import format_timestamp_for_display, status_label
+from src.gui.table_row_manager import status_label
 from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.processing.tasks import BackgroundTask
 from src.utils.artifact_finder import resolve_gallery_bbcode
@@ -73,9 +73,14 @@ ROW_PADDING = 5
 ROW_LINE = 15            # the row text's line box: Segoe UI 11.5 px at line-height normal
 ACTIONS_HEIGHT = 24      # buttons sit in a 24 px line box there (22 px .ic / .b on the text's baseline)
 BUTTON_GAP = 2           # the mockup's .b ends 4 px before the next .ic: 2 more than the icons' 2 px
+# The mockup's .ic is 22 px wide plus a 1 px border each side (content-box): a 24 px box. A 22 px icon
+# button centred where the mockup's glyph sits keeps this much more room on each side.
+IC_SIDE = 1
 BAR_WIDTH, BAR_HEIGHT, BAR_GAP, BAR_RADIUS = 230, 5, 5, 3
 FOCUS_MS = 1500
-PREVIEW_LINES = 6
+PREVIEW_LINES = 3        # the BBCode box shows the first lines; the whole text is under ⤢
+CODE_LINE = 16           # .code: Consolas 11 px at line-height 1.45
+CODE_GAP = 6             # .code's margin-top
 STATUS_MS = 5000
 
 _START_STATUSES = ('ready', 'paused', 'incomplete')
@@ -87,6 +92,7 @@ _SENT_STATES = (STATE_ONLINE, STATE_OFFLINE, STATE_DONE_UNCHECKED)
 # An offline link is dead: its Copy link stays in the ⋯ menu.
 _COPY_STATES = (STATE_ONLINE, STATE_DONE_UNCHECKED)
 SEND_LINK_TEXT = "+ Send to another host"
+POST_ELSEWHERE_TEXT = "+ Post somewhere else"
 _ROW_BUTTONS = {STATE_NOT_SENT: "Upload", STATE_FAILED: "Retry", STATE_OFFLINE: "Reupload"}
 
 LOADING_TEXT = "Loading"
@@ -156,10 +162,6 @@ def _wrapped_text(role: str) -> _ValueText:
     return widget
 
 
-def _timestamp(ts) -> str:
-    return format_timestamp_for_display(ts)[0] if ts else ""
-
-
 _STATUS_KEYS = ('online', 'partial', 'offline')
 
 
@@ -225,6 +227,8 @@ def _bar() -> QProgressBar:
 class _RowText(_ValueText):
     """A line of a host row: in the mockup's 15 px line box, wrapping anywhere, shrinking with its column."""
 
+    LINE = ROW_LINE
+
     def __init__(self, role: str, parent=None):
         super().__init__(parent)
         self.setProperty('journeyRole', role)
@@ -241,7 +245,7 @@ class _RowText(_ValueText):
         cursor = QTextCursor(self.document())
         cursor.select(QTextCursor.SelectionType.Document)
         block = QTextBlockFormat()
-        block.setLineHeight(ROW_LINE, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        block.setLineHeight(self.LINE, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
         cursor.mergeBlockFormat(block)
         self._fit()
 
@@ -266,6 +270,108 @@ class _SentenceText(_RowText):
             self.setHtml(markup)
             self._value = self.toPlainText()  # value(): the plain sentence
             self._apply_line_height()
+
+
+class _CodeText(_RowText):
+    """The BBCode box (.code): its lines never wrap; the box's edge clips them, as the mockup's does."""
+
+    LINE = CODE_LINE
+
+    def __init__(self, parent=None):
+        super().__init__('preview', parent)
+        self.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.setWordWrapMode(QTextOption.WrapMode.NoWrap)
+
+    def _fit(self) -> None:
+        # The QSS padding differs above, below and at the sides, so the frame isn't 2 x frameWidth()
+        # tall: the lines, plus whatever the border and padding leave around them
+        super()._fit()
+        frame = self.height() - self.contentsRect().height()
+        self.setFixedHeight(int(self.document().size().height()) + frame)
+
+
+class _PostText(_SentenceText):
+    """A forum row's sentence, from parts of (text, look): None (the label's text.primary), 'bold',
+    'muted' (text.secondary) or a status colour ('online', 'partial', 'offline').
+
+    The muted colour is the ``mutedColor`` property, which the theme QSS sets, so it follows a theme
+    switch at once; the status colours are read at each render, as the host rows' are.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__('post', parent)
+        self._muted = get_color_token('text.secondary')
+        self._sentence = []
+
+    def _get_muted(self) -> QColor:
+        return self._muted
+
+    def _set_muted(self, color: QColor) -> None:
+        self._muted = QColor(color)
+        self._render()
+
+    mutedColor = pyqtProperty(QColor, fget=_get_muted, fset=_set_muted)
+
+    def set_parts(self, parts) -> None:
+        self._sentence = list(parts)
+        self._render()
+
+    def _render(self) -> None:
+        colors = get_online_status_colors()
+        markup = []
+        for text, look in self._sentence:
+            text = html.escape(text)
+            if look == 'bold':
+                markup.append(f"<b>{text}</b>")
+            elif look == 'muted':
+                markup.append(f'<span style="color:{self._muted.name()}">{text}</span>')
+            elif look in _STATUS_KEYS:
+                markup.append(f'<span style="color:{colors[look].name()}">{text}</span>')
+            else:
+                markup.append(text)
+        self.set_html("".join(markup))
+
+
+class _PostRow(QFrame):
+    """One forum post, or the gallery's not-posted line: the mockup's Forum .row, text | actions,
+    with the host rows' padding, gap, line above and 24 px actions line box."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setProperty('journeyRole', 'postRow')
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, ROW_PADDING, 0, ROW_PADDING)
+        row.setSpacing(ROW_GAP)
+        self.text_label = _PostText()
+        row.addWidget(self.text_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.actions = QWidget()
+        self._buttons = QHBoxLayout(self.actions)
+        self._buttons.setContentsMargins(0, 0, 0, 0)
+        self._buttons.setSpacing(2)  # .ic's margin-left
+        self.actions.setMinimumHeight(ACTIONS_HEIGHT)
+        row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.update_button: Optional[QPushButton] = None
+        self.open_button: Optional[QToolButton] = None
+
+    def add_button(self, text: str) -> QPushButton:
+        """A normal button (.b) at the top of the line box, as the host rows' labelled button."""
+        button = styled_button(text)
+        self._buttons.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+        return button
+
+    def add_open(self, url: str) -> QToolButton:
+        """↗, opening the post, centred in the mockup's 24 px .ic box: 3 px after a button, 1 px before the edge."""
+        if self._buttons.count():
+            self._buttons.addSpacing(IC_SIDE)  # .ic's 2 px margin, and its 1 px border
+        self._buttons.setContentsMargins(0, 0, IC_SIDE, 0)
+        button = icon_button("↗", "Open the post")  # centred, as the mockup's Forum ↗ (no nudge)
+        button.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+        self._buttons.addWidget(button)
+        self.open_button = button
+        return button
+
+    def labelled_buttons(self) -> List[str]:
+        return [b.text() for b in self.findChildren(QPushButton) if not b.isHidden()]
 
 
 # ----------------------------------------------------------------- host rows
@@ -800,6 +906,7 @@ class GalleryJourney(QWidget):
         self._build_image_host_step(self._steps["Image host"])
         self._build_file_hosts_step(self._steps["File hosts"])
         self._build_bbcode_step(self._steps["BBCode"])
+        self._build_forum_step(self._steps["Forum"])
 
     # The timeline's line (.tl:before): painted here, behind the circles
 
@@ -878,23 +985,39 @@ class GalleryJourney(QWidget):
         step.body.addLayout(self._hosts_layout)
 
     def _build_bbcode_step(self, step: _Step) -> None:
-        self.preview_label = _wrapped_text('preview')
-        step.body.addWidget(self.preview_label)
-        buttons = QHBoxLayout()
-        self.bbcode_copy_button = QPushButton("Copy")
+        # The header: Copy (.b), then ↻ and ⤢, each centred in the mockup's 24 px .ic box (IC_SIDE)
+        actions = step.header_actions()
+        self.bbcode_copy_button = styled_button("Copy")
         self.bbcode_copy_button.clicked.connect(
             self._with_item(lambda it: self._mw.copy_bbcode_to_clipboard(it.path)))
-        self.regenerate_button = icon_button("↻", "Regenerate the BBCode")
+        self.regenerate_button = icon_button("↻", "Regenerate")
         self.regenerate_button.clicked.connect(
             self._with_item(lambda it: self._mw.regenerate_bbcode_for_gallery(it.path)))
-        self.full_view_button = icon_button("⤢", "Open the full BBCode")
+        self.full_view_button = icon_button("⤢", "Open full")
         self.full_view_button.clicked.connect(
             self._with_item(lambda it: self._mw.view_bbcode_files(it.path)))
-        for b in (self.bbcode_copy_button, self.regenerate_button, self.full_view_button):
-            buttons.addWidget(b)
-        buttons.addStretch(1)
+        actions.setContentsMargins(0, 0, IC_SIDE, 0)
+        actions.addWidget(self.bbcode_copy_button, 0, Qt.AlignmentFlag.AlignTop)
+        actions.addSpacing(IC_SIDE)          # 3 px: .ic's 2 px margin and its 1 px border
+        actions.addWidget(self.regenerate_button)
+        actions.addSpacing(2 * IC_SIDE)      # 4 px: two borders and the margin
+        actions.addWidget(self.full_view_button)
         self._bbcode_buttons = (self.bbcode_copy_button, self.regenerate_button, self.full_view_button)
-        step.body.addLayout(buttons)
+
+        # The box (.code), 6 px below the header: the first lines, unwrapped
+        step.body.setContentsMargins(0, CODE_GAP, 0, 0)
+        self.preview_label = _CodeText()
+        step.body.addWidget(self.preview_label)
+
+    def _build_forum_step(self, step: _Step) -> None:
+        # "+ Post somewhere else" once the gallery has a post; before that, the row's Post does it
+        self.post_elsewhere_link = link_label(POST_ELSEWHERE_TEXT)
+        self.post_elsewhere_link.setToolTip("Post this gallery to another forum")
+        self.post_elsewhere_link.linkActivated.connect(
+            self._with_item(lambda it: self._mw.open_forum_composer([it.db_id])))
+        self.post_elsewhere_link.setVisible(False)
+        step.header_actions().addWidget(self.post_elsewhere_link)
+        self._forum_rows: List[_PostRow] = []
 
     # ------------------------------------------------------- test and window API
 
@@ -924,6 +1047,9 @@ class GalleryJourney(QWidget):
 
     def forum_open_buttons(self) -> List[QToolButton]:
         return list(self._forum_open_buttons)
+
+    def forum_rows(self) -> List[_PostRow]:
+        return list(self._forum_rows)
 
     def set_scroll_area(self, area: Optional[QScrollArea]) -> None:
         """The scroll area that holds the journey (the window's body); focus_host scrolls it."""
@@ -1358,13 +1484,15 @@ class GalleryJourney(QWidget):
         step.set_state(DONE if completed else TODO)
         for b in self._bbcode_buttons:
             b.setVisible(completed)
-        self.preview_label.setVisible(completed)
+        # With its buttons the header is the 24 px line box; without, a 16 px text line
+        step.actions_host.setMinimumHeight(ACTIONS_HEIGHT if completed else 0)
+        step.body_host.setVisible(completed)  # no box, and no gap for it
         if not completed:
-            step.summary.setText("The BBCode is made once the upload finishes.")
+            step.summary.setText("made once the upload finishes")
             self._preview_key = None
             return
 
-        step.summary.setText(f"Built from the links above, template {item.template_name}")
+        step.summary.setText(f"built from the links above · template {item.template_name}")
         key = (item.path, item.template_name, item.finished_time, item.gallery_id,
                tuple((r.host_id, r.download_url) for r in snapshot.host_rows))
         if key != self._preview_key:
@@ -1394,10 +1522,8 @@ class GalleryJourney(QWidget):
         self._live_signals.pop(gen, None)
         if gen != self._preview_gen:
             return
-        lines = (text or "").splitlines()
-        shown = "\n".join(lines[:PREVIEW_LINES])
-        if len(lines) > PREVIEW_LINES:
-            shown += f"\n({len(lines) - PREVIEW_LINES} more lines in the full view)"
+        # The first lines only, each clipped at the box's edge as the mockup's; ⤢ opens the whole text
+        shown = "\n".join((text or "").splitlines()[:PREVIEW_LINES])
         self.preview_label.set_value(shown or "No BBCode yet.")
 
     # ---------------------------------------------------------------- Forum
@@ -1406,16 +1532,20 @@ class GalleryJourney(QWidget):
         step = self._steps["Forum"]
         completed = item.status == 'completed'
         posts = snapshot.forum_posts
+        colors = get_online_status_colors()
+        # The status colours are in it, so a theme switch reaches the rows at the next refresh
         signature = (completed, item.db_id,
                      tuple((p.get('id'), p.get('status'), p.get('posted_url'), p.get('posted_ts'),
                             p.get('last_error'), p.get('forum_fk'), p.get('target_id')) for p in posts),
                      tuple((d.get('forum_fk'), d.get('forum_name'), d.get('target_id'), d.get('target_name'))
-                           for d in snapshot.destinations))
+                           for d in snapshot.destinations),
+                     tuple(color.name() for color in colors.values()))
         if signature == self._forum_signature:
             return
         self._forum_signature = signature
 
         step.clear_body()
+        self._forum_rows = []
         self._forum_open_buttons = []
         names = {(d.get('forum_fk'), d.get('target_id')): d for d in snapshot.destinations}
         forum_names = {d.get('forum_fk'): d.get('forum_name') for d in snapshot.destinations}
@@ -1436,30 +1566,30 @@ class GalleryJourney(QWidget):
         elif 'failed' in statuses:
             step.set_circle(FAILED, step.number)
 
+        step.summary.setText("")  # the mockup's Forum header has none: the rows say it
+        self.post_elsewhere_link.setVisible(bool(posts))
         if posts:
-            step.summary.setText(f"{len(posts)} post{'s' if len(posts) != 1 else ''}")
             for post in posts:
-                step.body.addWidget(self._post_line(post, names, forum_names))
-            more = QPushButton("+ Post somewhere else")
-            more.setFlat(True)
-            more.setCursor(Qt.CursorShape.PointingHandCursor)
-            more.clicked.connect(lambda: self._mw.open_forum_composer([self._item.db_id]))
-            step.body.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
+                self._add_forum_row(self._post_row(post, names, forum_names))
             return
 
+        # "Not posted · <effective destination>", with Post once the BBCode exists
         if snapshot.destinations:
-            step.summary.setText("Not posted yet")
-            lines = ["Will post to:"] + [
-                "  " + self._destination_text(d.get('forum_fk'), d.get('target_id'), names, forum_names,
-                                              d.get('kind'))
-                for d in snapshot.destinations]
-            step.body.addWidget(_label("\n".join(lines)))
+            where = ", ".join(self._destination_text(d.get('forum_fk'), d.get('target_id'), names,
+                                                     forum_names, d.get('kind'))
+                              for d in snapshot.destinations)
         else:
-            step.summary.setText("Not posted yet, and no forum destination is set for this gallery's tab")
+            where = "no forum destination is set for this gallery's tab"
+        row = _PostRow()
+        row.text_label.set_parts([("Not posted", None), (f" · {where}", 'muted')])
         if completed:
-            post = QPushButton("Post")
-            post.clicked.connect(lambda: self._mw.open_forum_composer([self._item.db_id]))
-            step.body.addWidget(post, 0, Qt.AlignmentFlag.AlignLeft)
+            row.add_button("Post").clicked.connect(
+                self._with_item(lambda it: self._mw.open_forum_composer([it.db_id])))
+        self._add_forum_row(row)
+
+    def _add_forum_row(self, row: _PostRow) -> None:
+        self._steps["Forum"].body.addWidget(row)
+        self._forum_rows.append(row)
 
     @staticmethod
     def _destination_text(forum_fk, target_id, names, forum_names, kind) -> str:
@@ -1468,40 +1598,36 @@ class GalleryJourney(QWidget):
         target = dest.get('target_name') or (f"{kind} {target_id}" if kind else str(target_id))
         return f"{forum} › {target}"
 
-    def _post_line(self, post: dict, names, forum_names) -> QWidget:
-        colors = get_online_status_colors()
+    def _post_row(self, post: dict, names, forum_names) -> _PostRow:
+        """**Board › Section** · posted 20 Nov 14:20, then " · out of date" (partial) for a stale post,
+        or " · failed" (offline) and the reason for a failed one. Update post for a stale post, ↗ for
+        one with a link."""
         status = post.get('status') or ""
-        words = {'posted': ("Posted", 'online'), 'stale': ("Out of date", 'partial'),
-                 'failed': ("Failed", 'offline')}
-        word, key = words.get(status, (status.capitalize() or "Unknown", 'gray'))
-
-        line = QWidget()
-        layout = QHBoxLayout(line)
-        layout.setContentsMargins(0, 0, 0, 0)
         where = self._destination_text(post.get('forum_fk'), post.get('target_id'), names, forum_names,
                                        post.get('kind'))
-        when = _timestamp(post.get('posted_ts'))
-        text = html.escape(where) + (f", posted {html.escape(when)}" if when else "")
-        text += f' · <span style="color:{colors[key].name()}">{html.escape(word)}</span>'
-        if status == 'failed' and post.get('last_error'):
-            text += f" · {html.escape(post['last_error'])}"
-        label = _label(role='post')
-        label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(text)
-        layout.addWidget(label, 1)
-
+        parts = [(where, 'bold')]
+        when = format_day_time(post.get('posted_ts'))
+        if when:
+            parts.append((f" · posted {when}", 'muted'))
         if status == 'stale':
-            update = QPushButton("Update post")
-            update.clicked.connect(lambda _=False, pid=post.get('id'): self._mw.update_forum_post_from_ui(pid))
-            layout.addWidget(update)
+            parts += [(" · ", None), ("out of date", 'partial')]
+        elif status == 'failed':
+            parts += [(" · ", None), ("failed", 'offline')]
+            if post.get('last_error'):
+                parts.append((f" · {post['last_error']}", 'muted'))
+        elif status != 'posted':
+            parts.append((f" · {status or 'unknown'}", 'muted'))  # queued, posting
+
+        row = _PostRow()
+        row.text_label.set_parts(parts)
+        if status == 'stale':
+            row.update_button = row.add_button("Update post")
+            row.update_button.clicked.connect(
+                lambda _=False, pid=post.get('id'): self._mw.update_forum_post_from_ui(pid))
         url = post.get('posted_url')
         if url:
-            open_button = icon_button("↗", "Open the post")
-            open_button.clicked.connect(
-                lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
-            layout.addWidget(open_button)
-            self._forum_open_buttons.append(open_button)
-        return line
+            self._forum_open_buttons.append(row.add_open(url))
+        return row
 
     # ---------------------------------------------------------------- misc
 

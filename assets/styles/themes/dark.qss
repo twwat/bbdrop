@@ -346,9 +346,11 @@ QWidget#galleryJourney QTextEdit[journeyRole="status"] { color: $colors.dark.tex
 QWidget#galleryJourney QTextEdit[journeyRole="link"] { color: $colors.dark.accent.primary; font-family: Consolas; font-size: 8.25pt; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="offline"] QTextEdit[journeyRole="link"] { color: $colors.dark.text.muted; }
 QWidget#galleryJourney QTextEdit[journeyRole="error"] { color: $colors.dark.status.error; font-size: 8.5pt; }
-QWidget#galleryJourney QTextEdit[journeyRole="preview"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 4px; color: $colors.dark.text.secondary; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"] { background: transparent; border: none; border-top: 1px solid $colors.dark.border.light; }
+/* The BBCode box (.code) and the forum row's sentence; its muted part is mutedColor (rich text can't reach the QSS colour).
+   The box's padding is the mockup's 6 x 8, but Qt sets a fixed 16 px line's text at its foot, 2 px below where the
+   browser centres it: 2 px of the top padding go below the lines, so the box and its text land on the mockup's. */
+QWidget#galleryJourney QTextEdit[journeyRole="preview"] { background-color: $colors.dark.background.tertiary; border: 1px solid $colors.dark.border.light; border-radius: 4px; padding: 4px 8px 8px; color: $colors.dark.text.primary; font-family: Consolas; font-size: 8.25pt; }
+QWidget#galleryJourney QTextEdit[journeyRole="post"] { font-size: 8.5pt; qproperty-mutedColor: $colors.dark.text.secondary; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"], QWidget#galleryJourney QFrame[journeyRole="postRow"] { background: transparent; border: none; border-top: 1px solid $colors.dark.border.light; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.dark.background.hover; }
 QWidget#galleryJourney QProgressBar[journeyRole="bar"] { qproperty-trackColor: $colors.dark.border.light; qproperty-fillColor: $colors.dark.progress.uploading; }
-QWidget#galleryJourney QPushButton[flat="true"] { background: transparent; border: none; color: $colors.dark.accent.primary; }
-QWidget#galleryJourney QPushButton[flat="true"]:hover { color: $colors.dark.accent.highlight; }

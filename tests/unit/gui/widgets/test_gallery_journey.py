@@ -678,13 +678,13 @@ class TestForumStep:
         return values
 
     def test_posts_are_listed_with_destination_time_and_status(self, make_journey):
-        from src.gui.table_row_manager import format_timestamp_for_display
+        from src.utils.format_utils import format_day_time
         dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
                  'target_name': 'Releases'}]
         j = make_journey(forum_posts=[self._post()], destinations=dest)
         text = j.step_text("Forum")
-        assert "ExampleBoard" in text and "Releases" in text
-        assert format_timestamp_for_display(1_700_000_000)[0] in text
+        assert "ExampleBoard › Releases" in text
+        assert f"posted {format_day_time(1_700_000_000)}" in text
         assert j.step_state("Forum") == 'done'
 
     def test_stale_post_offers_update(self, make_journey, mw):
@@ -702,7 +702,7 @@ class TestForumStep:
 
     def test_post_somewhere_else_opens_the_composer(self, make_journey, mw, item):
         j = make_journey(forum_posts=[self._post()])
-        j.step_button("Forum", "+ Post somewhere else").click()
+        j.post_elsewhere_link.linkActivated.emit(j.post_elsewhere_link.text())
         mw.open_forum_composer.assert_called_once_with([item.db_id])
 
     def test_no_posts_shows_destinations_and_a_post_button(self, make_journey, mw, item):
@@ -1816,3 +1816,249 @@ class TestSwitchedOffTooltip:
         j._apply_enablement()
         button = j.host_row('k2s').button("Retry")
         assert button.isEnabled() and button.toolTip() == ""
+
+
+# ------------------------------------------------------------ Task 9: the BBCode and Forum steps
+
+FIVE_LINES = "\n".join([
+    "[b]Summer Trip 2026[/b] — 87 images",
+    "[url=https://imx.to/g/7xk2Pq][img]https://imx.to/u/t/2026/11/20/cover.jpg[/img][/url]",
+    "Download: [url=https://rapidgator.net/file/3f9c2a7e1b0d4e55]Rapidgator[/url]",
+    "line four",
+    "line five",
+])
+
+
+def header_widgets(step):
+    """The header's right-hand widgets, in order, that would show."""
+    layout = step.header_actions()
+    widgets = [layout.itemAt(i).widget() for i in range(layout.count())]
+    return [w for w in widgets if w is not None and not w.isHidden()]
+
+
+def theme_text(name):
+    with open(os.path.join(THEMES, f'{name}.qss'), encoding='utf-8') as f:
+        return f.read()
+
+
+def forum_post(**kw):
+    values = dict(id=11, forum_fk=3, kind='thread', target_id='9', status='posted',
+                  posted_url='https://forum.example/t/9', posted_ts=1_700_000_000, last_error=None)
+    values.update(kw)
+    return values
+
+
+def step_body_top_gap(j):
+    """Pixels between the BBCode header's bottom and the box's top."""
+    from PyQt6.QtCore import QPoint
+    step = j.step_widget("BBCode")
+    header_bottom = step.actions_host.mapTo(step.card, QPoint(0, step.actions_host.height())).y()
+    return j.preview_label.mapTo(step.card, QPoint(0, 0)).y() - header_bottom
+
+
+class TestBBCodeMockup:
+    def test_bbcode_header_mockup(self, qtbot, mw, checker, mockup):
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        step = j.step_widget("BBCode")
+        assert step.summary.text() == "built from the links above · template Default"
+        shown = header_widgets(step)
+        assert [w.text() for w in shown] == ["Copy", "↻", "⤢"]
+        assert shown[0] is j.bbcode_copy_button and shown[0].property('galleryStyle') == 'b'
+        assert [w.toolTip() for w in shown[1:]] == ["Regenerate", "Open full"]
+        assert [w.property('galleryStyle') for w in shown[1:]] == ['ic', 'ic']
+        # A header with buttons is the mockup's 24 px line box, as the Images header
+        assert step.actions_host.minimumHeight() == 24
+        j.shutdown()
+
+    def test_bbcode_box_three_lines_no_wrap(self, qtbot, mw, checker, item):
+        from PyQt6.QtWidgets import QTextEdit
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=(FIVE_LINES, 'database')):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            j.refresh(item, make_snapshot(item))
+            qtbot.waitUntil(lambda: bool(j.preview_label.value()), timeout=3000)
+        box = j.preview_label
+        assert box.value() == "\n".join(FIVE_LINES.splitlines()[:3])
+        assert "…" not in box.value() and "more lines" not in box.value()
+        assert box.isReadOnly()
+        assert box.lineWrapMode() == QTextEdit.LineWrapMode.NoWrap
+        assert box.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert box.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert box.property('journeyRole') == 'preview'
+        # Three lines of the mockup's 16 px (11 px x 1.45); the box clips the rest of each line
+        j.setStyleSheet('QTextEdit[journeyRole="preview"] { border: 1px solid #404040; padding: 4px 8px 8px; }')
+        j.resize(400, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        assert box.height() == 3 * 16 + 4 + 8 + 2 * 1  # the mockup's 62: 6 px above and below the lines
+        block = box.document().firstBlock()
+        while block.isValid():
+            assert block.layout().lineCount() == 1  # never wrapped
+            block = block.next()
+        assert box.minimumSizeHint().width() < 100  # a long line doesn't widen the window
+        assert step_body_top_gap(j) == 6  # the box's margin-top
+        j.shutdown()
+
+    def test_bbcode_box_style_in_both_themes(self):
+        # Padding 6 x 8 in the mockup; Qt sets a fixed line's text at its foot, 2 px below where the
+        # browser centres it, so 2 px of the top padding go below the lines: the box and text land as the mockup's
+        for name in ('light', 'dark'):
+            assert (f'QTextEdit[journeyRole="preview"] {{ background-color: $colors.{name}.background.tertiary; '
+                    f'border: 1px solid $colors.{name}.border.light; border-radius: 4px; padding: 4px 8px 8px; '
+                    f'color: $colors.{name}.text.primary; font-family: Consolas; font-size: 8.25pt; }}'
+                    ) in theme_text(name)
+
+    def test_bbcode_header_boxes_are_the_mockups(self, qtbot, mw, checker, mockup):
+        """The mockup's .ic is 22 px plus a 1 px border each side (24 px): a 22 px icon centred where the
+        mockup's sits is 1 px in from it, so Copy | 3 | ↻ | 4 | ⤢ | 1 to the card's inner edge."""
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        j.resize(666, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(20)
+        copy, regen, full = j.bbcode_copy_button, j.regenerate_button, j.full_view_button
+        assert regen.geometry().left() - copy.geometry().right() - 1 == 3
+        assert full.geometry().left() - regen.geometry().right() - 1 == 4
+        host = j.step_widget("BBCode").actions_host
+        assert host.width() - full.geometry().right() - 1 == 1
+        assert copy.geometry().top() == 0  # the button at the top of the 24 px line box, as the host rows'
+        j.shutdown()
+
+    def test_bbcode_before_completion(self, make_journey):
+        it = make_item(status='uploading', finished_time=None)
+        j = make_journey(it)
+        step = j.step_widget("BBCode")
+        assert step.summary.text() == "made once the upload finishes"
+        assert not j.preview_label.isVisibleTo(step)
+        assert not step.body_host.isVisibleTo(step)  # no box, and no gap where it would be
+        assert header_widgets(step) == []
+        assert step.actions_host.minimumHeight() == 0  # a text-only header: 16 px, not 24
+
+
+class TestForumMockup:
+    def test_forum_row_mockup(self, qtbot, mw, checker, mockup):
+        from src.gui.theme_manager import get_color_token, get_online_status_colors
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        step = j.step_widget("Forum")
+        rows = j.forum_rows()
+        assert len(rows) == 1
+        row = rows[0]
+        secondary = get_color_token('text.secondary').name()
+        partial = get_online_status_colors()['partial'].name()
+        assert row.text_label.text() == (
+            '<b>ExampleBoard › Galleries</b>'
+            f'<span style="color:{secondary}"> · posted 20 Nov 14:20</span>'
+            ' · '
+            f'<span style="color:{partial}">out of date</span>')
+        assert row.text_label.value() == "ExampleBoard › Galleries · posted 20 Nov 14:20 · out of date"
+        assert row.labelled_buttons() == ["Update post"]
+        assert row.update_button.property('galleryStyle') == 'b'
+        assert visible_tool_buttons(row, j) == [("↗", "Open the post")]
+        # The header: the title, no summary, and the link
+        assert step.summary.text() == ""
+        assert header_widgets(step) == [j.post_elsewhere_link]
+        assert j.post_elsewhere_link.text() == "+ Post somewhere else"
+        assert j.post_elsewhere_link.property('galleryStyle') == 'link'
+        # The host rows' line above
+        assert row.property('journeyRole') == 'postRow'
+        j.shutdown()
+
+    def test_forum_row_actions(self, qtbot, mw, checker, mockup):
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        row = j.forum_rows()[0]
+        row.update_button.click()
+        mw.update_forum_post_from_ui.assert_called_once_with(1)
+        with patch.object(gallery_journey, 'QDesktopServices') as desktop:
+            row.open_button.click()
+        assert desktop.openUrl.call_args[0][0].toString() == 'https://forum.example.invalid/threads/1'
+        j.shutdown()
+
+    def test_forum_row_divider_is_the_host_rows(self):
+        for name in ('light', 'dark'):
+            assert ('QWidget#galleryJourney QFrame[journeyRole="hostRow"], '
+                    'QWidget#galleryJourney QFrame[journeyRole="postRow"] { background: transparent; '
+                    f'border: none; border-top: 1px solid $colors.{name}.border.light; }}') in theme_text(name)
+
+    def test_forum_row_layout(self, qtbot, mw, checker, mockup):
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        j.resize(666, 900)
+        j.show()
+        qtbot.waitExposed(j)
+        qtbot.wait(20)
+        row = j.forum_rows()[0]
+        margins = row.layout().contentsMargins()
+        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 5, 0, 5)
+        assert row.layout().spacing() == 10
+        assert row.actions.minimumHeight() == 24
+        # Update post | 3 | ↗ | 1: the 22 px ↗ centred in the mockup's 24 px .ic box
+        update, arrow = row.update_button.geometry(), row.open_button.geometry()
+        assert arrow.left() - update.right() - 1 == 3
+        assert row.actions.width() - arrow.right() - 1 == 1
+        assert update.top() == 0
+        j.shutdown()
+
+    def test_forum_row_with_only_post_has_no_icon_margin(self, make_journey):
+        j = make_journey(destinations=[{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9',
+                                        'kind': 'thread', 'target_name': 'Releases'}])
+        row = j.forum_rows()[0]
+        assert row.actions.layout().contentsMargins().right() == 0
+
+    def test_posted_post_has_no_update_and_no_out_of_date(self, make_journey):
+        j = make_journey(forum_posts=[forum_post()])
+        row = j.forum_rows()[0]
+        assert row.labelled_buttons() == []
+        assert "out of date" not in row.text_label.value()
+        assert visible_tool_buttons(row, j) == [("↗", "Open the post")]
+
+    def test_failed_post_says_failed_and_why(self, make_journey):
+        from src.gui.theme_manager import get_online_status_colors
+        j = make_journey(forum_posts=[forum_post(status='failed', posted_url=None, posted_ts=None,
+                                                 last_error="Login refused")])
+        row = j.forum_rows()[0]
+        offline = get_online_status_colors()['offline'].name()
+        assert f'<span style="color:{offline}">failed</span>' in row.text_label.text()
+        assert row.text_label.value().endswith(" · failed · Login refused")
+        assert visible_tool_buttons(row, j) == []
+
+    def test_forum_no_posts_row(self, make_journey, mw, item):
+        dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
+                 'target_name': 'Releases'}]
+        j = make_journey(destinations=dest)
+        rows = j.forum_rows()
+        assert len(rows) == 1
+        assert rows[0].text_label.value() == "Not posted · ExampleBoard › Releases"
+        assert rows[0].labelled_buttons() == ["Post"]
+        button = j.step_button("Forum", "Post")
+        assert button.property('galleryStyle') == 'b'
+        button.click()
+        mw.open_forum_composer.assert_called_once_with([item.db_id])
+        assert header_widgets(j.step_widget("Forum")) == []  # Post is the one way to post here
+
+    def test_forum_no_destination(self, make_journey):
+        j = make_journey()
+        assert j.forum_rows()[0].text_label.value() == (
+            "Not posted · no forum destination is set for this gallery's tab")
+
+    def test_forum_muted_text_follows_a_theme_switch(self, make_journey, qtbot):
+        j = make_journey(forum_posts=[forum_post()])
+        label = j.forum_rows()[0].text_label
+        for colour in ('#123456', '#654321'):  # one theme, then another: no refresh needed
+            j.setStyleSheet(f'QTextEdit[journeyRole="post"] {{ qproperty-mutedColor: {colour}; }}')
+            label.ensurePolished()
+            assert f'<span style="color:{colour}"> · posted ' in label.text()
+
+    def test_forum_muted_colour_rule_in_both_themes(self):
+        for name in ('light', 'dark'):
+            assert (f'QTextEdit[journeyRole="post"] {{ font-size: 8.5pt; '
+                    f'qproperty-mutedColor: $colors.{name}.text.secondary; }}') in theme_text(name)
+
+    def test_forum_status_colour_follows_at_the_next_refresh(self, make_journey, item):
+        from PyQt6.QtGui import QColor
+        post = forum_post(status='stale')
+        j = make_journey(forum_posts=[post])
+        colours = {'online': QColor('#010101'), 'partial': QColor('#020202'), 'offline': QColor('#030303'),
+                   'gray': QColor('#040404')}
+        with patch.object(gallery_journey, 'get_online_status_colors', return_value=colours):
+            j.refresh(item, make_snapshot(item, forum_posts=[post]))
+        assert '<span style="color:#020202">out of date</span>' in j.forum_rows()[0].text_label.text()
