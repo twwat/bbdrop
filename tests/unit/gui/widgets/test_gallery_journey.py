@@ -290,12 +290,10 @@ class TestHostRows:
         asks the settings nothing."""
         from src.gui import theme_manager
         j = make_journey(rows=[make_row('k2s', 'uploading', progress=(1, 10))])
-        with patch.object(theme_manager, 'is_dark_mode', side_effect=AssertionError("read")) as reads, \
-                patch.object(gallery_journey, 'is_dark_mode', side_effect=AssertionError("read")) as own:
+        with patch.object(theme_manager, 'is_dark_mode', side_effect=AssertionError("read")) as reads:
             for done in range(2, 6):
                 j.set_host_progress('k2s', done, 10, 1024.0)
         reads.assert_not_called()
-        own.assert_not_called()
         assert "Uploading 50%" in j.host_row('k2s').status_label.value()
 
     def test_a_theme_switch_shows_at_the_next_refresh(self, make_journey, item):
@@ -304,11 +302,11 @@ class TestHostRows:
         j = make_journey(rows=rows)
         dark = theme_manager.get_online_status_colors(True)['online'].name()
         light = theme_manager.get_online_status_colors(False)['online'].name()
-        with patch.object(gallery_journey, 'is_dark_mode', return_value=True):
+        with patch.object(theme_manager, 'is_dark_mode', return_value=True):
             j.refresh(item, make_snapshot(item, rows))
         assert dark in j.host_row('k2s').status_label.text()
         assert dark in j.step_widget("File hosts").circle.styleSheet()
-        with patch.object(gallery_journey, 'is_dark_mode', return_value=False):
+        with patch.object(theme_manager, 'is_dark_mode', return_value=False):
             j.refresh(item, make_snapshot(item, rows))
         assert light in j.host_row('k2s').status_label.text()
         assert light in j.step_widget("File hosts").circle.styleSheet()

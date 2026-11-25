@@ -43,7 +43,8 @@ from src.gui.widgets.gallery_style import (
 )
 from src.gui.widgets.gallery_widgets import ValueText
 from src.gui.table_row_manager import status_label
-from src.gui.theme_manager import get_color_token, get_online_status_colors, is_dark_mode
+from src.gui import theme_manager
+from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.processing.tasks import BackgroundTask
 from src.utils.artifact_finder import resolve_gallery_bbcode
 from src.utils.format_utils import format_binary_rate, format_binary_size, format_day_time, format_time_ago
@@ -170,7 +171,7 @@ class _Palette:
     on, too slow for every row render and progress tick. A theme switch shows at the next refresh."""
 
     def __init__(self):
-        self.is_dark = is_dark_mode()
+        self.is_dark = theme_manager.is_dark_mode()  # through the module, so one patch covers every reader
         self.status = get_online_status_colors(self.is_dark)
 
     def token(self, path: str) -> QColor:
