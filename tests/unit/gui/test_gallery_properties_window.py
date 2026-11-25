@@ -207,12 +207,15 @@ def env(qtbot, tmp_path):
     def wait_loaded(window):
         qtbot.waitUntil(lambda: window.snapshot is not None, timeout=5000)
 
+    def wait_scanned(panel):
+        qtbot.waitUntil(lambda: not panel.is_scanning(), timeout=5000)
+
     with patch.object(window_module, 'load_gallery_snapshot', loader), \
             patch.object(controller_module, 'QApplication', fake_app), \
             patch.object(gallery_journey, 'get_single_link_checker', return_value=FakeChecker()), \
             patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("[b]x[/b]", 'database')):
         yield SimpleNamespace(mw=mw, sig=sig, loader=loader, add_gallery=add_gallery,
-                              wait_loaded=wait_loaded, tmp_path=tmp_path)
+                              wait_loaded=wait_loaded, tmp_path=tmp_path, wait_scanned=wait_scanned)
         for gate in loader.gates.values():
             gate.set()
         controller = getattr(mw, '_gallery_properties_controller', None)
@@ -596,7 +599,9 @@ class TestWindow:
         from PyQt6.QtCore import QSettings
         assert window_module.GEOMETRY_KEY == "GalleryPropertiesWindow/geometry2"
         assert window_module.DEFAULT_SIZE == (980, 760)
-        # A size saved by the old layout doesn't carry over
+        # A size saved by the old layout doesn't carry over. The new key is cleared first: QSettings
+        # outlive a test, and a window an earlier test closed saved its size there
+        QSettings("BBDropUploader", "BBDropGUI").remove("GalleryPropertiesWindow/geometry2")
         from PyQt6.QtWidgets import QWidget
         old = QWidget()
         old.resize(800, 600)
@@ -765,6 +770,55 @@ class TestWindow:
         window.tabs.setCurrentIndex(1)
         assert window.files_panel.file_list.topLevelItemCount() == 1
 
+    def test_files_tab_names_the_image_host(self, env):
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        header = window.files_panel.file_list.headerItem()
+        assert header.text(3) == "On IMX.to"
+        assert window.files_panel.select_offline_link.text() == "offline on IMX.to (0)"
+
+    def test_files_page_insets_match_the_mockup(self, qtbot, env, restore_app_style):
+        """No outer margin on the page: the toolbar spans the window, its items 14 px in;
+        the list starts at the window's left edge and the 290 px details pane ends at its right."""
+        from PyQt6.QtCore import QPoint
+        from src.gui.theme_manager import ThemeManager
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme('light')
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        window.resize(980, 760)
+        window.select_tab('files')
+        window.show()
+        qtbot.waitExposed(window)
+        panel = window.files_panel
+        env.wait_scanned(panel)  # the scan's progress row sits between the toolbar and the list meanwhile
+        origin = lambda w: w.mapTo(window, QPoint(0, 0))  # noqa: E731
+        assert origin(panel.toolbar).x() == 0
+        assert panel.toolbar.width() == window.width()
+        assert origin(panel.add_btn).x() == 14
+        assert origin(panel.file_list).x() == 0
+        assert origin(panel.details_pane).x() + panel.details_pane.width() == window.width()
+        assert panel.details_pane.width() == 290
+        assert origin(panel.file_list).y() == origin(panel.toolbar).y() + panel.toolbar.height()
+
+    def test_files_tab_fonts_follow_the_theme(self, qtbot, env, restore_app_style):
+        from PyQt6.QtGui import QFont
+        from src.gui.theme_manager import ThemeManager
+        item = env.add_gallery(status='ready', files=1)
+        window = open_gallery_properties(env.mw, item.path)
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme('light')
+        window.select_tab('files')
+        panel = window.files_panel
+        panel.select_file('img0.jpg')
+        QApplication.processEvents()
+        for widget in (panel.name_label, panel.add_btn, panel.remove_btn, panel.cover_btn):
+            widget.ensurePolished()
+        assert panel.name_label.font().weight() == QFont.Weight.DemiBold
+        assert panel.add_btn.font().weight() == QFont.Weight.DemiBold  # the mockup's .b is 600
+        assert panel.summary_label.font().pointSizeF() == 8.625
+        assert panel.file_list.font().pointSizeF() == 9.0
+
     def test_show_files_requests_open_the_files_tab(self, env):
         item = env.add_gallery(status='ready', files=3)
         window = open_gallery_properties(env.mw, item.path)
@@ -862,6 +916,7 @@ class TestClosing:
         window = open_gallery_properties(env.mw, item.path)
         window.select_tab('files')
         window.files_panel.add_paths([str(_write_jpeg(env.tmp_path / 'extra.jpg'))])
+        env.wait_scanned(window.files_panel)  # a scan holds each file open: a rename then fails on Windows
         assert window.files_panel.has_pending_changes()
         return item, window
 
@@ -926,8 +981,8 @@ class TestClosing:
             assert window.close() is False
         assert window.isVisible()
         assert window.current_tab() == 'files'
-        assert window.files_panel.notice_label.isVisibleTo(window)
-        assert "folder is missing" in window.files_panel.notice_label.text()
+        assert window.files_panel.folder_missing()
+        assert window.files_panel.summary_label.value().startswith(f"Folder missing: {item.path}")
         assert window.files_panel.has_pending_changes()
 
     def test_apply_button_while_uploading_explains(self, env):
@@ -945,6 +1000,34 @@ class TestClosing:
         assert not window.files_panel.has_pending_changes()
         assert not window.apply_bar.isVisibleTo(window)
 
+    def test_pending_strip_text(self, env):
+        """The Apply bar is the pending strip under the Files toolbar: text, Apply (primary), Discard."""
+        item, window = self._pending(env)
+        panel = window.files_panel
+        layout = panel.layout()
+        assert layout.indexOf(window.apply_bar) == layout.indexOf(panel.toolbar) + 1
+        assert window.apply_bar.objectName() == "galleryPendingStrip"
+        assert window.pending_label.text() == "1 file to add. Nothing changes on disk until you apply."
+        panel.add_paths([str(_write_jpeg(env.tmp_path / 'more.jpg'))])
+        panel.select_file('img0.jpg')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            panel.remove_selected()
+        assert window.pending_label.text() == panel.pending_text() == \
+            "2 files to add, 1 to remove. Nothing changes on disk until you apply."
+        bar = window.apply_bar.layout()
+        widgets = [bar.itemAt(i).widget() for i in range(bar.count()) if bar.itemAt(i).widget() is not None]
+        assert widgets == [window.pending_label, window.apply_button, window.discard_button]
+        assert window.apply_button.property('galleryStyle') == 'bPrimary'
+        assert window.discard_button.property('galleryStyle') == 'b'
+        # The window's Apply still refuses while the gallery uploads
+        item.status = 'uploading'
+        with patch.object(QMessageBox, 'information') as info, \
+                patch.object(gallery_files_panel, 'copy_files_into_gallery') as copy:
+            window.apply_button.click()
+        assert LOCKED_REASON in info.call_args.args[2]
+        copy.assert_not_called()
+        assert panel.has_pending_changes()
+
 
 class TestStartWithPendingFiles:
     """Starting from the window while the Files tab holds changes asks about them first."""
@@ -957,6 +1040,7 @@ class TestStartWithPendingFiles:
         env.wait_loaded(window)
         window.select_tab('files')
         window.files_panel.add_paths([str(_write_jpeg(env.tmp_path / 'extra.jpg'))])
+        env.wait_scanned(window.files_panel)
         assert window.files_panel.has_pending_changes()
         return item, window
 

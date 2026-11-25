@@ -6,7 +6,7 @@ the tab row (Overview, and Files with its count badge; the gallery menu behind
 ⋯ at the row's right end), then on the Overview the attention bar and one
 scrolling body: the properties panel in a fixed 270 px left column, the journey
 in the right column. The Files tab holds the gallery's files, changes held
-until Apply.
+until Apply; while any are pending, the Apply / Discard strip shows under its toolbar.
 
 The window only assembles the parts and feeds them. Every action lives in the
 parts or in the code they call; the window reads the database only through
@@ -20,7 +20,7 @@ from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QPoint, QSettings, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QStyle, QTabBar,
+    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QStyle, QTabBar,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -33,7 +33,7 @@ from src.gui.widgets.gallery_attention_bar import GalleryAttentionBar
 from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
 from src.gui.widgets.gallery_journey import run_fix, GalleryJourney
 from src.gui.widgets.gallery_properties_panel import GalleryPropertiesPanel
-from src.gui.widgets.gallery_style import icon_button
+from src.gui.widgets.gallery_style import icon_button, styled_button
 from src.processing.tasks import BackgroundTask
 from src.utils.format_utils import format_binary_size
 from src.utils.logger import log
@@ -53,6 +53,8 @@ BODY_PADDING = 14
 COLUMN_GAP = 16
 TAB_ROW_TOP = 6
 TAB_ROW_SIDE = 10
+STRIP_PADDING = (14, 6)  # the pending strip, as the attention bar (.attn): padding 6px 14px, 10 apart
+STRIP_GAP = 10
 
 # Files can't be added or removed while the gallery is in (or waiting for) an upload
 LOCKED_STATUSES = ('uploading', 'queued')
@@ -200,7 +202,7 @@ class GalleryPropertiesWindow(QDialog):
         overview_layout.addWidget(self.body_scroll, 1)
         self.tabs.addTab(overview, "Overview")
 
-        # Files: the panel, then an Apply / Discard bar while changes are pending
+        # Files: the panel, with the Apply / Discard strip under its toolbar while changes are pending
         files = QWidget()
         files.setObjectName("galleryFilesPage")
         files_layout = QVBoxLayout(files)
@@ -215,18 +217,27 @@ class GalleryPropertiesWindow(QDialog):
         self.files_panel.pending_changed.connect(self._on_pending_changed)
         files_layout.addWidget(self.files_panel, 1)
 
+        # The pending strip, styled as the attention bar: the panel's text, Apply (primary), Discard.
+        # The QSS bottom border is drawn inside the strip, so the bottom margin counts it too.
         self.apply_bar = QWidget()
+        self.apply_bar.setObjectName("galleryPendingStrip")
+        self.apply_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         bar = QHBoxLayout(self.apply_bar)
-        bar.setContentsMargins(0, 4, 0, 0)
-        bar.addWidget(QLabel("Changes wait until you apply them."), 1)
-        self.discard_button = QPushButton("Discard")
-        self.discard_button.clicked.connect(self.files_panel.discard_changes)
-        self.apply_button = QPushButton("Apply")
+        bar.setContentsMargins(STRIP_PADDING[0], STRIP_PADDING[1], STRIP_PADDING[0], STRIP_PADDING[1] + 1)
+        bar.setSpacing(STRIP_GAP)
+        self.pending_label = QLabel()
+        self.pending_label.setObjectName("pendingText")
+        self.pending_label.setWordWrap(True)
+        bar.addWidget(self.pending_label, 1)
+        self.apply_button = styled_button("Apply", primary=True)
         self.apply_button.clicked.connect(self._apply_files)
-        bar.addWidget(self.discard_button)
-        bar.addWidget(self.apply_button)
+        self.discard_button = styled_button("Discard")
+        self.discard_button.clicked.connect(self.files_panel.discard_changes)
+        bar.addWidget(self.apply_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        bar.addWidget(self.discard_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.apply_bar.setVisible(False)
-        files_layout.addWidget(self.apply_bar)
+        self.files_panel.pending_text_changed.connect(self.pending_label.setText)
+        self.files_panel.set_pending_strip(self.apply_bar)
         self.tabs.addTab(files, "Files")
         # The count badge beside "Files" (the mockup's .cnt): it joins the tab with the first snapshot
         self.files_badge = QLabel(self.tabs.tabBar())
@@ -398,6 +409,8 @@ class GalleryPropertiesWindow(QDialog):
         tab_name = getattr(item, 'tab_name', '') or ''
         self.setWindowTitle(f"{name} · {tab_name} tab" if tab_name else name)
         self.properties_panel.refresh(item)
+        host_id = getattr(item, 'image_host_id', None)
+        self.files_panel.set_image_host_name(get_display_name(host_id) if host_id else '')
         if getattr(item, 'status', None) in LOCKED_STATUSES:
             self.files_panel.set_editable(False, LOCKED_REASON)
         else:

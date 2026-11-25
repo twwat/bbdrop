@@ -19,13 +19,14 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QMimeData, QUrl, QFile
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtTest import QTest
 
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
 import src.gui.widgets.gallery_files_panel as panel_module
 from src.gui.widgets.gallery_files_panel import (
-    GalleryFilesPanel, FileScanner, FOLDER_MISSING_TOOLTIP,
+    GalleryFilesPanel, FileScanner, FOLDER_MISSING_TOOLTIP, SWATCH_ROLE, COVER_ROLE,
 )
 from src.storage.queue_manager import QueueManager, GalleryQueueItem
 from src.utils.format_utils import format_binary_size
@@ -171,9 +172,9 @@ class TestGalleryFilesPanelInit:
 
     def test_ui_components_created(self, make_panel):
         panel = make_panel(load=False)
-        for name in ('file_list', 'add_btn', 'remove_btn', 'select_all_btn',
-                     'select_invalid_btn', 'details_text', 'cover_btn',
-                     'preview_sheet_btn'):
+        for name in ('file_list', 'add_btn', 'remove_btn', 'select_all_link',
+                     'select_invalid_link', 'select_offline_link', 'summary_label',
+                     'preview_box', 'cover_btn', 'preview_sheet_btn'):
             assert hasattr(panel, name)
 
     def test_constructor_does_no_scan_and_no_dialog(self, qtbot, make_panel, msgbox):
@@ -197,6 +198,10 @@ class TestGalleryFilesPanelInit:
         header = panel.file_list.headerItem()
         assert [header.text(i) for i in range(header.columnCount())] == \
             ["Name", "Dimensions", "Size", "On image host", "Uploaded"]
+        panel.set_image_host_name("IMX.to")
+        assert [header.text(i) for i in range(header.columnCount())] == \
+            ["Name", "Dimensions", "Size", "On IMX.to", "Uploaded"]
+        assert panel.select_offline_link.text() == "offline on IMX.to (0)"
 
 
 class TestFileScanner:
@@ -296,8 +301,7 @@ class TestLoad:
     def test_missing_folder_shows_inline_message_no_raise(self, make_panel, tmp_path, msgbox):
         missing = tmp_path / "does_not_exist"
         panel = make_panel(path=missing)
-        assert panel.notice_label.isVisibleTo(panel)
-        assert panel.notice_label.text() == f"Folder missing: {missing}"
+        assert panel.summary_label.value() == f"Folder missing: {missing}"
         assert panel.file_list.topLevelItemCount() == 0
         msgbox.warning.assert_not_called()
         msgbox.critical.assert_not_called()
@@ -333,13 +337,13 @@ class TestMissingFolderListsRecordedImages:
         panel.load()
         assert self.names(panel) == ['a_001.jpg', 'b_002.jpg']
         a = row(panel, 'a_001.jpg')
-        assert a.text(COL_DIMS) == "3600 x 2400"
+        assert a.text(COL_DIMS) == "3600 × 2400"
         assert a.text(COL_SIZE) == format_binary_size(1536 * 1024)
         assert a.text(COL_UPLOADED) == "Uploaded"
         expected = f"Folder missing: {missing}. Showing the 2 images recorded at upload."
         assert panel.folder_missing() is True
         assert panel.summary_text() == expected
-        assert panel.notice_label.text() == expected
+        assert panel.summary_label.value() == expected
 
     def test_links_arriving_after_load_are_listed(self, make_panel, missing):
         panel = make_panel(path=missing)
@@ -351,9 +355,9 @@ class TestMissingFolderListsRecordedImages:
         panel = make_panel(path=missing)
         panel.set_image_links(RECORDED)
         panel.set_online_states({'a_001.jpg': 'offline', 'b_002.jpg': 'online'})
-        assert row(panel, 'a_001.jpg').text(COL_HOST) == "Offline"
+        assert row(panel, 'a_001.jpg').text(COL_HOST) == "● Offline"
         select(panel, 'a_001.jpg')
-        assert 'https://imx.to/i/aaa' in panel.details_text.toPlainText()
+        assert 'https://imx.to/i/aaa' in panel.details_plain_text()
         assert panel.copy_link_btn.isEnabled()
 
     def test_recorded_rows_are_read_only(self, make_panel, missing):
@@ -371,7 +375,7 @@ class TestMissingFolderListsRecordedImages:
         assert self.names(panel) == ['b_002.jpg']
         assert panel.summary_text() == (
             f"Folder missing: {missing}. Showing the 1 image recorded at upload.")
-        assert panel.notice_label.text() == panel.summary_text()
+        assert panel.summary_label.value() == panel.summary_text()
 
     def test_missing_folder_actions_say_why(self, make_panel, missing):
         panel = make_panel(path=missing)
@@ -397,7 +401,7 @@ class TestMissingFolderListsRecordedImages:
         assert panel.folder_missing() is True
         assert self.names(panel) == []
         assert panel.summary_text() == f"Folder missing: {missing}"
-        assert panel.notice_label.text() == f"Folder missing: {missing}"
+        assert panel.summary_label.value() == f"Folder missing: {missing}"
         panel.select_all()
         panel.on_selection_changed()
         assert not panel.copy_link_btn.isEnabled()
@@ -414,10 +418,10 @@ class TestMissingFolderListsRecordedImages:
         assert r.text(COL_DIMS) == ""
         assert r.text(COL_SIZE) == ""
 
-    def test_present_folder_has_no_summary_and_is_not_missing(self, make_panel):
+    def test_present_folder_is_not_missing(self, make_panel):
         panel = make_panel()
         assert panel.folder_missing() is False
-        assert panel.summary_text() == ""
+        assert not panel.summary_text().startswith("Folder missing")
 
     def test_present_folder_lists_disk_files_only(self, make_panel, temp_gallery_dir):
         panel = make_panel()
@@ -539,8 +543,13 @@ class TestFileOperations:
         mock_queue_manager.rescan_gallery_additive.assert_not_called()
         assert panel.has_pending_changes() is True
         assert "image_0.jpg" in panel.removed_files
-        assert panel.notice_label.isVisibleTo(panel)
-        assert panel.notice_label.text() == f"This gallery's folder is missing: {temp_gallery_dir}"
+        # The folder went after it was listed: the tab says so the way a missing folder does, read-only
+        assert panel.folder_missing() is True
+        assert panel.summary_text() == f"Folder missing: {temp_gallery_dir}"
+        assert panel.summary_label.value() == panel.summary_text()
+        assert not panel.notice_label.isVisibleTo(panel)
+        assert not panel.add_btn.isEnabled()
+        assert panel.add_btn.toolTip() == FOLDER_MISSING_TOOLTIP
         msgbox.warning.assert_not_called()
 
     def test_trash_failure_warns_and_keeps_row(self, make_panel, trash, msgbox):
@@ -625,7 +634,7 @@ class TestFileOperations:
 
         item = row(panel, "fresh.jpg")
         assert item.text(COL_SIZE) == format_binary_size(new_file.stat().st_size)
-        assert item.text(COL_DIMS) == "7 x 5"
+        assert item.text(COL_DIMS) == "7 × 5"
         assert item.text(COL_UPLOADED) != "Invalid"
         assert panel.file_status["fresh.jpg"] == (True, "")
 
@@ -863,29 +872,28 @@ class TestFileSelection:
         panel.select_offline()
         assert [i.data(0, Qt.ItemDataRole.UserRole) for i in panel.file_list.selectedItems()] == ['b.jpg']
 
-    def test_select_offline_button_follows_online_states(self, make_panel):
+    def test_select_offline_link_follows_online_states(self, make_panel):
         panel = make_panel()
-        button = panel.select_offline_btn
-        assert button.text() == "Select Offline"
-        assert not button.isHidden()
-        assert not button.isEnabled()
+        link = panel.select_offline_link
+        assert link.text() == "offline on image host (0)"
+        assert not link.isHidden()
+        assert not link.isEnabled()
 
         panel.set_online_states({'image_0.jpg': 'online', 'image_3.jpg': 'offline'})
-        assert button.isEnabled()
-        button.click()
+        assert link.isEnabled()
+        assert link.text() == "offline on image host (1)"
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
         assert [i.data(0, Qt.ItemDataRole.UserRole) for i in panel.file_list.selectedItems()] == ['image_3.jpg']
 
         panel.set_online_states({'image_0.jpg': 'online', 'image_3.jpg': 'not_checked'})
-        assert not button.isEnabled()
+        assert not link.isEnabled()
 
     def test_select_offline_sits_next_to_select_invalid(self, make_panel):
         panel = make_panel()
-        layout = panel.select_invalid_btn.parentWidget().layout()
-        layout_row = next(l for l in (layout.itemAt(i).layout() for i in range(layout.count())) if l is not None
-                          and any(l.itemAt(j).widget() is panel.select_invalid_btn for j in range(l.count())))
-        row_widgets = [layout_row.itemAt(j).widget() for j in range(layout_row.count())]
-        at = row_widgets.index(panel.select_invalid_btn)
-        assert row_widgets[at + 1] is panel.select_offline_btn
+        layout = panel.toolbar.layout()
+        row_widgets = [layout.itemAt(j).widget() for j in range(layout.count())]
+        at = row_widgets.index(panel.select_invalid_link)
+        assert row_widgets[at + 1] is panel.select_offline_link
 
     def test_on_selection_changed_single_file(self, make_panel):
         panel = make_panel()
@@ -896,7 +904,7 @@ class TestFileSelection:
         panel = make_panel()
         select(panel, "image_0.jpg", "image_1.jpg", "image_2.jpg")
         assert panel.remove_btn.isEnabled()
-        assert "3 files selected" in panel.details_text.toPlainText()
+        assert "3 files selected" in panel.details_plain_text()
 
     def test_on_selection_changed_no_selection(self, make_panel):
         panel = make_panel()
@@ -911,14 +919,16 @@ class TestButtonStates:
         panel = make_panel(load=False)
         assert not panel.remove_btn.isEnabled()
 
-    def test_select_invalid_button_disabled_no_invalid(self, make_panel):
+    def test_select_invalid_link_disabled_no_invalid(self, make_panel):
         panel = make_panel()
-        assert not panel.select_invalid_btn.isEnabled()
+        assert not panel.select_invalid_link.isEnabled()
+        assert panel.select_invalid_link.text() == "invalid (0)"
 
-    def test_select_invalid_button_enabled_with_invalid(self, make_panel):
+    def test_select_invalid_link_enabled_with_invalid(self, make_panel):
         panel = make_panel()
         panel.on_file_scanned("image_0.jpg", False, "Invalid")
-        assert panel.select_invalid_btn.isEnabled()
+        assert panel.select_invalid_link.isEnabled()
+        assert panel.select_invalid_link.text() == "invalid (1)"
 
 
 # The "Gallery Information" box (status, counts, source) is gone: the Overview tab covers it.
@@ -939,8 +949,8 @@ class TestHostColumns:
         panel = make_panel()
         panel.set_online_states({'image_0.jpg': 'online', 'image_1.jpg': 'offline',
                                  'image_2.jpg': 'not_checked'})
-        assert row(panel, "image_0.jpg").text(COL_HOST) == "Online"
-        assert row(panel, "image_1.jpg").text(COL_HOST) == "Offline"
+        assert row(panel, "image_0.jpg").text(COL_HOST) == "● Online"
+        assert row(panel, "image_1.jpg").text(COL_HOST) == "● Offline"
         assert row(panel, "image_2.jpg").text(COL_HOST) == "Not checked"
         assert row(panel, "image_0.jpg").text(COL_UPLOADED) == "Uploaded"
         assert row(panel, "image_3.jpg").text(COL_UPLOADED) == "Pending"
@@ -964,16 +974,16 @@ class TestFileDetails:
     def test_show_file_details_valid_file(self, make_panel, temp_gallery_dir):
         panel = make_panel()
         select(panel, "image_0.jpg")
-        details = panel.details_text.toPlainText()
+        details = panel.details_plain_text()
         assert "image_0.jpg" in details
         assert str(temp_gallery_dir / "image_0.jpg") in details
-        assert "Valid" in details
+        assert "Problem" not in panel.detail_labels()
 
     def test_show_file_details_invalid_file(self, make_panel):
         panel = make_panel()
         panel.on_file_scanned("image_0.jpg", False, "Corrupted file")
         select(panel, "image_0.jpg")
-        assert "Corrupted file" in panel.details_text.toPlainText()
+        assert panel.detail_value("Problem") == "Corrupted file"
 
     def test_show_file_details_added_file_reads_source(self, make_panel, source_dir, qtbot):
         panel = make_panel()
@@ -981,18 +991,16 @@ class TestFileDetails:
         add_with_dialog(panel, [new_file])
         wait_scanned(qtbot, panel)
         select(panel, "new_file.jpg")
-        details = panel.details_text.toPlainText()
-        assert str(new_file) in details
-        # QTextDocument.toPlainText turns the unit's non-breaking space into a plain one
-        assert format_binary_size(new_file.stat().st_size).replace(' ', ' ') in details
-        assert "added" in details.lower()
+        assert panel.detail_value("Path") == str(new_file)
+        assert panel.detail_value("Size") == format_binary_size(new_file.stat().st_size)
+        assert "added" in panel.note_label.text().lower()
 
     def test_show_file_details_removed_file(self, make_panel):
         panel = make_panel()
         select(panel, "image_0.jpg")
         panel.remove_selected()
         select(panel, "image_0.jpg")
-        assert "recycle bin" in panel.details_text.toPlainText().lower()
+        assert "recycle bin" in panel.note_label.text().lower()
 
     def test_side_panel_shows_full_links(self, make_panel, tmp_path, gallery_item):
         gallery = tmp_path / "linked"
@@ -1003,10 +1011,9 @@ class TestFileDetails:
         panel.set_image_links([('a.jpg', {'image_url': 'https://imx.to/i/5q8wz3',
                                           'thumb_url': 'https://imx.to/u/t/2026/11/20/5q8wz3.jpg'})])
         select(panel, "a.jpg")
-        text = panel.details_text.toPlainText()
-        assert 'https://imx.to/i/5q8wz3' in text
-        assert 'https://imx.to/u/t/2026/11/20/5q8wz3.jpg' in text
-        assert '…' not in text
+        assert panel.detail_value("Image") == 'https://imx.to/i/5q8wz3'
+        assert panel.detail_value("Thumbnail") == 'https://imx.to/u/t/2026/11/20/5q8wz3.jpg'
+        assert '…' not in panel.details_plain_text()
 
     def test_set_as_cover_emits_cover_requested(self, qtbot, make_panel, temp_gallery_dir):
         panel = make_panel()
@@ -1019,8 +1026,7 @@ class TestFileDetails:
     def test_preview_loads_off_gui_thread(self, qtbot, make_panel):
         panel = make_panel()
         select(panel, "image_0.jpg")
-        qtbot.waitUntil(lambda: panel.preview_label.pixmap() is not None
-                        and not panel.preview_label.pixmap().isNull(), timeout=5000)
+        qtbot.waitUntil(lambda: panel.preview_box.has_image(), timeout=5000)
 
 
 class TestVideoItem:
@@ -1126,6 +1132,247 @@ class TestFileStatusTracking:
         add_with_dialog(panel, [_write_jpeg(source_dir / "new_file.jpg")])
         wait_scanned(qtbot, panel)
         assert "(new)" in row(panel, "new_file.jpg").text(0)
+
+
+class TestFilesTabLayout:
+    """The mockup's Files tab (layout-v3.html): toolbar, table and details pane, no group boxes."""
+
+    def test_no_group_boxes(self, make_panel):
+        from PyQt6.QtWidgets import QGroupBox, QSplitter
+        panel = make_panel(load=False)
+        assert panel.findChildren(QGroupBox) == []
+        assert panel.findChildren(QSplitter) == []
+
+    def test_toolbar_mockup(self, make_panel):
+        panel = make_panel()
+        layout = panel.toolbar.layout()
+        widgets = [layout.itemAt(i).widget() for i in range(layout.count())
+                   if layout.itemAt(i).widget() is not None and not layout.itemAt(i).widget().isHidden()]
+        assert widgets == [panel.add_btn, panel.remove_btn, panel.select_label, panel.select_all_link,
+                           panel.select_invalid_link, panel.select_offline_link, panel.summary_label]
+        assert [panel.add_btn.text(), panel.remove_btn.text()] == ["Add files", "Remove"]
+        assert panel.add_btn.property('galleryStyle') == 'b'
+        assert panel.remove_btn.property('galleryStyle') == 'b'
+        assert panel.select_label.text() == "Select:"
+        assert panel.select_label.property('galleryStyle') == 'mut'
+        assert [w.text() for w in (panel.select_all_link, panel.select_invalid_link, panel.select_offline_link)] \
+            == ["all", "invalid (0)", "offline on image host (0)"]
+        for link in (panel.select_all_link, panel.select_invalid_link, panel.select_offline_link):
+            assert link.property('galleryStyle') == 'link'
+        # A count of 0 is not clickable (the QSS shows a disabled link in text.secondary)
+        assert panel.select_all_link.isEnabled()
+        assert not panel.select_invalid_link.isEnabled()
+        assert not panel.select_offline_link.isEnabled()
+        QTest.mouseClick(panel.select_invalid_link, Qt.MouseButton.LeftButton)
+        assert panel.file_list.selectedItems() == []
+        # The summary takes the rest of the row, its text at the right end
+        assert layout.stretch(layout.indexOf(panel.summary_label)) == 1
+        assert panel.summary_label.document().defaultTextOption().alignment() & Qt.AlignmentFlag.AlignRight
+        assert panel.summary_label.property('filesRole') == 'summary'
+        assert panel.summary_label.value() == panel.summary_text()
+        # 14 px in from the sides, 9 px top and bottom (the bottom border's pixel below that)
+        margins = layout.contentsMargins()
+        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (14, 9, 14, 9 + 1)
+        assert layout.spacing() == 8
+
+    def test_select_all_link_selects_every_row(self, make_panel):
+        panel = make_panel()
+        QTest.mouseClick(panel.select_all_link, Qt.MouseButton.LeftButton)
+        assert len(panel.file_list.selectedItems()) == 5
+
+    def test_summary_texts(self, make_panel, gallery_item, temp_gallery_dir, tmp_path):
+        names = [f"image_{i}.jpg" for i in range(5)]
+        total = sum((temp_gallery_dir / n).stat().st_size for n in names)
+        gallery_item.uploaded_files = set(names)
+        panel = make_panel()
+        assert panel.summary_text() == f"5 images, {format_binary_size(total, 1)}, all uploaded"
+        assert panel.summary_label.value() == panel.summary_text()
+
+        gallery_item.uploaded_files = set(names[:2])
+        panel.set_image_links([])  # a refresh
+        assert panel.summary_text() == "2 of 5 uploaded"
+        assert panel.summary_label.value() == "2 of 5 uploaded"
+
+        missing = tmp_path / "gone"
+        gallery_item.path = str(missing)
+        moved = make_panel(path=missing)
+        moved.set_image_links(RECORDED)
+        assert moved.summary_text() == f"Folder missing: {missing}. Showing the 2 images recorded at upload."
+
+    def test_details_pane_is_290(self, make_panel):
+        panel = make_panel(load=False)
+        assert panel.details_pane.minimumWidth() == 290
+        assert panel.details_pane.maximumWidth() == 290
+        margins = panel.details_pane.layout().contentsMargins()
+        # padding 12 x 14 (the 1 px separator is the list's right border)
+        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (14, 12, 14, 12)
+
+    def test_no_alternating_rows(self, make_panel):
+        panel = make_panel(load=False)
+        assert not panel.file_list.alternatingRowColors()
+
+    def test_name_cell_swatch_and_cover_badge(self, qtbot, make_panel, gallery_item, temp_gallery_dir, tmp_path):
+        import threading
+        threads = []
+        real = panel_module.swatch_image
+
+        def recording(path):
+            threads.append(threading.current_thread() is threading.main_thread())
+            return real(path)
+
+        gallery_item.cover_source_path = str(temp_gallery_dir / "image_2.jpg")
+        with patch.object(panel_module, 'swatch_image', side_effect=recording):
+            panel = make_panel()
+            qtbot.waitUntil(lambda: all(row(panel, f"image_{i}.jpg").data(COL_NAME, SWATCH_ROLE) is not None
+                                        for i in range(5)), timeout=5000)
+        assert threads and not any(threads)  # read off the GUI thread
+        swatch = row(panel, "image_0.jpg").data(COL_NAME, SWATCH_ROLE)
+        assert (swatch.deviceIndependentSize().width(), swatch.deviceIndependentSize().height()) == (26, 18)
+        assert row(panel, "image_2.jpg").data(COL_NAME, COVER_ROLE) is True
+        assert not row(panel, "image_0.jpg").data(COL_NAME, COVER_ROLE)
+        assert panel.file_list.itemDelegate() is panel._cell_delegate
+
+        missing = tmp_path / "gone"
+        gallery_item.path = str(missing)
+        moved = make_panel(path=missing)
+        moved.set_image_links(RECORDED)
+        assert moved.is_scanning() is False
+        assert row(moved, 'a_001.jpg').data(COL_NAME, SWATCH_ROLE) is None
+
+    def test_rows_are_26_px_with_a_1_px_divider(self, make_panel):
+        panel = make_panel()
+        assert panel.file_list.sizeHintForRow(0) == 27
+
+    def test_dimensions_use_times_sign(self, make_panel, tmp_path, gallery_item):
+        gallery = tmp_path / "big"
+        gallery.mkdir()
+        _write_jpeg(gallery / "a.jpg", size=(40, 30))
+        gallery_item.path = str(gallery)
+        panel = make_panel(path=gallery)
+        assert row(panel, "a.jpg").text(COL_DIMS) == "40 × 30"
+        select(panel, "a.jpg")
+        assert panel.detail_value("Dimensions") == "40 × 30"
+
+    def test_uploaded_column_time_or_state(self, make_panel, gallery_item):
+        from datetime import datetime
+        from src.gui.theme_manager import get_online_status_colors
+        gallery_item.failed_files = [("image_3.jpg", "Server said no")]
+        panel = make_panel()
+        ts = int(datetime(2026, 11, 20, 13, 57).timestamp())
+        panel.set_image_links([('image_0.jpg', {'image_url': 'u0', 'uploaded_ts': ts}),
+                               ('image_1.jpg', {'image_url': 'u1'})])
+        panel.on_file_scanned("image_4.jpg", False, "Corrupted")
+        offline = get_online_status_colors()['offline']
+        assert row(panel, "image_0.jpg").text(COL_UPLOADED) == "20 Nov 13:57"
+        assert row(panel, "image_1.jpg").text(COL_UPLOADED) == "Uploaded"
+        assert row(panel, "image_2.jpg").text(COL_UPLOADED) == "Pending"
+        failed, invalid = row(panel, "image_3.jpg"), row(panel, "image_4.jpg")
+        assert failed.text(COL_UPLOADED) == "Failed"
+        assert failed.foreground(COL_UPLOADED).color() == offline
+        assert invalid.text(COL_UPLOADED) == "Invalid"
+        assert invalid.foreground(COL_UPLOADED).color() == offline
+        # "invalid (N)" counts the Invalid and the Failed rows
+        assert panel.select_invalid_link.text() == "invalid (2)"
+
+    def test_host_column_not_checked_is_secondary(self, make_panel, gallery_item):
+        from src.gui.theme_manager import get_color_token, get_online_status_colors
+        gallery_item.uploaded_files = {"image_0.jpg", "image_1.jpg"}
+        panel = make_panel()
+        panel.set_online_states({'image_0.jpg': 'online', 'image_1.jpg': 'not_checked'})
+        online, not_checked = row(panel, "image_0.jpg"), row(panel, "image_1.jpg")
+        assert online.foreground(COL_HOST).color() == get_online_status_colors()['online']
+        assert not_checked.text(COL_HOST) == "Not checked"
+        assert not_checked.foreground(COL_HOST).color() == get_color_token('text.secondary')
+
+    def test_details_grid_mockup(self, make_panel, gallery_item, temp_gallery_dir, tmp_path, source_dir):
+        gallery_item.failed_files = [("image_3.jpg", "Server said no")]
+        panel = make_panel()
+        assert panel.preview_box.height() == 210 or panel.preview_box.minimumHeight() == 210
+        assert panel.preview_box.maximumHeight() == 210
+        assert panel.preview_box.radius() == 6
+        panel.set_image_links([('image_0.jpg', {'image_url': 'https://imx.to/i/aaa',
+                                                'thumb_url': 'https://imx.to/u/t/aaa.jpg'})])
+        select(panel, "image_0.jpg")
+        assert panel.name_label.value() == "image_0.jpg"
+        assert panel.name_label.property('filesRole') == 'name'
+        assert panel.detail_labels() == ["Path", "Dimensions", "Size", "Image", "Thumbnail"]
+        assert panel.detail_value("Path") == str(temp_gallery_dir / "image_0.jpg")
+        assert panel.detail_value("Image") == 'https://imx.to/i/aaa'
+        assert [panel.cover_btn.text(), panel.copy_link_btn.text(), panel.open_btn.text(),
+                panel.show_folder_btn.text()] == ["Set as cover", "⧉", "↗", "📂"]
+        assert panel.cover_btn.property('galleryStyle') == 'b'
+        assert [b.toolTip() for b in (panel.copy_link_btn, panel.open_btn, panel.show_folder_btn)] == \
+            ["Copy image link", "Open", "Show in folder"]
+        assert not panel.note_label.isVisibleTo(panel)
+
+        # A problem row only for an invalid or failed file
+        select(panel, "image_3.jpg")
+        assert panel.detail_labels() == ["Path", "Dimensions", "Size", "Image", "Thumbnail", "Problem"]
+        assert panel.detail_value("Problem") == "Server said no"
+
+        # A pending add: the note, muted, under the grid
+        add_with_dialog(panel, [_write_jpeg(source_dir / "new.jpg")])
+        select(panel, "new.jpg")
+        assert panel.note_label.isVisibleTo(panel)
+        assert panel.note_label.property('galleryStyle') == 'mut'
+        assert "copied into the gallery" in panel.note_label.text()
+
+        missing = tmp_path / "gone"
+        gallery_item.path = str(missing)
+        moved = make_panel(path=missing)
+        moved.set_image_links(RECORDED)
+        select(moved, 'a_001.jpg')
+        assert not moved.preview_box.has_image()
+        assert moved.preview_box.text() == "No preview, the folder is missing"
+
+    def test_pending_text(self, make_panel, source_dir):
+        panel = make_panel()
+        assert panel.pending_text() == ""
+        add_with_dialog(panel, [_write_jpeg(source_dir / "a.jpg"), _write_jpeg(source_dir / "b.jpg")])
+        assert panel.pending_text() == "2 files to add. Nothing changes on disk until you apply."
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        assert panel.pending_text() == "2 files to add, 1 to remove. Nothing changes on disk until you apply."
+        panel.discard_changes()
+        select(panel, "image_0.jpg")
+        panel.remove_selected()
+        assert panel.pending_text() == "1 file to remove. Nothing changes on disk until you apply."
+
+    def test_pending_text_changed_signal_follows_every_change(self, qtbot, make_panel, source_dir):
+        panel = make_panel()
+        add_with_dialog(panel, [_write_jpeg(source_dir / "a.jpg")])
+        with qtbot.waitSignal(panel.pending_text_changed, timeout=1000) as blocker:
+            add_with_dialog(panel, [_write_jpeg(source_dir / "b.jpg")])
+        assert blocker.args == ["2 files to add. Nothing changes on disk until you apply."]
+
+    def test_pending_strip_sits_under_the_toolbar(self, make_panel):
+        panel = make_panel(load=False)
+        strip = QWidget()
+        panel.set_pending_strip(strip)
+        layout = panel.layout()
+        assert layout.indexOf(strip) == layout.indexOf(panel.toolbar) + 1
+
+
+class TestExplorerOrder:
+    """Rows keep Windows Explorer's order whatever order they arrive in."""
+
+    def names(self, panel):
+        return [panel.file_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+                for i in range(panel.file_list.topLevelItemCount())]
+
+    def test_rows_from_a_later_snapshot_take_their_place(self, make_panel, tmp_path, gallery_item):
+        missing = tmp_path / "moved_away"
+        gallery_item.path = str(missing)
+        panel = make_panel(path=missing)
+        panel.set_image_links([('img2.jpg', {'image_url': 'u'})])
+        panel.set_image_links([(n, {'image_url': 'u'}) for n in ('img10.jpg', 'img2.jpg', 'img1.jpg')])
+        assert self.names(panel) == ['img1.jpg', 'img2.jpg', 'img10.jpg']
+
+    def test_an_added_file_takes_its_place(self, make_panel, source_dir):
+        panel = make_panel()
+        add_with_dialog(panel, [_write_jpeg(source_dir / "image_1a.jpg")])
+        assert self.names(panel) == ['image_0.jpg', 'image_1.jpg', 'image_1a.jpg', 'image_2.jpg',
+                                     'image_3.jpg', 'image_4.jpg']
 
 
 if __name__ == '__main__':

@@ -20,8 +20,8 @@ The online, partial and offline colours exist only in Python
 itself; call it again at each refresh so a theme switch reaches them.
 """
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QPainter, QPalette
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPixmap, QTransform
 from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
 
 from src.gui.theme_manager import get_color_token, get_online_status_colors
@@ -155,6 +155,22 @@ def set_status_color(widget: QWidget, key: str) -> None:
         widget.setStyleSheet("")
     widget.setProperty(STATUS_PROPERTY, key)
     repolish(widget)
+
+
+def paint_rounded_pixmap(painter: QPainter, rect: QRectF, pixmap: QPixmap, radius: float) -> None:
+    """Paint a pixmap into rect with rounded, antialiased corners (QSS radius doesn't clip a pixmap).
+
+    The pixmap is drawn 1:1 in device pixels: make it rect's size times the device pixel ratio.
+    """
+    ratio = max(1.0, pixmap.width() / rect.width()) if rect.width() > 0 else 1.0
+    brush = QBrush(pixmap)
+    brush.setTransform(QTransform().translate(rect.x(), rect.y()).scale(1 / ratio, 1 / ratio))
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(brush)
+    painter.drawRoundedRect(rect, radius, radius)
+    painter.restore()
 
 
 class StatusDot(QWidget):

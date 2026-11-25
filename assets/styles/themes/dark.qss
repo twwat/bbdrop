@@ -358,3 +358,35 @@ QWidget#galleryJourney QTextEdit[journeyRole="post"] { font-size: 8.5pt; qproper
 QWidget#galleryJourney QFrame[journeyRole="hostRow"], QWidget#galleryJourney QFrame[journeyRole="postRow"] { background: transparent; border: none; border-top: 1px solid $colors.dark.border.light; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.dark.background.hover; }
 QWidget#galleryJourney QProgressBar[journeyRole="bar"] { qproperty-trackColor: $colors.dark.border.light; qproperty-fillColor: $colors.dark.progress.uploading; }
+
+/* Gallery Properties window: Files tab (layout-v3.html's Files tab, in the theme's colours). The toolbar strip
+   (--code, a border.light line under it), the list (rows on table.background, border.light dividers, table.header
+   header in 600 text.secondary, background.selected selection, no alternating colours, and the border.light
+   separator on its right, as the mockup's list box) and the 290 px details pane. Cell text, the Name cell's swatch and its "cover" badge are painted by
+   gallery_files_panel._CellDelegate: an item colour (the status colours) would lose to a QSS ::item colour.
+   Ruling R8: 11.5 px is 8.625pt, 12 px 9pt, 11 px Consolas 8.25pt. The toolbar's and the details pane's .b and .ic are
+   layout-v3's (600, 3 x 11 padding, radius 6; 24 px glyph boxes at 14 px), as the mockup draws them. */
+QWidget#galleryFilesPanel QWidget#filesToolbar { background-color: $colors.dark.background.tertiary; border: none; border-bottom: 1px solid $colors.dark.border.light; }
+QWidget#galleryFilesPanel QWidget#filesToolbar QLabel { font-size: 8.625pt; }
+QWidget#galleryFilesPanel QWidget#filesToolbar QPushButton[galleryStyle="b"],
+QWidget#galleryFilesPanel QWidget#filesDetails QPushButton[galleryStyle="b"] { font-weight: 600; padding: 3px 11px; border-radius: 6px; }
+QWidget#galleryFilesPanel QWidget#filesDetails QToolButton[galleryStyle="ic"] { font-size: 10.5pt; border-radius: 5px; }
+QWidget#galleryFilesPanel QWidget#filesDetails QToolButton[galleryStyle="ic"][glyphNudge="filesArrow"] { padding: 0px 0px 0px 4px; }
+QWidget#galleryFilesPanel QTreeWidget#filesList { background-color: $colors.dark.background.secondary; border: none; border-right: 1px solid $colors.dark.border.light; outline: 0; color: $colors.dark.text.primary; font-size: 9pt; }
+QWidget#galleryFilesPanel QTreeWidget#filesList::item { background-color: $colors.dark.table.background; border: none; border-bottom: 1px solid $colors.dark.border.light; padding: 0px; height: 26px; }
+QWidget#galleryFilesPanel QTreeWidget#filesList::item:hover { background-color: $colors.dark.table.background; }
+QWidget#galleryFilesPanel QTreeWidget#filesList::item:selected { background-color: $colors.dark.background.selected; }
+QWidget#galleryFilesPanel QTreeWidget#filesList QHeaderView::section { background-color: $colors.dark.table.header; color: $colors.dark.text.secondary; font-size: 9pt; font-weight: 600; border: none; border-bottom: 1px solid $colors.dark.border.light; padding: 0px 8px; height: 26px; }
+QWidget#galleryFilesPanel QTreeWidget#filesList QHeaderView::section:hover { background-color: $colors.dark.table.header; }
+QWidget#galleryFilesPanel QWidget#filesDetails { background-color: $colors.dark.background.secondary; border: none; }
+QWidget#galleryFilesPanel QLabel[filesRole="preview"] { background-color: $colors.dark.border.light; border: none; border-radius: 6px; color: $colors.dark.text.secondary; font-size: 9pt; }
+QWidget#galleryFilesPanel QLabel[filesRole="label"] { color: $colors.dark.text.secondary; font-size: 9pt; }
+QWidget#galleryFilesPanel QTextEdit[filesRole] { background: transparent; border: none; padding: 0px; color: $colors.dark.text.primary; font-size: 9pt; }
+QWidget#galleryFilesPanel QTextEdit[filesRole="summary"] { background: transparent; border: none; padding: 0px; color: $colors.dark.text.secondary; font-size: 8.625pt; }
+QWidget#galleryFilesPanel QTextEdit[filesRole="name"] { font-size: 9.75pt; font-weight: 600; }
+QWidget#galleryFilesPanel QTextEdit[filesRole="path"] { font-family: Consolas; font-size: 8.25pt; }
+QWidget#galleryFilesPanel QTextEdit[filesRole="link"] { color: $colors.dark.accent.primary; font-family: Consolas; font-size: 8.25pt; }
+
+/* Gallery Properties window: the Files tab's pending strip, styled as the attention bar */
+QWidget#galleryPendingStrip { background-color: $colors.dark.status.attention_bg; border: none; border-bottom: 1px solid $colors.dark.status.warning_light; }
+QWidget#galleryPendingStrip QLabel#pendingText { color: $colors.dark.text.primary; font-size: 9pt; }

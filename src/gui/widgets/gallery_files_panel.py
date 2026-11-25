@@ -1,43 +1,111 @@
 """
 Gallery Files Panel
-The gallery Properties window's Files tab: lists the gallery's files, adds and
-removes files, and shows each file's details. Changes wait for Apply: added
-files are copied in then, and removed or replaced files go to the Recycle Bin.
+The gallery Properties window's Files tab, as the approved mockup
+(docs/superpowers/specs/2026-11-25-gallery-window-mockups/layout-v3.html, in the
+theme's colours): a toolbar strip (Add files, Remove, the Select links and a
+summary), then the file list and a fixed 290 px details pane. It lists the
+gallery's files, adds and removes files, and shows each file's details. Changes
+wait for Apply: added files are copied in then, and removed or replaced files go
+to the Recycle Bin. The window puts its Apply / Discard strip under the toolbar
+(set_pending_strip).
 """
 
-import html
 import os
+from bisect import bisect_left
 from typing import Dict, List, Mapping, Optional, Set
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QMessageBox,
-    QFileDialog, QGroupBox, QSplitter, QTextBrowser, QTreeWidget,
-    QTreeWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QApplication,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QMessageBox, QFileDialog, QTreeWidget,
+    QTreeWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QApplication, QStyle,
+    QStyledItemDelegate, QStyleOptionViewItem,
 )
-from PyQt6.QtCore import Qt, QFile, QThread, QThreadPool, QUrl, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QImage, QImageReader, QPixmap
+from PyQt6.QtCore import QFile, QRectF, QSize, Qt, QThread, QThreadPool, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import (
+    QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QFontMetricsF, QIcon, QImage, QImageReader,
+    QPainter, QPalette, QPixmap,
+)
 
 from src.core.constants import IMAGE_EXTENSIONS, QUEUE_STATE_COMPLETED
-from src.gui.theme_manager import get_online_status_colors
+from src.gui.theme_manager import get_color_token, get_online_status_colors
+from src.gui.widgets.gallery_properties_panel import (
+    NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING, _PathText, _RoundedImage, _ValueText,
+)
+from src.gui.widgets.gallery_style import (
+    GLYPH_NUDGE_PROPERTY, icon_button, link_label, paint_rounded_pixmap, set_gallery_style, set_status_color,
+    styled_button,
+)
 from src.processing.tasks import BackgroundTask
 from src.storage.gallery_management import copy_files_into_gallery
-from src.utils.file_sort import explorer_sort
-from src.utils.format_utils import format_binary_size
+from src.utils.file_sort import explorer_sort, explorer_sort_key
+from src.utils.format_utils import format_binary_size, format_day_time
 from src.utils.logger import log
 
 COL_NAME, COL_DIMS, COL_SIZE, COL_HOST, COL_UPLOADED = range(5)
-COLUMN_HEADERS = ["Name", "Dimensions", "Size", "On image host", "Uploaded"]
+DEFAULT_HOST_NAME = "image host"
 DASH = "—"
 COMPLETED_TOOLTIP = "Cannot modify completed galleries"
 FOLDER_MISSING_TOOLTIP = "The gallery's folder is missing"
-PREVIEW_SIZE = 240
+PENDING_TAIL = "Nothing changes on disk until you apply."
 
-_STATE_LABELS = {'online': "Online", 'offline': "Offline", 'not_checked': "Not checked"}
-_STATE_COLOR_KEYS = {'online': 'online', 'offline': 'offline', 'not_checked': 'partial'}
+# The mockup's sizes, in logical pixels (its CSS pixels)
+TOOLBAR_PADDING = (14, 9)          # padding 9px 14px
+TOOLBAR_GAP = 8                    # gap 8px
+SELECT_LABEL_INDENT = 6            # "Select:" margin-left 6px
+DETAILS_WIDTH = 290                # grid-template-columns: 1fr 290px
+DETAILS_PADDING = (14, 12)         # padding 12px 14px
+PREVIEW_HEIGHT = 210               # .prev
+PREVIEW_RADIUS = 6
+PREVIEW_READ_SIDE = 2 * (DETAILS_WIDTH - 2 * DETAILS_PADDING[0])  # sharp at a device pixel ratio of 2
+NAME_GAP_ABOVE = 8                 # the filename's margin-top
+GRID_GAP_ABOVE = 10                # .kv2 margin-top
+LABEL_COLUMN = 78                  # .kv2 grid-template-columns: 78px 1fr
+GRID_ROW_GAP = 5                   # .kv2 row-gap
+BUTTONS_GAP_ABOVE = 10             # the buttons' margin-top
+FILES_BUTTON_SIZE = 24             # layout-v3's .ic box
+ICON_GAP = 2                       # .ic margin-left
+ROW_HEIGHT = 26 + 1                # td: a 26 px row and its 1 px divider
+CELL_PADDING = 8                   # td padding 4px 8px
+SWATCH_SIZE = QSize(26, 18)        # .sw
+SWATCH_RADIUS = 3
+SWATCH_GAP = 7                     # .sw margin-right
+SWATCH_SCALE = 2                   # swatches are read at twice their size: sharp on a high-DPI screen
+BADGE_TEXT = "cover"
+BADGE_HEIGHT = 15                  # .cnt at 11 px
+BADGE_PADDING = 6                  # .cnt padding 0 6px
+BADGE_GAP = 3                      # .cnt margin-left, after a space
+BADGE_POINT_SIZE = 8.25            # 11 px
+# The table's column widths, as the mockup's auto layout gives them; Name takes the rest
+COLUMN_WIDTHS = {COL_DIMS: 125, COL_SIZE: 84, COL_HOST: 94, COL_UPLOADED: 130}
+
+SWATCH_ROLE = Qt.ItemDataRole.UserRole + 1  # QPixmap: the Name cell's swatch
+COVER_ROLE = Qt.ItemDataRole.UserRole + 2   # bool: the gallery's cover, badged "cover"
+
+_STATE_LABELS = {'online': "● Online", 'offline': "● Offline", 'not_checked': "Not checked"}
+_STATE_COLOR_KEYS = {'online': 'online', 'offline': 'offline', 'not_checked': 'secondary'}
+_DETAIL_ROWS = (('path', "Path"), ('dims', "Dimensions"), ('size', "Size"), ('image', "Image"),
+                ('thumb', "Thumbnail"), ('problem', "Problem"))
+
+
+def swatch_image(path: str) -> QImage:
+    """The Name cell's swatch: the image scaled to cover 26 x 18 (at SWATCH_SCALE), centred and
+    cropped. Runs on the scanner's thread; a null image when it can't be read."""
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    target = SWATCH_SIZE * SWATCH_SCALE
+    size = reader.size()
+    if size.isValid():
+        reader.setScaledSize(size.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding))
+    image = reader.read()
+    if image.isNull():
+        return image
+    image = image.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                         Qt.TransformationMode.SmoothTransformation)
+    return image.copy((image.width() - target.width()) // 2, (image.height() - target.height()) // 2,
+                      target.width(), target.height())
 
 
 class FileScanner(QThread):
-    """Background thread that checks each file is a readable image.
+    """Background thread that checks each file is a readable image, and reads its swatch.
 
     Takes a mapping of filename to full path, so a file waiting to be added is
     read at its source.
@@ -45,6 +113,7 @@ class FileScanner(QThread):
     progress = pyqtSignal(int, int)  # current, total
     file_info = pyqtSignal(str, int, int, int)  # filename, size_bytes (-1 if missing), width, height (0 if unknown)
     file_scanned = pyqtSignal(str, bool, str)  # filename, is_valid, error_msg
+    file_swatch = pyqtSignal(str, QImage)  # filename, its swatch (valid images only)
 
     def __init__(self, files: Mapping[str, str]):
         super().__init__()
@@ -87,6 +156,10 @@ class FileScanner(QThread):
 
             self.file_info.emit(filename, int(size_bytes), int(width), int(height))
             self.file_scanned.emit(filename, is_valid, error_msg)
+            if is_valid and not self._stop:
+                swatch = swatch_image(filepath)
+                if not swatch.isNull():
+                    self.file_swatch.emit(filename, swatch)
             self.progress.emit(i + 1, total)
 
     def stop(self):
@@ -129,16 +202,88 @@ def read_scaled_image(path: str, max_side: int) -> QImage:
     return reader.read()
 
 
+class _CellDelegate(QStyledItemDelegate):
+    """Every cell of the file list: the style draws its box (the theme QSS's background, selection
+    and divider) and the text is painted here, in the item's own colour when it has one.
+
+    QSS gives an item's text one colour, which would hide the status colours (get_online_status_colors)
+    the rows set. The Name cell adds a 26 x 18 rounded swatch and 7 px before the filename, and the
+    cover's "cover" badge after it. The swatch's slot is kept while the gallery's folder is there,
+    so the names line up before the swatches arrive.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.show_swatches = False
+
+    def sizeHint(self, option, index) -> QSize:
+        hint = super().sizeHint(option, index)
+        extra = SWATCH_SIZE.width() + SWATCH_GAP if index.column() == COL_NAME else 0
+        return QSize(hint.width() + extra, ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = opt.text
+        opt.text = ""
+        opt.icon = QIcon()
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        # td padding 4px 8px: the text 8 px in, centred in the 26 px above the 1 px divider
+        body = QRectF(opt.rect.x() + CELL_PADDING, opt.rect.y(),
+                      opt.rect.width() - 2 * CELL_PADDING, ROW_HEIGHT - 1)
+
+        painter.save()
+        painter.setClipRect(opt.rect)
+        x = body.x()
+        name_cell = index.column() == COL_NAME
+        if name_cell and self.show_swatches:
+            swatch = index.data(SWATCH_ROLE)
+            box = QRectF(x, body.y() + (body.height() - SWATCH_SIZE.height()) // 2,
+                         SWATCH_SIZE.width(), SWATCH_SIZE.height())
+            if isinstance(swatch, QPixmap) and not swatch.isNull():
+                paint_rounded_pixmap(painter, box, swatch, SWATCH_RADIUS)
+            x += SWATCH_SIZE.width() + SWATCH_GAP
+
+        painter.setFont(opt.font)
+        foreground = index.data(Qt.ItemDataRole.ForegroundRole)
+        painter.setPen(foreground.color() if foreground is not None
+                       else opt.palette.color(QPalette.ColorRole.Text))
+        text_rect = QRectF(x, body.y(), body.right() - x, body.height())
+        painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+
+        if name_cell and index.data(COVER_ROLE):
+            metrics = QFontMetricsF(opt.font)
+            badge_font = QFont(opt.font)
+            badge_font.setStrikeOut(False)
+            badge_font.setPointSizeF(BADGE_POINT_SIZE)
+            badge_metrics = QFontMetricsF(badge_font)
+            left = x + metrics.horizontalAdvance(text + " ") + BADGE_GAP
+            badge = QRectF(round(left), body.y() + (body.height() - BADGE_HEIGHT) // 2,
+                           badge_metrics.horizontalAdvance(BADGE_TEXT) + 2 * BADGE_PADDING, BADGE_HEIGHT)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(get_color_token('border.light'))  # the theme's .cnt, read at each paint
+            painter.drawRoundedRect(badge, BADGE_HEIGHT / 2, BADGE_HEIGHT / 2)
+            painter.setFont(badge_font)
+            painter.setPen(get_color_token('text.secondary'))
+            painter.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), BADGE_TEXT)
+        painter.restore()
+
+
 class GalleryFilesPanel(QWidget):
     """Files of one gallery, with changes held until apply_changes()."""
 
     pending_changed = pyqtSignal(bool)
+    pending_text_changed = pyqtSignal(str)  # pending_text(), at every change
     changes_applied = pyqtSignal()
     cover_requested = pyqtSignal(str)  # full path of the file to use as the cover
     preview_sheet_requested = pyqtSignal()
 
     def __init__(self, gallery_path: str, queue_manager, parent=None):
         super().__init__(parent)
+        self.setObjectName("galleryFilesPanel")
         self.gallery_path = gallery_path
         self.queue_manager = queue_manager
         self.gallery_item = queue_manager.get_item(gallery_path)
@@ -154,10 +299,12 @@ class GalleryFilesPanel(QWidget):
         self._sizes: Dict[str, int] = {}
         self._dims: Dict[str, tuple[int, int]] = {}
         self._rows: Dict[str, QTreeWidgetItem] = {}
+        self._sort_key = explorer_sort_key()
 
         # Pushed in by the window
         self._online_states: Dict[str, str] = {}
         self._image_links: Dict[str, dict] = {}
+        self._host_name = DEFAULT_HOST_NAME
 
         self._editable = True
         self._lock_reason = ''
@@ -166,6 +313,7 @@ class GalleryFilesPanel(QWidget):
         self._folder_missing = False
         self._is_video = False  # set by load(): a single video file, not a folder
         self._last_pending = False
+        self._last_pending_text = ""
         self._colors = get_online_status_colors()
 
         self._preview_pool = QThreadPool(self)
@@ -185,36 +333,101 @@ class GalleryFilesPanel(QWidget):
         """Build the widgets; nothing is read from disk here."""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
+        layout.addWidget(self._build_toolbar())
+
+        # A folder that can't be read, and the scan's progress: under the toolbar, 14 px in
         self.notice_label = QLabel()
         self.notice_label.setProperty("class", "status-warning")
         self.notice_label.setWordWrap(True)
+        self.notice_label.setContentsMargins(TOOLBAR_PADDING[0], 4, TOOLBAR_PADDING[0], 4)
         self.notice_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.notice_label.setVisible(False)
         layout.addWidget(self.notice_label)
 
-        scan_row = QHBoxLayout()
+        self.scan_row = QWidget()
+        scan_layout = QHBoxLayout(self.scan_row)
+        scan_layout.setContentsMargins(TOOLBAR_PADDING[0], 4, TOOLBAR_PADDING[0], 4)
         self.scan_label = QLabel("Scanning files")
         self.scan_label.setProperty("class", "status-muted")
         self.scan_progress = QProgressBar()
         self.scan_progress.setTextVisible(True)
-        scan_row.addWidget(self.scan_label)
-        scan_row.addWidget(self.scan_progress, 1)
-        self.scan_label.setVisible(False)
-        self.scan_progress.setVisible(False)
-        layout.addLayout(scan_row)
+        scan_layout.addWidget(self.scan_label)
+        scan_layout.addWidget(self.scan_progress, 1)
+        self.scan_row.setVisible(False)
+        layout.addWidget(self.scan_row)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_file_list(), 1)
+        body.addWidget(self._build_details_pane())
+        layout.addLayout(body, 1)
 
-        # Left side - file list
-        left_widget = QGroupBox("Files")
-        left_layout = QVBoxLayout()
+        self._update_edit_buttons()
+        self.update_button_states()
+        self._show_selection_details()
 
+    def _build_toolbar(self) -> QWidget:
+        """Add files, Remove, "Select: all invalid (N) offline on <host> (N)", and the summary at the right."""
+        self.toolbar = QWidget()
+        self.toolbar.setObjectName("filesToolbar")
+        self.toolbar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bar = QHBoxLayout(self.toolbar)
+        # The QSS bottom border is drawn inside the strip, so the bottom margin counts it too
+        bar.setContentsMargins(TOOLBAR_PADDING[0], TOOLBAR_PADDING[1], TOOLBAR_PADDING[0], TOOLBAR_PADDING[1] + 1)
+        bar.setSpacing(TOOLBAR_GAP)
+
+        self.add_btn = styled_button("Add files")
+        self.add_btn.clicked.connect(self.add_files)
+        self.remove_btn = styled_button("Remove")
+        self.remove_btn.clicked.connect(self.remove_selected)
+        self.remove_btn.setEnabled(False)
+        self.preview_sheet_btn = styled_button("Preview screenshot sheet")
+        self.preview_sheet_btn.clicked.connect(self.preview_sheet_requested.emit)
+        self.preview_sheet_btn.setVisible(False)
+
+        self.select_label = QLabel("Select:")
+        set_gallery_style(self.select_label, 'mut')
+        self.select_label.setContentsMargins(SELECT_LABEL_INDENT, 0, 0, 0)
+        self.select_all_link = link_label("all")
+        self.select_all_link.linkActivated.connect(lambda _text: self.select_all())
+        self.select_invalid_link = link_label("invalid (0)")
+        self.select_invalid_link.linkActivated.connect(lambda _text: self.select_invalid())
+        self.select_offline_link = link_label(f"offline on {self._host_name} (0)")
+        self.select_offline_link.linkActivated.connect(lambda _text: self.select_offline())
+
+        # The summary wraps anywhere (a missing folder's path has no spaces to break at)
+        self.summary_label = _ValueText()
+        self.summary_label.setProperty('filesRole', 'summary')
+        self.summary_label.set_document_margin(0)
+        self.summary_label.setMinimumWidth(1)
+        self.summary_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # no caret in the toolbar
+        option = self.summary_label.document().defaultTextOption()
+        option.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.summary_label.document().setDefaultTextOption(option)
+
+        for widget in (self.add_btn, self.remove_btn, self.preview_sheet_btn, self.select_label,
+                       self.select_all_link, self.select_invalid_link, self.select_offline_link):
+            bar.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        # The summary takes the rest of the row, its text at the right end (margin-left: auto)
+        bar.addWidget(self.summary_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        return self.toolbar
+
+    def _build_file_list(self) -> QTreeWidget:
         self.file_list = QTreeWidget()
-        self.file_list.setHeaderLabels(COLUMN_HEADERS)
+        self.file_list.setObjectName("filesList")
+        self.file_list.setHeaderLabels(self._column_headers())
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.file_list.setRootIsDecorated(False)
-        self.file_list.setAlternatingRowColors(True)
+        self.file_list.setIndentation(0)
+        self.file_list.setAlternatingRowColors(False)
+        self.file_list.setUniformRowHeights(True)
+        self.file_list.setTextElideMode(Qt.TextElideMode.ElideNone)  # values show in full, never "…"
+        self.file_list.setFrameShape(QTreeWidget.Shape.NoFrame)
+        self._cell_delegate = _CellDelegate(self.file_list)
+        self.file_list.setItemDelegate(self._cell_delegate)
         self.file_list.itemSelectionChanged.connect(self.on_selection_changed)
         self.file_list.setAcceptDrops(True)
         self.file_list.dragEnterEvent = self.dragEnterEvent
@@ -224,77 +437,114 @@ class GalleryFilesPanel(QWidget):
         if header:
             header.setStretchLastSection(False)
             header.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Stretch)
-            for col in (COL_DIMS, COL_SIZE, COL_HOST, COL_UPLOADED):
-                header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        left_layout.addWidget(self.file_list)
+            for col, width in COLUMN_WIDTHS.items():
+                header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+                header.resizeSection(col, width)
+            header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        return self.file_list
 
-        button_layout = QHBoxLayout()
-        self.add_btn = QPushButton("Add Files...")
-        self.add_btn.clicked.connect(self.add_files)
-        button_layout.addWidget(self.add_btn)
+    def _build_details_pane(self) -> QWidget:
+        """The mockup's right column: preview, filename, the Path ... Thumbnail grid, then the buttons."""
+        self.details_pane = QWidget()
+        self.details_pane.setObjectName("filesDetails")
+        self.details_pane.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.details_pane.setFixedWidth(DETAILS_WIDTH)
+        pane = QVBoxLayout(self.details_pane)
+        # The 1 px separator is the list's QSS right border, as in the mockup: the pane is 290 px of its own
+        pane.setContentsMargins(DETAILS_PADDING[0], DETAILS_PADDING[1], DETAILS_PADDING[0], DETAILS_PADDING[1])
+        pane.setSpacing(0)
 
-        self.remove_btn = QPushButton("Remove Selected")
-        self.remove_btn.clicked.connect(self.remove_selected)
-        self.remove_btn.setEnabled(False)
-        button_layout.addWidget(self.remove_btn)
+        self.preview_box = _RoundedImage(PREVIEW_RADIUS, fit=True)
+        self.preview_box.set_clickable(False)
+        self.preview_box.setProperty('filesRole', 'preview')
+        self.preview_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_box.setWordWrap(True)
+        self.preview_box.setFixedHeight(PREVIEW_HEIGHT)
+        pane.addWidget(self.preview_box)
 
-        self.select_all_btn = QPushButton("Select All")
-        self.select_all_btn.clicked.connect(self.select_all)
-        button_layout.addWidget(self.select_all_btn)
+        pane.addSpacing(NAME_GAP_ABOVE)
+        self.name_label = _ValueText()
+        self.name_label.setProperty('filesRole', 'name')
+        # Hinted only vertically, as the buttons (styled_button): measured against the mockup, the
+        # 13 px semibold "IMG_0412.jpg" is 78 px wide so (the mockup's 78) and 76 fully hinted
+        font = self.name_label.font()
+        font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+        self.name_label.setFont(font)
+        self.name_label.set_document_margin(0)
+        pane.addWidget(self.name_label)
 
-        self.select_invalid_btn = QPushButton("Select Invalid")
-        self.select_invalid_btn.clicked.connect(self.select_invalid)
-        self.select_invalid_btn.setEnabled(False)
-        button_layout.addWidget(self.select_invalid_btn)
+        self.details_grid = QWidget()
+        grid = QGridLayout(self.details_grid)
+        grid.setContentsMargins(0, GRID_GAP_ABOVE, 0, 0)
+        grid.setHorizontalSpacing(0)
+        grid.setVerticalSpacing(GRID_ROW_GAP)
+        grid.setColumnMinimumWidth(0, LABEL_COLUMN)
+        grid.setColumnStretch(1, 1)
+        self._detail_rows: Dict[str, tuple] = {}
+        for row_index, (key, text) in enumerate(_DETAIL_ROWS):
+            label = QLabel(text)
+            label.setProperty('filesRole', 'label')
+            label.setFixedWidth(LABEL_COLUMN)
+            value = _PathText() if key == 'path' else _ValueText()
+            value.setProperty('filesRole', {'path': 'path', 'image': 'link', 'thumb': 'link'}.get(key, 'value'))
+            value.set_document_margin(0)
+            value.setMinimumWidth(1)
+            grid.addWidget(label, row_index, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(value, row_index, 1, Qt.AlignmentFlag.AlignTop)
+            self._detail_rows[key] = (label, value)
+        pane.addWidget(self.details_grid)
 
-        self.select_offline_btn = QPushButton("Select Offline")
-        self.select_offline_btn.clicked.connect(self.select_offline)
-        self.select_offline_btn.setEnabled(False)
-        button_layout.addWidget(self.select_offline_btn)
+        self.note_label = QLabel()
+        set_gallery_style(self.note_label, 'mut')
+        self.note_label.setWordWrap(True)
+        self.note_label.setContentsMargins(0, GRID_ROW_GAP, 0, 0)
+        self.note_label.setVisible(False)
+        pane.addWidget(self.note_label)
 
-        self.preview_sheet_btn = QPushButton("Preview screenshot sheet")
-        self.preview_sheet_btn.clicked.connect(self.preview_sheet_requested.emit)
-        self.preview_sheet_btn.setVisible(False)
-        button_layout.addWidget(self.preview_sheet_btn)
-
-        left_layout.addLayout(button_layout)
-        left_widget.setLayout(left_layout)
-        splitter.addWidget(left_widget)
-
-        # Right side - preview and details
-        right_widget = QGroupBox("Details")
-        right_layout = QVBoxLayout()
-
-        self.preview_label = QLabel()
-        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setMinimumHeight(PREVIEW_SIZE // 2)
-        right_layout.addWidget(self.preview_label)
-
-        self.details_text = QTextBrowser()
-        self.details_text.setOpenExternalLinks(True)
-        right_layout.addWidget(self.details_text, 1)
-
+        pane.addSpacing(BUTTONS_GAP_ABOVE)
         actions = QHBoxLayout()
-        self.cover_btn = QPushButton("Set as cover")
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(ICON_GAP)
+        self.cover_btn = styled_button("Set as cover")
         self.cover_btn.clicked.connect(self._request_cover)
-        self.copy_link_btn = QPushButton("Copy link")
+        self.copy_link_btn = icon_button("⧉", "Copy image link")
         self.copy_link_btn.clicked.connect(self._copy_link)
-        self.open_btn = QPushButton("Open")
+        self.open_btn = icon_button("↗", "Open")
         self.open_btn.clicked.connect(self._open_file)
-        self.show_folder_btn = QPushButton("Show in folder")
+        self.show_folder_btn = icon_button("📂", "Show in folder")
         self.show_folder_btn.clicked.connect(self._show_in_folder)
+        actions.addWidget(self.cover_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        # layout-v3's 24 px glyph boxes, each glyph where the mockup's browser sets it (the theme QSS
+        # pads by glyphNudge): ⧉ centred, ↗ 2 px right of centre. 📂 stays centred, 4 px left of the
+        # mockup's: any padding in its box makes Qt elide it
+        for btn, nudge in ((self.copy_link_btn, None), (self.open_btn, 'filesArrow'),
+                           (self.show_folder_btn, None)):
+            btn.setFixedSize(FILES_BUTTON_SIZE, FILES_BUTTON_SIZE)
+            btn.setProperty(GLYPH_NUDGE_PROPERTY, nudge)
+            actions.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions.addStretch(1)
         for btn in (self.cover_btn, self.copy_link_btn, self.open_btn, self.show_folder_btn):
             btn.setEnabled(False)
-            actions.addWidget(btn)
-        right_layout.addLayout(actions)
+        pane.addLayout(actions)
+        pane.addStretch(1)
+        return self.details_pane
 
-        right_widget.setLayout(right_layout)
-        splitter.addWidget(right_widget)
+    def _column_headers(self) -> List[str]:
+        return ["Name", "Dimensions", "Size", f"On {self._host_name}", "Uploaded"]
 
-        splitter.setSizes([500, 300])
-        layout.addWidget(splitter, 1)
+    def set_image_host_name(self, name: str) -> None:
+        """The image host's display name ("IMX.to"), for the "On ..." column and the offline link."""
+        name = name or DEFAULT_HOST_NAME
+        if name == self._host_name:
+            return
+        self._host_name = name
+        self.file_list.headerItem().setText(COL_HOST, f"On {name}")
+        self.update_button_states()
 
-        self._update_edit_buttons()
+    def set_pending_strip(self, strip: QWidget) -> None:
+        """Put the window's Apply / Discard strip directly under the toolbar."""
+        layout = self.layout()
+        layout.insertWidget(layout.indexOf(self.toolbar) + 1, strip)
 
     # ------------------------------------------------------------- loading
 
@@ -321,6 +571,7 @@ class GalleryFilesPanel(QWidget):
         self.add_btn.setVisible(not is_video)
         self.remove_btn.setVisible(not is_video)
         self.preview_sheet_btn.setVisible(is_video)
+        self._cell_delegate.show_swatches = False
 
         if not os.path.exists(self.gallery_path):
             self._folder_missing = True
@@ -337,6 +588,7 @@ class GalleryFilesPanel(QWidget):
                 self._show_notice(f"Couldn't read this gallery's folder: {self.gallery_path} ({e})")
             else:
                 self._folder_ok = True
+                self._cell_delegate.show_swatches = True  # read by the scanner, off the GUI thread
                 ordered = explorer_sort(names)
                 for name in ordered:
                     self.original_files.add(name)
@@ -346,6 +598,7 @@ class GalleryFilesPanel(QWidget):
         self._update_edit_buttons()
         self.update_button_states()
         self._emit_pending()
+        self.on_selection_changed()
 
     def _show_notice(self, text: str) -> None:
         self.notice_label.setText(text)
@@ -356,8 +609,11 @@ class GalleryFilesPanel(QWidget):
 
         The rows follow the window's latest snapshot (set_image_links) and are
         read-only: there is no file on disk to open, remove or make the cover.
+        Rows of changes still pending (the folder went after it was listed) stay
+        until they are discarded.
         """
-        for name in [n for n in self._rows if n not in self._image_links]:
+        for name in [n for n in self._rows if n not in self._image_links
+                     and n not in self.added_files and n not in self.removed_files]:
             self.original_files.discard(name)
             self._drop_row(name)
         for name in explorer_sort(list(self._image_links)):
@@ -374,22 +630,55 @@ class GalleryFilesPanel(QWidget):
                 self._dims[name] = (width, height)
             self._update_row(name)
 
-        self._show_notice(self.summary_text())
+    def _enter_folder_missing(self) -> None:
+        """The folder went after it was listed: show what a missing folder shows, read-only.
+
+        Pending changes are kept (Discard drops them); nothing on disk is touched.
+        """
+        self._halt_scanning()
+        self._folder_missing = True
+        self._folder_ok = False
+        self._cell_delegate.show_swatches = False
+        for item in self._rows.values():
+            item.setData(COL_NAME, SWATCH_ROLE, None)
+        self._list_recorded_images()
+        self._refresh_all_rows()
+        self.on_selection_changed()
 
     def folder_missing(self) -> bool:
         """True when the gallery's folder is gone and the rows are the recorded images."""
         return self._folder_missing
 
     def summary_text(self) -> str:
-        """One line about the folder's state, empty while the folder is there."""
-        if not self._folder_missing:
+        """The toolbar's summary: "87 images, 412.6 MiB, all uploaded", "41 of 87 uploaded",
+        or, with the folder gone, "Folder missing: <path>" and how many recorded images show.
+
+        Pending adds aren't counted: they aren't in the gallery until Apply. The size shows
+        once every file's size is known.
+        """
+        if self._folder_missing:
+            text = f"Folder missing: {self.gallery_path}"
+            count = len(self._image_links)
+            if count:
+                noun = "image" if count == 1 else "images"
+                text += f". Showing the {count} {noun} recorded at upload."
+            return text
+        if not self._folder_ok:
             return ""
-        text = f"Folder missing: {self.gallery_path}"
-        count = len(self._image_links)
-        if count:
-            noun = "image" if count == 1 else "images"
-            text += f". Showing the {count} {noun} recorded at upload."
-        return text
+        names = [n for n in self._rows if n not in self.added_files]
+        sizes = [self._sizes.get(n) for n in names]
+        size = (format_binary_size(sum(sizes), 1)
+                if names and all(s is not None for s in sizes) else "")
+        if self._is_video:
+            return f"1 video, {size}" if size else "1 video"
+        total = len(names)
+        if not total:
+            return "No images"
+        uploaded = sum(1 for n in names if self._upload_status(n)[0] == 'uploaded')
+        if uploaded < total:
+            return f"{uploaded} of {total} uploaded"
+        noun = "image" if total == 1 else "images"
+        return f"{total} {noun}, {size}, all uploaded" if size else f"{total} {noun}, all uploaded"
 
     def _load_video(self) -> None:
         """A single video file: one row, no scan."""
@@ -435,11 +724,11 @@ class GalleryFilesPanel(QWidget):
         self.scanner.file_info.connect(self._on_file_info)
         self.scanner.file_scanned.connect(self.on_file_scanned)
         self.scanner.progress.connect(self._on_scan_progress)
+        self.scanner.file_swatch.connect(self._on_file_swatch)
         self.scanner.finished.connect(self._on_scan_finished)
         self.scan_progress.setRange(0, len(files))
         self.scan_progress.setValue(0)
-        self.scan_label.setVisible(True)
-        self.scan_progress.setVisible(True)
+        self.scan_row.setVisible(True)
         self.scanner.start()
 
     def _from_old_scanner(self) -> bool:
@@ -464,8 +753,7 @@ class GalleryFilesPanel(QWidget):
             batch, self._scan_backlog = self._scan_backlog, {}
             self._start_scanner(batch)
         else:
-            self.scan_label.setVisible(False)
-            self.scan_progress.setVisible(False)
+            self.scan_row.setVisible(False)
 
     @staticmethod
     def _release_scanner(scanner: FileScanner) -> None:
@@ -476,7 +764,8 @@ class GalleryFilesPanel(QWidget):
         normally sees it end; one still inside a read is kept alive until its
         thread ends, its results ignored.
         """
-        for sig in (scanner.file_info, scanner.file_scanned, scanner.progress, scanner.finished):
+        for sig in (scanner.file_info, scanner.file_scanned, scanner.file_swatch, scanner.progress,
+                    scanner.finished):
             try:
                 sig.disconnect()
             except (RuntimeError, TypeError):
@@ -495,8 +784,7 @@ class GalleryFilesPanel(QWidget):
         if self.scanner is not None:
             self._release_scanner(self.scanner)
             self.scanner = None
-        self.scan_label.setVisible(False)
-        self.scan_progress.setVisible(False)
+        self.scan_row.setVisible(False)
 
     def _on_file_info(self, filename: str, size_bytes: int, width: int, height: int) -> None:
         if filename not in self._rows or self._from_old_scanner():
@@ -509,6 +797,14 @@ class GalleryFilesPanel(QWidget):
             self._dims[filename] = (width, height)
         else:
             self._dims.pop(filename, None)
+
+    def _on_file_swatch(self, filename: str, image: QImage) -> None:
+        item = self._rows.get(filename)
+        if item is None or self._from_old_scanner() or image.isNull():
+            return
+        pixmap = QPixmap.fromImage(image)
+        pixmap.setDevicePixelRatio(SWATCH_SCALE)
+        item.setData(COL_NAME, SWATCH_ROLE, pixmap)
 
     def on_file_scanned(self, filename: str, is_valid: bool, error_msg: str):
         """Handle a file scan result"""
@@ -559,15 +855,38 @@ class GalleryFilesPanel(QWidget):
                     return None
         return None
 
+    def _insert_row(self, filename: str) -> QTreeWidgetItem:
+        """A new row, at its place in Explorer's order whatever order the rows arrive in."""
+        item = QTreeWidgetItem([""] * (COL_UPLOADED + 1))
+        item.setData(COL_NAME, Qt.ItemDataRole.UserRole, filename)
+        count = self.file_list.topLevelItemCount()
+        last = self.file_list.topLevelItem(count - 1) if count else None
+        key = self._sort_key
+        if last is None or key(last.data(COL_NAME, Qt.ItemDataRole.UserRole)) < key(filename):
+            self.file_list.addTopLevelItem(item)  # listing a folder: already in order
+        else:
+            names = [self.file_list.topLevelItem(i).data(COL_NAME, Qt.ItemDataRole.UserRole)
+                     for i in range(count)]
+            self.file_list.insertTopLevelItem(bisect_left(names, key(filename), key=key), item)
+        self._rows[filename] = item
+        return item
+
+    def _is_cover(self, filename: str) -> bool:
+        """The gallery's cover file (its first cover_source_path), as the Overview shows it."""
+        if filename in self.added_files or self._is_video:
+            return False
+        parts = [p.strip() for p in (getattr(self.gallery_item, 'cover_source_path', None) or "").split(";")]
+        cover = next((p for p in parts if p), "")
+        if not cover:
+            return False
+        same = os.path.normcase(os.path.normpath(cover))
+        return same == os.path.normcase(os.path.normpath(os.path.join(self.gallery_path, filename)))
+
     def _update_row(self, filename: str) -> None:
         """Create or refresh a row from the panel's state."""
         item = self._rows.get(filename)
         if item is None:
-            item = QTreeWidgetItem([""] * len(COLUMN_HEADERS))
-            item.setData(COL_NAME, Qt.ItemDataRole.UserRole, filename)
-            item.setTextAlignment(COL_SIZE, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.file_list.addTopLevelItem(item)
-            self._rows[filename] = item
+            item = self._insert_row(filename)
 
         pending = filename in self.added_files
         removed = filename in self.removed_files
@@ -580,10 +899,11 @@ class GalleryFilesPanel(QWidget):
         size_bytes = self._sizes.get(filename)
 
         item.setText(COL_NAME, f"{filename} (new)" if pending else filename)
-        item.setText(COL_DIMS, f"{dims[0]} x {dims[1]}" if dims else "")
-        item.setText(COL_SIZE, format_binary_size(size_bytes) if size_bytes is not None else "")
+        item.setData(COL_NAME, COVER_ROLE, self._is_cover(filename))
+        item.setText(COL_DIMS, f"{dims[0]} × {dims[1]}" if dims else "")
+        item.setText(COL_SIZE, format_binary_size(size_bytes, 1) if size_bytes is not None else "")
 
-        # On image host
+        # On <image host>: the status word, or "Not checked" in text.secondary
         host_key = None
         if pending or self._is_video:
             host_text = DASH
@@ -599,46 +919,38 @@ class GalleryFilesPanel(QWidget):
         item.setText(COL_HOST, host_text)
         self._set_foreground(item, COL_HOST, host_key)
 
-        # Uploaded
+        # Uploaded: the upload time when one is recorded, else the state
         bad = False
-        style = self.style()
-        icon = style.StandardPixmap.SP_DialogApplyButton if style is not None else None
         if pending or self._is_video:
             uploaded_text = DASH
             tooltip = "Added: copied into the gallery when you click Apply" if pending else ""
-            if style is not None:
-                icon = style.StandardPixmap.SP_FileDialogNewFolder if pending else icon
         elif not is_valid:
             uploaded_text, tooltip, bad = "Invalid", f"Invalid: {error_msg}", True
-            if style is not None:
-                icon = style.StandardPixmap.SP_DialogCancelButton
         elif upload_status == 'failed':
             uploaded_text, tooltip, bad = "Failed", f"Upload failed: {upload_error or 'unknown error'}", True
-            if style is not None:
-                icon = style.StandardPixmap.SP_DialogCancelButton
         elif upload_status == 'uploaded':
-            uploaded_text, tooltip = "Uploaded", "Uploaded successfully"
+            ts = (self._image_links.get(filename) or {}).get('uploaded_ts')
+            uploaded_text = format_day_time(ts) or "Uploaded"
+            tooltip = "Uploaded successfully"
         else:
             uploaded_text, tooltip = "Pending", "Not uploaded yet"
-            if style is not None:
-                icon = style.StandardPixmap.SP_ArrowRight
         if removed:
             tooltip = "Removed: goes to the Recycle Bin when you click Apply"
         item.setText(COL_UPLOADED, uploaded_text)
         item.setToolTip(COL_NAME, tooltip)
         item.setToolTip(COL_UPLOADED, tooltip)
-        self._set_foreground(item, COL_NAME, 'offline' if bad else None)
         self._set_foreground(item, COL_UPLOADED, 'offline' if bad else None)
-        if style is not None and icon is not None:
-            item.setIcon(COL_NAME, style.standardIcon(icon))
 
-        for col in range(len(COLUMN_HEADERS)):
+        for col in range(COL_UPLOADED + 1):
             font = item.font(col)
             font.setStrikeOut(removed)
             item.setFont(col, font)
 
     def _set_foreground(self, item: QTreeWidgetItem, col: int, color_key: Optional[str]) -> None:
-        if color_key:
+        """A status colour (get_online_status_colors) or text.secondary; None leaves the QSS colour."""
+        if color_key == 'secondary':
+            item.setForeground(col, get_color_token('text.secondary'))
+        elif color_key:
             item.setForeground(col, self._colors[color_key])
         else:
             item.setData(col, Qt.ItemDataRole.ForegroundRole, None)
@@ -671,7 +983,8 @@ class GalleryFilesPanel(QWidget):
         self._refresh_all_rows()
 
     def set_image_links(self, images: List[tuple]) -> None:
-        """[(filename, {'image_url', 'thumb_url', ...}), ...] for the uploaded images."""
+        """[(filename, {'image_url', 'thumb_url', 'size_bytes', 'width', 'height', 'uploaded_ts'}), ...]
+        for the uploaded images (GallerySnapshot.images)."""
         links: Dict[str, dict] = {}
         for entry in images or []:
             if isinstance(entry, (list, tuple)) and len(entry) >= 2 and isinstance(entry[1], dict):
@@ -686,11 +999,27 @@ class GalleryFilesPanel(QWidget):
     def has_pending_changes(self) -> bool:
         return bool(self.added_files or self.removed_files)
 
+    def pending_text(self) -> str:
+        """The pending strip's text: "2 files to add, 1 to remove. Nothing changes on disk until you apply."
+        Empty with nothing pending."""
+        adds, removes = len(self.added_files), len(self.removed_files)
+        parts = []
+        if adds:
+            parts.append(f"{adds} file{'' if adds == 1 else 's'} to add")
+        if removes:
+            noun = "" if adds else (" file" if removes == 1 else " files")
+            parts.append(f"{removes}{noun} to remove")
+        return f"{', '.join(parts)}. {PENDING_TAIL}" if parts else ""
+
     def _emit_pending(self) -> None:
         pending = self.has_pending_changes()
         if pending != self._last_pending:
             self._last_pending = pending
             self.pending_changed.emit(pending)
+        text = self.pending_text()
+        if text != self._last_pending_text:
+            self._last_pending_text = text
+            self.pending_text_changed.emit(text)
 
     def add_files(self):
         """Pick files to add to the gallery"""
@@ -815,8 +1144,9 @@ class GalleryFilesPanel(QWidget):
             log(f"Files of {self.gallery_path} are locked; changes not applied yet", level="info", category="ui")
             return
         if not os.path.isdir(self.gallery_path):
-            # Moved or gone since it was listed: keep the changes, touch nothing.
-            self._show_notice(f"This gallery's folder is missing: {self.gallery_path}")
+            # Moved or gone since it was listed: keep the changes, touch nothing, and show
+            # the tab as a missing folder shows it (the recorded images, read-only)
+            self._enter_folder_missing()
             return
         # The gallery may have uploaded since the changes were made
         self.gallery_item = self.queue_manager.get_item(self.gallery_path) or self.gallery_item
@@ -950,13 +1280,21 @@ class GalleryFilesPanel(QWidget):
             self.remove_btn.setToolTip("")
 
     def update_button_states(self):
-        """Select Invalid: a file is invalid or failed to upload. Select Offline: the last check found one offline."""
-        has_bad = any(not v for v, _ in self.file_status.values())
-        if not has_bad:
-            has_bad = any(self._upload_status(n)[0] == 'failed' for n in self._rows)
-        self.select_invalid_btn.setEnabled(has_bad)
-        self.select_offline_btn.setEnabled(any(
-            n not in self.added_files and self._online_states.get(n) == 'offline' for n in self._rows))
+        """The Select links' counts and the summary.
+
+        "invalid (N)" counts the invalid files and the failed uploads; "offline on <host> (N)" the
+        images the last check found offline. A link with a count of 0 is disabled (not clickable).
+        """
+        invalid = sum(1 for n in self._rows if not self.file_status.get(n, (True, ""))[0]
+                      or self._upload_status(n)[0] == 'failed')
+        offline = sum(1 for n in self._rows
+                      if n not in self.added_files and self._online_states.get(n) == 'offline')
+        self.select_all_link.setEnabled(bool(self._rows))
+        self.select_invalid_link.setText(f"invalid ({invalid})")
+        self.select_invalid_link.setEnabled(invalid > 0)
+        self.select_offline_link.setText(f"offline on {self._host_name} ({offline})")
+        self.select_offline_link.setEnabled(offline > 0)
+        self.summary_label.set_value(self.summary_text())
 
     # ----------------------------------------------------------- selection
 
@@ -1012,84 +1350,110 @@ class GalleryFilesPanel(QWidget):
         self.copy_link_btn.setEnabled(bool(single and (self._image_links.get(single) or {}).get('image_url')))
         self.open_btn.setEnabled(single is not None and not self._folder_missing)
         self.show_folder_btn.setEnabled(single is not None and not self._folder_missing)
-        why = FOLDER_MISSING_TOOLTIP if self._folder_missing else ""
-        for btn in (self.cover_btn, self.open_btn, self.show_folder_btn):
-            btn.setToolTip(why)
+        # A glyph button's tooltip is its name, so it keeps one
+        for btn, name in ((self.cover_btn, ""), (self.open_btn, "Open"), (self.show_folder_btn, "Show in folder")):
+            btn.setToolTip(FOLDER_MISSING_TOOLTIP if self._folder_missing else name)
 
     def on_selection_changed(self):
         """Update buttons, details and preview for the selection"""
-        selected = self._selected_names()
-        single = selected[0] if len(selected) == 1 else None
         self._update_action_buttons()
-
-        if single is not None:
-            self.show_file_details(single)
-            self._load_preview(self._path_for(single))
-        else:
-            self._preview_gen += 1
-            self.preview_label.clear()
-            if selected:
-                self.details_text.setText(f"{len(selected)} files selected")
-            else:
-                self.details_text.clear()
+        self._show_selection_details()
 
     # -------------------------------------------------------- side panel
 
-    def show_file_details(self, filename: str):
-        """Full details of one file, read from its source while it waits to be added"""
-        esc = html.escape
-        path = self._path_for(filename)
-        lines = [f"<b>File:</b> {esc(filename)}", f"<b>Path:</b> {esc(path)}"]
-
-        size_bytes = self._sizes.get(filename)
-        if size_bytes is not None:
-            lines.append(f"<b>Size:</b> {esc(format_binary_size(size_bytes))}")
-        dims = self._file_dims(filename)
-        if dims:
-            lines.append(f"<b>Dimensions:</b> {dims[0]} x {dims[1]}")
-
-        if filename in self.file_status:
-            is_valid, error_msg = self.file_status[filename]
-            lines.append("<b>Status:</b> Valid image" if is_valid
-                         else f"<b>Status:</b> {esc(error_msg)}")
-
-        if filename not in self.added_files and not self._is_video:
-            upload_status, upload_error = self._upload_status(filename)
-            if upload_status == 'uploaded':
-                lines.append("<b>Upload:</b> Uploaded")
-            elif upload_status == 'failed':
-                lines.append(f"<b>Upload:</b> Failed: {esc(upload_error or 'unknown error')}")
+    def _show_selection_details(self) -> None:
+        selected = self._selected_names()
+        single = selected[0] if len(selected) == 1 else None
+        if single is not None:
+            self.show_file_details(single)
+            if self._folder_missing:
+                self._preview_gen += 1
+                self.preview_box.set_image(None)
+                self.preview_box.setText(NO_PREVIEW_FOLDER_MISSING)  # nothing is downloaded
             else:
-                lines.append("<b>Upload:</b> Not uploaded yet")
-            state = self._online_states.get(filename)
-            if state in _STATE_LABELS:
-                lines.append(f"<b>On image host:</b> {_STATE_LABELS[state]}")
-            data = self._image_links.get(filename) or {}
-            image_url = data.get('image_url') or ''
-            thumb_url = data.get('thumb_url') or data.get('thumbnail_url') or ''
-            if image_url:
-                lines.append(f"<b>Image link:</b> <a href='{esc(image_url, quote=True)}'>{esc(image_url)}</a>")
-            if thumb_url:
-                lines.append(f"<b>Thumbnail link:</b> <a href='{esc(thumb_url, quote=True)}'>{esc(thumb_url)}</a>")
+                self._load_preview(self._path_for(single))
+            return
+        self._preview_gen += 1
+        self.preview_box.set_image(None)
+        self.preview_box.setText(f"{len(selected)} files selected" if selected else "No file selected")
+        self.name_label.setVisible(False)
+        self.details_grid.setVisible(False)
+        self.note_label.setVisible(False)
 
-        if not os.path.exists(path):
-            lines.append("<b>Note:</b> File not found on disk")
+    def show_file_details(self, filename: str):
+        """One file's name, its Path ... Thumbnail grid (a Problem row for an invalid file or a
+        failed upload) and a note for a pending change. A file waiting to be added is read at its source."""
+        self.name_label.set_value(filename)
+        self.name_label.setVisible(True)
+
+        dims = self._file_dims(filename)
+        size_bytes = self._sizes.get(filename)
+        data = {} if filename in self.added_files else (self._image_links.get(filename) or {})
+        problem = ""
+        if filename in self.file_status and not self.file_status[filename][0]:
+            problem = self.file_status[filename][1]
+        elif filename not in self.added_files and not self._is_video:
+            upload_status, upload_error = self._upload_status(filename)
+            if upload_status == 'failed':
+                problem = upload_error or "The upload failed"
+        values = {
+            'path': self._path_for(filename),
+            'dims': f"{dims[0]} × {dims[1]}" if dims else "",
+            'size': format_binary_size(size_bytes, 1) if size_bytes is not None else "",
+            'image': data.get('image_url') or "",
+            'thumb': data.get('thumb_url') or data.get('thumbnail_url') or "",
+            'problem': problem,
+        }
+        for key, (label, value) in self._detail_rows.items():
+            value.set_value(values[key])
+            shown = key != 'problem' or bool(problem)
+            label.setVisible(shown)
+            value.setVisible(shown)
+        if problem:
+            set_status_color(self._detail_rows['problem'][1], 'offline')
+        self.details_grid.setVisible(True)
+
+        note = ""
         if filename in self.added_files:
             if filename in self.original_files:
-                lines.append("<i>Added in this session. It replaces the gallery's file of the same name, "
-                             "which goes to the Recycle Bin when you click Apply.</i>")
+                note = ("Added in this session. It replaces the gallery's file of the same name, "
+                        "which goes to the Recycle Bin when you click Apply.")
             else:
-                lines.append("<i>Added in this session. It is copied into the gallery when you click Apply.</i>")
+                note = "Added in this session. It is copied into the gallery when you click Apply."
         elif filename in self.removed_files:
-            lines.append("<i>Marked for removal. It goes to the Recycle Bin when you click Apply.</i>")
+            note = "Marked for removal. It goes to the Recycle Bin when you click Apply."
+        self.note_label.setText(note)
+        self.note_label.setVisible(bool(note))
 
-        self.details_text.setHtml("<br>".join(lines))
+    def detail_labels(self) -> List[str]:
+        """The details grid's labels showing, top to bottom."""
+        if self.details_grid.isHidden():
+            return []
+        return [label.text() for label, _value in self._detail_rows.values() if not label.isHidden()]
+
+    def detail_value(self, label_text: str) -> str:
+        """The value beside a details label ("Path", "Size", ...), as given."""
+        for label, value in self._detail_rows.values():
+            if label.text() == label_text:
+                return value.value()
+        raise KeyError(label_text)
+
+    def details_plain_text(self) -> str:
+        """The details pane's text, line by line: what the preview box says, the name, the grid, the note."""
+        lines = [] if self.preview_box.has_image() or not self.preview_box.text() else [self.preview_box.text()]
+        if not self.name_label.isHidden():
+            lines.append(self.name_label.value())
+        lines += [f"{text}: {self.detail_value(text)}" for text in self.detail_labels()]
+        if not self.note_label.isHidden():
+            lines.append(self.note_label.text())
+        return "\n".join(lines)
 
     def _load_preview(self, path: str) -> None:
         """Load a scaled preview on the panel's pool thread."""
         self._preview_gen += 1
-        self.preview_label.clear()
-        task = BackgroundTask(lambda gen=self._preview_gen: (gen, read_scaled_image(path, PREVIEW_SIZE)))
+        self.preview_box.set_image(None)
+        self.preview_box.setText("")
+        task = BackgroundTask(lambda gen=self._preview_gen: (gen, read_scaled_image(path, PREVIEW_READ_SIDE)))
         task.signals.finished.connect(self._on_preview_loaded)
         self._preview_signals = task.signals
         self._preview_pool.start(task)
@@ -1099,9 +1463,9 @@ class GalleryFilesPanel(QWidget):
         if gen != self._preview_gen:
             return
         if image is None or image.isNull():
-            self.preview_label.setText("No preview")
+            self.preview_box.setText(NO_PREVIEW)
             return
-        self.preview_label.setPixmap(QPixmap.fromImage(image))
+        self.preview_box.set_image(image)
 
     def _single_selected(self) -> Optional[str]:
         names = self._selected_names()

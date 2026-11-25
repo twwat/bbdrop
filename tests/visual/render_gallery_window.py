@@ -13,10 +13,13 @@ real settings are never read or written.
 
 Writes to --out:
     mockup-data-{theme}-overview.png        the window at 980 x 760, fed the mockup's data
-    mockup-data-{theme}-files.png           the same window on the Files tab
+    mockup-data-{theme}-files.png           the same window on the Files tab, IMG_0412.jpg selected
+    mockup-data-{theme}-files-pending.png   the same, with two files waiting to be added (the
+                                            pending strip; nothing is copied, the changes are discarded)
     mockup-data-{theme}-overview-full.png   the whole Overview at its full height
     g{id}-{theme}-{overview|overview-full|files}.png
                                             for each --db-galleries id, read from --base's DB
+                                            (Files: its first file selected)
 
 Not collected by pytest (the name has no test_ prefix).
 """
@@ -41,6 +44,7 @@ MIB = 1024 * 1024
 VISIBLE_COLUMNS = ("CUSTOM1", "CUSTOM2", "EXT1")
 ALL_HIDEABLE_COLUMNS = ("CUSTOM1", "CUSTOM2", "CUSTOM3", "CUSTOM4", "EXT1", "EXT2", "EXT3", "EXT4")
 
+MOCKUP_SELECTED_FILE = "IMG_0412.jpg"
 MOCKUP_BBCODE = (
     "[b]Summer Trip 2026[/b] — 87 images\n"
     "[url=https://imx.to/g/7xk2Pq][img]https://imx.to/u/t/2026/11/20/cover.jpg[/img][/url]\n"
@@ -213,11 +217,31 @@ def render_mockup(app, mw, folder: str, snapshot, theme: str, out: str, written:
         save(grab_overview_full(app, window), out, f"mockup-data-{theme}-overview-full.png", written)
         window.select_tab("files")
         pump(app, 4.0)
+        window.files_panel.select_file(MOCKUP_SELECTED_FILE)  # the mockup's selected row
+        pump(app, 1.0)
         save(window.grab(), out, f"mockup-data-{theme}-files.png", written)
-        window.close()
+        window.files_panel.add_paths(pending_sources(out))
+        pump(app, 1.0)
+        save(window.grab(), out, f"mockup-data-{theme}-files-pending.png", written)
+        window.force_close()  # discards the pending adds: nothing is copied
+
+
+def pending_sources(out: str) -> list:
+    """Two small JPEGs outside the gallery whose names it doesn't hold, for the pending strip's render."""
+    from PIL import Image
+    folder = os.path.join(out, "pending-source")
+    os.makedirs(folder, exist_ok=True)
+    paths = []
+    for name, colour in (("IMG_0601.jpg", (200, 180, 160)), ("IMG_0602.jpg", (160, 180, 200))):
+        path = os.path.join(folder, name)
+        if not os.path.exists(path):
+            Image.new("RGB", (400, 300), colour).save(path, quality=60)
+        paths.append(path)
+    return paths
 
 
 def render_db_galleries(app, mw, ids, base: str, theme: str, out: str, written: list) -> None:
+    from PyQt6.QtCore import Qt
     con = sqlite3.connect(os.path.join(base, "bbdrop.db"))
     try:
         for gid in ids:
@@ -230,6 +254,10 @@ def render_db_galleries(app, mw, ids, base: str, theme: str, out: str, written: 
             save(grab_overview_full(app, window), out, f"g{gid}-{theme}-overview-full.png", written)
             window.select_tab("files")
             pump(app, 4.0)
+            first = window.files_panel.file_list.topLevelItem(0)
+            if first is not None:
+                window.files_panel.select_file(first.data(0, Qt.ItemDataRole.UserRole))
+                pump(app, 1.0)
             save(window.grab(), out, f"g{gid}-{theme}-files.png", written)
             window.close()
     finally:

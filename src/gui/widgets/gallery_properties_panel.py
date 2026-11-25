@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, QThreadPool, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextOption, QTransform
+from PyQt6.QtGui import QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextOption
 from PyQt6.QtWidgets import (
     QFrame, QGridLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QSpacerItem, QStackedWidget, QTextEdit,
     QVBoxLayout, QWidget,
@@ -26,7 +26,9 @@ from PyQt6.QtWidgets import (
 
 from src.core.host_registry import get_display_name
 from src.gui.table_row_manager import format_timestamp_for_display
-from src.gui.widgets.gallery_style import STATUS_PROPERTY, link_label, repolish, set_status_color
+from src.gui.widgets.gallery_style import (
+    STATUS_PROPERTY, link_label, paint_rounded_pixmap, repolish, set_status_color,
+)
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.gui.widgets.video_sheet_utils import resolve_sheet_path
 from src.processing.tasks import BackgroundTask
@@ -317,17 +319,23 @@ class _ClickLabel(QLabel):
 
 
 class _RoundedImage(_ClickLabel):
-    """An image scaled to cover the widget, centred, cropped and clipped to rounded corners.
+    """An image clipped to rounded corners: scaled to cover the widget, centred and cropped, or
+    with ``fit`` scaled to fit inside it, centred, whole.
 
-    Without an image it is a plain label: the theme QSS draws its fill and text.
+    Without an image it is a plain label: the theme QSS draws its fill and text. With ``fit``
+    the fill also shows around the image.
     """
 
-    def __init__(self, radius: int, parent=None):
+    def __init__(self, radius: int, parent=None, fit: bool = False):
         super().__init__("", parent)
         self._radius = radius
+        self._fit = fit
         self._image: Optional[QImage] = None
         self._cache: Optional[QPixmap] = None
         self.file_name = ""  # the file a thumbnail tile shows
+
+    def radius(self) -> int:
+        return self._radius
 
     def set_image(self, image: Optional[QImage]) -> None:
         self._image = image if image is not None and not image.isNull() else None
@@ -337,8 +345,16 @@ class _RoundedImage(_ClickLabel):
     def has_image(self) -> bool:
         return self._image is not None
 
-    def _scaled(self, ratio: float) -> QPixmap:
-        size = QSize(max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio)))
+    def _target(self) -> QRectF:
+        """Where the image goes: the whole widget, or with ``fit`` the image's shape fitted and centred."""
+        if not self._fit:
+            return QRectF(self.rect())
+        size = self._image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        return QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
+                      max(1, size.width()), max(1, size.height()))
+
+    def _scaled(self, target: QRectF, ratio: float) -> QPixmap:
+        size = QSize(max(1, round(target.width() * ratio)), max(1, round(target.height() * ratio)))
         if self._cache is None or self._cache.size() != size:
             image = self._image.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                        Qt.TransformationMode.SmoothTransformation)
@@ -351,14 +367,12 @@ class _RoundedImage(_ClickLabel):
         if self._image is None:
             super().paintEvent(event)
             return
-        ratio = max(1.0, self.devicePixelRatioF())
-        brush = QBrush(self._scaled(ratio))
-        brush.setTransform(QTransform.fromScale(1 / ratio, 1 / ratio))
+        if self._fit:
+            super().paintEvent(event)  # the QSS box (rounded fill) shows around a fitted image
+        target = self._target()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(brush)
-        painter.drawRoundedRect(QRectF(self.rect()), self._radius, self._radius)
+        paint_rounded_pixmap(painter, target, self._scaled(target, max(1.0, self.devicePixelRatioF())),
+                             self._radius)
         painter.end()
 
 
