@@ -289,6 +289,10 @@ QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:disabled { 
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"] { background: transparent; border: 1px solid transparent; border-radius: 4px; color: $colors.dark.text.secondary; font-size: 9.75pt; padding: 0px; }
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:hover { border: 1px solid $colors.dark.border.default; }
 QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:disabled { color: $colors.dark.text.muted; }
+/* The glyph fonts the mockup's browser falls back to (gallery_style.GLYPH_FONTS); no menu arrow on the More button */
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphFont="symbol"] { font-family: "Segoe UI Symbol"; }
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphFont="math"] { font-family: "Cambria Math"; }
+QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]::menu-indicator { image: none; width: 0px; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"] { color: $colors.dark.accent.primary; font-size: 8.625pt; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"]:disabled { color: $colors.dark.text.secondary; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.dark.text.secondary; }
@@ -321,26 +325,28 @@ QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="inlineEdit"] { backgrou
 QWidget#galleryAttentionBar { background-color: $colors.dark.status.attention_bg; border: none; border-bottom: 1px solid $colors.dark.status.warning_light; }
 QWidget#galleryAttentionBar QLabel#attentionText { color: $colors.dark.text.primary; font-size: 9pt; }
 
-/* Gallery Properties window: Overview right column (journey) */
-QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { font-weight: bold; }
-QWidget#galleryJourney QLabel[journeyRole="summary"],
-QWidget#galleryJourney QLabel[journeyRole="times"],
-QWidget#galleryJourney QLabel[journeyRole="progress"] { color: $colors.dark.text.secondary; }
-QWidget#galleryJourney QTextEdit[journeyRole] { background: transparent; border: none; color: $colors.dark.text.primary; }
-QWidget#galleryJourney QTextEdit[journeyRole="error"] { color: $colors.dark.status.error; }
+/* Gallery Properties window: Overview right column, the journey (the mockup's .tl, .st, .n, .row, .bar2).
+   The timeline's line is painted by the journey in lineColor; the circles' fills and the row sentence's
+   colours are set per widget from Python (status colours), so only their shape and type live here.
+   Ruling R8: Qt draws whole pixels, so the step title and summary (12.5 px) are 9pt and the row text
+   (11.5 px) 8.5pt, the header links (11.5 px) 8.25pt: the sizes whose boxes land closest to the mockup's. */
+QWidget#galleryJourney { qproperty-lineColor: $colors.dark.border.light; }
+QWidget#galleryJourney QFrame[journeyRole="stepCard"] { background-color: $colors.dark.background.primary; border: 1px solid $colors.dark.border.light; border-radius: 5px; }
+QWidget#galleryJourney QLabel[journeyRole="circle"] { color: #ffffff; border: none; border-radius: 10px; padding-bottom: 1px; font-size: 8.25pt; font-weight: bold; }
+/* The mockup's browser draws its check from Segoe UI Symbol, a size larger than Segoe UI's */
+QWidget#galleryJourney QLabel[journeyRole="circle"][journeyCircle="done"], QWidget#galleryJourney QLabel[journeyRole="circle"][journeyCircle="posted"] { font-family: "Segoe UI Symbol"; font-size: 9pt; }
+QWidget#galleryJourney QLabel[journeyRole="stepTitle"] { color: $colors.dark.text.primary; font-size: 9pt; font-weight: bold; }
+QWidget#galleryJourney QLabel[journeyRole="summary"] { color: $colors.dark.text.secondary; font-size: 9pt; font-weight: normal; }
+QWidget#galleryJourney QWidget[journeyRole="headerActions"] QLabel[galleryStyle="link"] { font-size: 8.25pt; font-weight: bold; }
+QWidget#galleryJourney QTextEdit[journeyRole] { background: transparent; border: none; padding: 0px; color: $colors.dark.text.primary; }
+QWidget#galleryJourney QTextEdit[journeyRole="status"] { font-size: 8.5pt; }
+QWidget#galleryJourney QTextEdit[journeyRole="link"] { color: $colors.dark.accent.primary; font-family: Consolas; font-size: 8.25pt; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="offline"] QTextEdit[journeyRole="link"] { color: $colors.dark.text.muted; }
+QWidget#galleryJourney QTextEdit[journeyRole="error"] { color: $colors.dark.status.error; font-size: 8.5pt; }
 QWidget#galleryJourney QTextEdit[journeyRole="preview"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.border.default; border-radius: 3px; padding: 4px; color: $colors.dark.text.secondary; }
-QWidget#galleryJourney QFrame[journeyRole="dot"] { border-radius: 6px; border: 2px solid $colors.dark.border.default; background-color: transparent; }
-QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="done"] { background-color: $colors.dark.status.success; border: 2px solid $colors.dark.status.success; }
-QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="attention"] { background-color: $colors.dark.status.warning; border: 2px solid $colors.dark.status.warning; }
-QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="active"] { background-color: $colors.dark.progress.uploading; border: 2px solid $colors.dark.progress.uploading_border; }
-QWidget#galleryJourney QFrame[journeyRole="dot"][journeyStep="todo"] { background-color: transparent; border: 2px solid $colors.dark.border.default; }
-QWidget#galleryJourney QFrame[journeyRole="line"] { background-color: $colors.dark.border.default; border: none; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"] { background-color: $colors.dark.background.secondary; border: 1px solid $colors.dark.border.default; border-left: 4px solid $colors.dark.border.default; border-radius: 4px; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="online"] { border-left: 4px solid $colors.dark.status.success; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="offline"],
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="failed"] { border-left: 4px solid $colors.dark.status.error; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="uploading"] { border-left: 4px solid $colors.dark.progress.uploading; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="done_unchecked"] { border-left: 4px solid $colors.dark.status.warning; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.dark.background.hover; border: 1px solid $colors.dark.accent.primary; border-left: 4px solid $colors.dark.accent.primary; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"] { background: transparent; border: none; border-top: 1px solid $colors.dark.border.light; }
+QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.dark.background.hover; }
+QWidget#galleryJourney QProgressBar[journeyRole="bar"] { background-color: $colors.dark.border.light; border: none; border-radius: 3px; min-height: 5px; max-height: 5px; }
+QWidget#galleryJourney QProgressBar[journeyRole="bar"]::chunk { background-color: $colors.dark.progress.uploading; border: none; border-radius: 3px; }
 QWidget#galleryJourney QPushButton[flat="true"] { background: transparent; border: none; color: $colors.dark.accent.primary; }
 QWidget#galleryJourney QPushButton[flat="true"]:hover { color: $colors.dark.accent.highlight; }

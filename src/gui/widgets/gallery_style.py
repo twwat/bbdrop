@@ -5,7 +5,8 @@ The shared looks of the Gallery Properties window, from the approved mockup
 
     galleryStyle "b"         normal button (.b)
     galleryStyle "bPrimary"  primary button (.b.pr): outlined and written in the accent colour
-    galleryStyle "ic"        22 x 22 icon button (.ic); its border shows on hover
+    galleryStyle "ic"        22 x 22 icon button (.ic); its border shows on hover; glyphFont
+                             picks the glyph's font, as the mockup's browser does
     galleryStyle "link"      blue label link (.link / .blu)
     galleryStyle "mut"       muted text (.mut)
     galleryStyle "badge"     count badge (.cnt)
@@ -27,7 +28,14 @@ from src.gui.theme_manager import get_color_token, get_online_status_colors
 
 STYLE_PROPERTY = 'galleryStyle'
 STATUS_PROPERTY = 'statusColor'
+GLYPH_FONT_PROPERTY = 'glyphFont'
 ICON_BUTTON_SIZE = 22
+
+# The font the mockup's browser falls back to for each glyph Segoe UI draws differently (matched
+# pixel by pixel against the mockup's render). The theme QSS maps 'symbol' to Segoe UI Symbol and
+# 'math' to Cambria Math. Without it ⋯ draws as 1 px dots against the mockup's 2 x 2, ✕ in hairlines,
+# and ⧉ ⟳ ↻ ⤢ a size smaller.
+GLYPH_FONTS = {"⋯": 'math', "✕": 'symbol', "⧉": 'math', "⟳": 'math', "↻": 'math', "⤢": 'math'}
 
 # Keys for set_status_color: the first three from get_online_status_colors, the
 # last two from the theme QSS (text.secondary and text.muted)
@@ -58,11 +66,15 @@ def styled_button(text: str, primary: bool = False) -> QPushButton:
 
 
 def icon_button(glyph: str, tooltip: str) -> QToolButton:
-    """A 22 x 22 glyph button (.ic) with a tooltip."""
+    """A 22 x 22 glyph button (.ic) with a tooltip, which is also its accessible name."""
     button = QToolButton()
     button.setText(glyph)
     button.setToolTip(tooltip)
+    button.setAccessibleName(tooltip)
     button.setProperty(STYLE_PROPERTY, 'ic')
+    font = GLYPH_FONTS.get(glyph)
+    if font:
+        button.setProperty(GLYPH_FONT_PROPERTY, font)
     button.setFixedSize(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button

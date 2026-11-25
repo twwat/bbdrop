@@ -812,11 +812,9 @@ class TestWindow:
         snap.local_files = [os.path.join(item.path, 'a.jpg')]
         window = open_gallery_properties(env.mw, item.path)
         with patch.object(window.properties_panel, 'set_renamed') as panel_renamed, \
-                patch.object(window.properties_panel, 'set_thumbnail_sources') as sources, \
-                patch.object(window.journey, 'set_renamed') as journey_renamed:
+                patch.object(window.properties_panel, 'set_thumbnail_sources') as sources:
             env.wait_loaded(window)
-        panel_renamed.assert_called_with(True)
-        journey_renamed.assert_called_with(True)
+        panel_renamed.assert_called_with(True)  # Properties shows it; the journey doesn't (the mockup)
         sources.assert_called_with(snap.local_files, folder_exists=snap.folder_exists)
         assert window.journey.host_ids() == ['keep2share']
         assert window.attention_bar.isVisibleTo(window)

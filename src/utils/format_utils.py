@@ -4,6 +4,7 @@ Formatting utilities for bbdrop
 Handles binary size formatting, timestamps, and string sanitization
 """
 
+import time
 from datetime import datetime
 
 
@@ -166,6 +167,23 @@ def format_binary_rate(kib_per_s: float | int, precision: int = 1) -> str:
         unit_index += 1
 
     return f"{rate:.{precision}f}\u00A0{units[unit_index]}"
+
+
+def format_time_ago(ts: float | int | None, now: float | None = None) -> str:
+    """How long ago a Unix time was: "N min ago" under an hour, "N h ago" under a day, else "N d ago".
+
+    Rounded down; a time in the future reads "0 min ago". No time gives "".
+    """
+    if not ts:
+        return ""
+    if now is None:
+        now = time.time()
+    age = max(0, int(now - ts))
+    if age < 3600:
+        return f"{age // 60} min ago"
+    if age < 86400:
+        return f"{age // 3600} h ago"
+    return f"{age // 86400} d ago"
 
 
 def format_duration(seconds: float | int) -> str:

@@ -18,11 +18,11 @@ import html
 import os
 from typing import Callable, Dict, List, Optional
 
-from PyQt6.QtCore import Qt, QThreadPool, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import QRect, Qt, QThreadPool, QTimer, QUrl, pyqtProperty, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QPainter, QTextBlockFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar,
-    QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from src.core.host_registry import get_display_name
@@ -36,20 +36,40 @@ from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
 )
 from src.gui.widgets.gallery_properties_panel import _ValueText
-from src.gui.widgets.gallery_style import repolish as _repolish
+from src.gui.widgets.gallery_style import (
+    icon_button, link_label, repolish as _repolish, set_status_color, styled_button,
+)
 from src.gui.table_row_manager import format_timestamp_for_display, status_label
-from src.gui.theme_manager import get_online_status_colors
+from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.processing.tasks import BackgroundTask
 from src.utils.artifact_finder import resolve_gallery_bbcode
-from src.utils.format_utils import format_binary_rate, format_binary_size
+from src.utils.format_utils import format_binary_rate, format_binary_size, format_time_ago
 from src.utils.logger import log
 
 STEP_NAMES = ("Images", "Image host", "File hosts", "BBCode", "Forum")
 
-# Dot states, matched by the QFrame[journeyStep=...] rules in the theme files
+# Step states. Each is also the circle kind that shows it, as are FAILED and POSTED (see _Step.set_circle).
 DONE, ATTENTION, ACTIVE, TODO = 'done', 'attention', 'active', 'todo'
+FAILED, POSTED = 'failed', 'posted'
+# A circle's fill: a status colour (get_online_status_colors) or a theme token
+_CIRCLE_STATUS = {DONE: 'online', ATTENTION: 'partial', FAILED: 'offline'}
+_CIRCLE_TOKEN = {TODO: 'border.default', ACTIVE: 'progress.uploading', POSTED: 'accent.primary'}
 
-LOGO_HEIGHT = 18
+# The mockup's geometry (theme-check.html: .tl, .st, .n, .row, .bar2), in pixels
+TIMELINE_INDENT = 26   # .tl padding-left: the cards sit this far in
+LINE_X, LINE_WIDTH, LINE_INSET = 9, 2, 10  # the line: 2 px at x = 9, 10 px in from each end
+CARD_GAP = 8           # .st margin-bottom
+CIRCLE_SIZE = 20
+# .n is left -26 px, top 8 px from the card's padding box, which starts inside its 1 px border
+CIRCLE_LEFT, CIRCLE_TOP = TIMELINE_INDENT + 1 - 26, 1 + 8
+LOGO_HEIGHT = 17
+LOGO_MAX_WIDTH = 110
+LOGO_COLUMN = 118
+ROW_GAP = 10
+ROW_PADDING = 5
+ROW_LINE = 15            # the row text's line box: Segoe UI 11.5 px at line-height normal
+ACTIONS_HEIGHT = 24      # buttons sit in a 24 px line box there (22 px .ic / .b on the text's baseline)
+BAR_WIDTH, BAR_HEIGHT, BAR_GAP = 230, 5, 5
 FOCUS_MS = 1500
 PREVIEW_LINES = 6
 STATUS_MS = 5000
@@ -105,16 +125,6 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
 
 # ------------------------------------------------------------------- helpers
 
-def _tool_button(glyph: str, tooltip: str) -> QToolButton:
-    button = QToolButton()
-    button.setText(glyph)
-    button.setToolTip(tooltip)
-    button.setAccessibleName(tooltip)
-    button.setAutoRaise(True)
-    button.setCursor(Qt.CursorShape.PointingHandCursor)
-    return button
-
-
 def _label(text: str = "", role: str = "", wrap: bool = True) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(wrap)
@@ -137,10 +147,79 @@ def _timestamp(ts) -> str:
     return format_timestamp_for_display(ts)[0] if ts else ""
 
 
+def _color_name(key: str) -> str:
+    """A status colour ('online', 'partial', 'offline') or text.secondary ('secondary'), as #rrggbb."""
+    if key == 'secondary':
+        return get_color_token('text.secondary').name()
+    return get_online_status_colors()[key].name()
+
+
+def _bar() -> QProgressBar:
+    """The mockup's .bar2: 5 px high, a border.light track and a progress.uploading fill (theme QSS)."""
+    bar = QProgressBar()
+    bar.setRange(0, 100)
+    bar.setTextVisible(False)
+    bar.setProperty('journeyRole', 'bar')
+    bar.setFixedHeight(BAR_HEIGHT)
+    bar.setMinimumWidth(1)  # its default minimum would widen a narrow column
+    return bar
+
+
+class _RowText(_ValueText):
+    """A line of a host row: in the mockup's 15 px line box, wrapping anywhere, shrinking with its column."""
+
+    def __init__(self, role: str, parent=None):
+        super().__init__(parent)
+        self.setProperty('journeyRole', role)
+        self.setMinimumWidth(1)  # it wraps: a narrow column makes it taller, not the row wider
+        self.set_document_margin(0)
+
+    def set_value(self, text: str) -> None:
+        super().set_value(text)
+        self._apply_line_height()
+
+    def _apply_line_height(self) -> None:
+        # Fixed, as the browser's line box: Qt sets the text on the line's foot, so the shorter
+        # Segoe line moves up 1 px and the Consolas line down 2 px, where the mockup draws them
+        cursor = QTextCursor(self.document())
+        cursor.select(QTextCursor.SelectionType.Document)
+        block = QTextBlockFormat()
+        block.setLineHeight(ROW_LINE, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        cursor.mergeBlockFormat(block)
+        self._fit()
+
+
+class _SentenceText(_RowText):
+    """A row's first line: the coloured status, then the details, wrapping as one sentence.
+
+    Rich text that wraps between words, and anywhere inside a word too long for the
+    line (an error can quote a URL). ``text()`` gives back the HTML it was given.
+    """
+
+    def __init__(self, role: str, parent=None):
+        super().__init__(role, parent)
+        self._html = ""
+
+    def text(self) -> str:
+        return self._html
+
+    def set_html(self, markup: str) -> None:
+        if markup != self._html:
+            self._html = markup
+            self.setHtml(markup)
+            self._value = self.toPlainText()  # value(): the plain sentence
+            self._apply_line_height()
+
+
 # ----------------------------------------------------------------- host rows
 
 class _HostRow(QFrame):
-    """One file host: logo, status word, times, link, and its one labelled button."""
+    """One host, as the mockup's .row: logo 118 | text | actions, 10 px apart, a line above.
+
+    The text column holds the status and its details as one wrapping sentence, then the
+    link. A file host row has one labelled button and the ⋯ menu; the Image host step uses
+    the same row through ``set_image_host``, with ↗ ⧉ ⟳ and no menu.
+    """
 
     action_requested = pyqtSignal(str, str)  # host_id, action
 
@@ -152,43 +231,69 @@ class _HostRow(QFrame):
         self.host_id = host_id
         self.data: Optional[HostRow] = None
         self._logo: Optional[QWidget] = None
+        self._logo_key = None
+        self._status = ("", 'secondary')  # (word, colour key)
+        self._parts: List[str] = []       # the details, joined by " · "
+        self._progress_text = ""
+        self._live_progress = None  # (uploaded, total, speed) last reported live
         self.setProperty('journeyRole', 'hostRow')
         self.setProperty('hostState', STATE_NOT_SENT)
         self.setProperty('focused', 'false')
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 6, 8, 6)
-        outer.setSpacing(4)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, ROW_PADDING, 0, ROW_PADDING)
+        row.setSpacing(ROW_GAP)
 
-        # Three short lines so the row reflows in a narrow column: who and how it is,
-        # when, then the buttons.
-        top = QHBoxLayout()
-        top.setSpacing(6)
-        self._logo_holder = QHBoxLayout()
+        self.logo_column = QWidget()
+        self.logo_column.setFixedWidth(LOGO_COLUMN)
+        self._logo_holder = QHBoxLayout(self.logo_column)
         self._logo_holder.setContentsMargins(0, 0, 0, 0)
-        top.addLayout(self._logo_holder)
-        self.status_label = _label(role='status')
-        self.status_label.setTextFormat(Qt.TextFormat.RichText)
-        top.addWidget(self.status_label)
-        top.addStretch(1)
-        outer.addLayout(top)
+        self._logo_holder.addStretch(1)
+        row.addWidget(self.logo_column)
 
+        # The text, centred against the actions: the stretches share whatever height is left
+        text_column = QWidget()
+        lines = QVBoxLayout(text_column)
+        lines.setContentsMargins(0, 0, 0, 0)
+        lines.setSpacing(0)
+        lines.addStretch(1)
+        self.status_label = _SentenceText('status')
+        lines.addWidget(self.status_label)
+        self.link_label = _RowText('link')
+        lines.addWidget(self.link_label)
+        self._bar_box = QWidget()
+        bar_layout = QVBoxLayout(self._bar_box)
+        bar_layout.setContentsMargins(0, BAR_GAP, 0, 0)
+        self.progress_bar = _bar()
+        self.progress_bar.setMaximumWidth(BAR_WIDTH)
+        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        bar_layout.addWidget(self.progress_bar)
+        lines.addWidget(self._bar_box)
+        lines.addStretch(1)
+        # The details and the error are shown in the sentence; these hold them on their own
         self.times_label = _label(role='times')
-        outer.addWidget(self.times_label)
+        self.times_label.setParent(text_column)
+        self.times_label.hide()
+        self.error_label = _wrapped_text('error')
+        self.error_label.setParent(text_column)
+        self.error_label.hide()
+        row.addWidget(text_column, 1)
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(6)
-        self.action_button = QPushButton()
+        actions = QWidget()
+        buttons = QHBoxLayout(actions)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(2)  # .ic's margin-left
+        self.action_button = styled_button("", primary=True)
         self.action_button.clicked.connect(lambda: self._emit_action('upload'))
-        buttons.addWidget(self.action_button)
-        buttons.addStretch(1)
-        self.copy_button = _tool_button("⧉", "Copy link")
+        self.open_button = icon_button("↗", "Open gallery")
+        self.open_button.clicked.connect(lambda: self._emit_action('open'))
+        self.copy_button = icon_button("⧉", "Copy link")
         self.copy_button.clicked.connect(lambda: self._emit_action('copy'))
-        buttons.addWidget(self.copy_button)
-        self.cancel_button = _tool_button("✕", "Cancel this upload")
+        self.check_button = icon_button("⟳", "Check now")
+        self.check_button.clicked.connect(lambda: self._emit_action('check'))
+        self.cancel_button = icon_button("✕", "Cancel this upload")
         self.cancel_button.clicked.connect(lambda: self._emit_action('cancel'))
-        buttons.addWidget(self.cancel_button)
-        self.more_button = _tool_button("⋯", "More")
+        self.more_button = icon_button("⋯", "More")
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.more_button)
         self._actions = {}
@@ -197,27 +302,13 @@ class _HostRow(QFrame):
             act.triggered.connect(lambda _=False, n=name: self._emit_action(n))
             self._actions[text] = act
         self.more_button.setMenu(self.menu)
-        buttons.addWidget(self.more_button)
-        outer.addLayout(buttons)
-
-        self.link_label = _wrapped_text('link')
-        outer.addWidget(self.link_label)
-        self.error_label = _wrapped_text('error')
-        outer.addWidget(self.error_label)
-
-        bar_row = QVBoxLayout()
-        bar_row.setSpacing(2)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setProperty('status', 'uploading')
-        self.progress_bar.setFixedHeight(10)
-        bar_row.addWidget(self.progress_bar)
-        self._live_progress = None  # (uploaded, total, speed) last reported live
-        self.progress_label = _label(role='progress')
-        bar_row.addWidget(self.progress_label)
-        self._bar_row_widgets = (self.progress_bar, self.progress_label)
-        outer.addLayout(bar_row)
+        for button in (self.action_button, self.open_button, self.copy_button, self.check_button,
+                       self.cancel_button, self.more_button):
+            buttons.addWidget(button)
+        self.open_button.hide()   # the Image host's own
+        self.check_button.hide()
+        actions.setMinimumHeight(ACTIONS_HEIGHT)
+        row.addWidget(actions, 0, Qt.AlignmentFlag.AlignVCenter)
 
     # -- test and caller access
 
@@ -231,7 +322,7 @@ class _HostRow(QFrame):
         return [b.text() for b in self.findChildren(QPushButton) if not b.isHidden()]
 
     def progress_text(self) -> str:
-        return self.progress_label.text()
+        return self._progress_text
 
     def _emit_action(self, name: str) -> None:
         self.action_requested.emit(self.host_id, name)
@@ -242,27 +333,54 @@ class _HostRow(QFrame):
 
     # -- state
 
-    def _set_logo(self, display_name: str) -> None:
-        if self._logo is not None:
+    def _set_logo(self, display_name: str, image_host: bool) -> None:
+        key = (self.host_id, image_host)
+        if self._logo_key == key:
             return
+        if self._logo is not None:
+            self._logo.setParent(None)
+            self._logo.deleteLater()
         icons = get_icon_manager()
-        logo = icons.make_file_host_logo_label(self.host_id, LOGO_HEIGHT) if icons else None
+        logo = None
+        if icons is not None:
+            make = icons.make_image_host_logo_label if image_host else icons.make_file_host_logo_label
+            logo = make(self.host_id, LOGO_HEIGHT)
         if logo is None:
             logo = QLabel(display_name)
             logo.setProperty('journeyRole', 'hostName')
+        else:
+            _fit_logo(logo)
         logo.setToolTip(display_name)
         self._logo = logo
-        self._logo_holder.addWidget(logo)
+        self._logo_key = key
+        self._logo_holder.insertWidget(0, logo)
+
+    def _render(self) -> None:
+        """The sentence: ``● word`` in its colour, then `` · details`` in text.secondary."""
+        word, key = self._status
+        parts = list(self._parts)
+        if self.data is not None and self.data.state == STATE_UPLOADING and self._progress_text:
+            parts.append(self._progress_text)
+        details = "".join(f" · {part}" for part in parts if part)
+        self.times_label.setText(details)
+        markup = f'<span style="color:{_color_name(key)}">● {html.escape(word)}</span>'
+        if details:
+            markup += f'<span style="color:{_color_name("secondary")}">{html.escape(details)}</span>'
+        self.status_label.set_html(markup)
 
     def update_row(self, row: HostRow, *, running: bool, mine_uploading: bool, busy: bool) -> None:
         self.data = row
         state = row.state
-        self._set_logo(row.display_name)
+        self._set_logo(row.display_name, image_host=False)
         self.setProperty('hostState', state)
         _repolish(self)
+        _repolish(self.link_label)  # its colour follows the row's state
 
-        self.status_label.setText(self._status_html(row))
-        self.times_label.setText(self._times_text(row))
+        self._status = self._status_word(row)
+        self._parts = self._time_parts(row)
+        if state == STATE_FAILED and row.error:
+            self._parts.append(row.error)
+        self.error_label.set_value(row.error)
 
         label = _ROW_BUTTONS.get(state)
         self.action_button.setVisible(label is not None)
@@ -277,14 +395,11 @@ class _HostRow(QFrame):
         self.link_label.setFont(font)
         self.copy_button.setVisible(has_url)
 
-        self.error_label.setVisible(state == STATE_FAILED and bool(row.error))
-        self.error_label.set_value(row.error)
-
         uploading = state == STATE_UPLOADING
-        for widget in self._bar_row_widgets:
-            widget.setVisible(uploading)
+        self._bar_box.setVisible(uploading)
         if not uploading:
             self._live_progress = None
+            self._progress_text = ""
         elif self._live_progress is None:
             self._show_progress(*(row.progress or (0, 0)), None)
         # else: keep the live figures; a snapshot's bytes are older and carry no speed
@@ -296,7 +411,28 @@ class _HostRow(QFrame):
         self._actions["Open link"].setVisible(has_url)
         self._actions["Show error"].setVisible(bool(row.error))
         self.more_button.setVisible(any(a.isVisible() for a in self._actions.values()))
+        self._render()
         self.apply_context(running, mine_uploading, busy)
+
+    def set_image_host(self, host_id: str, display_name: str, status: str, color_key: str,
+                       details: List[str], *, can_open: bool, can_check: bool) -> None:
+        """Show the gallery's image host: ``● <status>`` in ``color_key``, the details, and ↗ ⧉ ⟳.
+
+        ↗ and ⧉ show when ``can_open`` (the gallery has a link), ⟳ when ``can_check``.
+        The row emits 'open', 'copy' and 'check'.
+        """
+        self.data = None
+        self.host_id = host_id
+        self._set_logo(display_name, image_host=True)
+        self._status = (status, color_key)
+        self._parts = list(details)
+        for widget in (self.link_label, self._bar_box, self.action_button, self.cancel_button,
+                       self.more_button):
+            widget.hide()
+        self.open_button.setVisible(can_open)
+        self.copy_button.setVisible(can_open)
+        self.check_button.setVisible(can_check)
+        self._render()
 
     def apply_context(self, running: bool, mine_uploading: bool, busy: bool) -> None:
         """Enable what depends on the host's worker and the link checker."""
@@ -314,28 +450,26 @@ class _HostRow(QFrame):
         check.setEnabled(not busy)
         check.setToolTip(BUSY_TOOLTIP if busy else "")
 
-    def _status_html(self, row: HostRow) -> str:
+    @staticmethod
+    def _status_word(row: HostRow):
+        """(word, colour key) for a file host's state."""
         state = row.state
-        colors = get_online_status_colors()
         words = {
             STATE_ONLINE: ("Online", 'online'),
             STATE_OFFLINE: ("Offline", 'offline'),
             STATE_FAILED: ("Failed", 'offline'),
-            STATE_UPLOADING: ("Uploading", None),
-            STATE_PENDING: ("Queued", 'gray'),
-            STATE_NOT_SENT: ("Not sent", 'gray'),
-            STATE_DONE_UNCHECKED: ("Sent, not checked", 'gray'),
+            STATE_UPLOADING: ("Uploading", 'partial'),
+            STATE_PENDING: ("Queued", 'secondary'),
+            STATE_NOT_SENT: ("Not sent", 'secondary'),
+            STATE_DONE_UNCHECKED: ("Sent, not checked", 'secondary'),
         }
-        word, key = words.get(state, (state, 'gray'))
+        word, key = words.get(state, (state, 'secondary'))
         if state == STATE_DONE_UNCHECKED and row.check_unknown:
-            word = "Sent"  # checked, but the check couldn't tell: the times line says so
-        text = html.escape(word)
-        if key is None:
-            return text
-        return f'<span style="color:{colors[key].name()}">{text}</span>'
+            word = "Sent"  # checked, but the check couldn't tell: the details say so
+        return word, key
 
     @staticmethod
-    def _times_text(row: HostRow) -> str:
+    def _time_parts(row: HostRow) -> List[str]:
         parts = []
         if row.sent_ts:
             parts.append(f"sent {_timestamp(row.sent_ts)}")
@@ -345,13 +479,14 @@ class _HostRow(QFrame):
             parts.append(f"checked {_timestamp(row.checked_ts)}, result unknown")
         elif row.state == STATE_DONE_UNCHECKED:
             parts.append("not checked since the upload")
-        return " · ".join(parts)
+        return parts
 
     def set_progress(self, uploaded: int, total: int, speed_bps: float) -> None:
         if self.data is None or self.data.state != STATE_UPLOADING:
             return  # a late signal from an earlier upload must not colour the next one
         self._live_progress = (uploaded, total, speed_bps)
         self._show_progress(uploaded, total, speed_bps)
+        self._render()
 
     def _show_progress(self, uploaded: int, total: int, speed_bps: Optional[float]) -> None:
         percent = int(uploaded * 100 / total) if total else 0
@@ -361,62 +496,111 @@ class _HostRow(QFrame):
             text += f" · {format_binary_size(uploaded)} of {format_binary_size(total)}"
         if speed_bps:
             text += f" · {format_binary_rate(speed_bps / 1024)}"
-        self.progress_label.setText(text)
+        self._progress_text = text
+
+
+def _fit_logo(logo: QLabel) -> None:
+    """At most LOGO_MAX_WIDTH wide (the mockup's max-width: 110px, object-fit: contain)."""
+    pixmap = logo.pixmap()
+    if pixmap is not None and not pixmap.isNull():
+        if pixmap.deviceIndependentSize().width() > LOGO_MAX_WIDTH:
+            ratio = pixmap.devicePixelRatio()
+            logo.setPixmap(pixmap.scaled(
+                int(LOGO_MAX_WIDTH * ratio), int(LOGO_HEIGHT * ratio),
+                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+    logo.setMaximumWidth(LOGO_MAX_WIDTH)
 
 
 # --------------------------------------------------------------------- steps
 
 class _Step(QWidget):
-    """One step: a dot and line on the left, a header and a body on the right."""
+    """One step: its circle on the timeline, and a card (.st) with a header and a body."""
 
-    def __init__(self, title: str, last: bool, parent=None):
+    def __init__(self, title: str, number: int, parent=None):
         super().__init__(parent)
         self.title = title
+        self.number = number
         self.state = TODO
+        self.circle_kind = TODO
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(10)
+        outer.setContentsMargins(TIMELINE_INDENT, 0, 0, 0)
+        outer.setSpacing(0)
 
-        rail = QVBoxLayout()
-        rail.setContentsMargins(0, 4, 0, 0)
-        rail.setSpacing(2)
-        self.dot = QFrame()
-        self.dot.setFixedSize(12, 12)
-        self.dot.setProperty('journeyRole', 'dot')
-        self.dot.setProperty('journeyStep', TODO)
-        rail.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.line = QFrame()
-        self.line.setFixedWidth(2)
-        self.line.setProperty('journeyRole', 'line')
-        self.line.setVisible(not last)
-        rail.addWidget(self.line, 1, Qt.AlignmentFlag.AlignHCenter)
-        outer.addLayout(rail)
+        self.card = QFrame()
+        self.card.setProperty('journeyRole', 'stepCard')
+        outer.addWidget(self.card)
+        column = QVBoxLayout(self.card)
+        column.setContentsMargins(11, 8, 11, 8)
+        column.setSpacing(0)
 
-        column = QVBoxLayout()
-        column.setContentsMargins(0, 0, 0, 12)
-        column.setSpacing(4)
+        # The header (.st h5): the title, then the summary, then the actions on the right
         header = QHBoxLayout()
-        header.setSpacing(8)
+        header.setSpacing(2)  # with the glyphs' side bearings, the mockup's 3 px space between the words
         self.title_label = QLabel(title)
         self.title_label.setProperty('journeyRole', 'stepTitle')
         header.addWidget(self.title_label)
         self.summary = _label(role='summary')
         header.addWidget(self.summary, 1)
+        # Hidden, like the body, until the first refresh gives the step its data
+        self.actions_host = QWidget()
+        self.actions_host.setProperty('journeyRole', 'headerActions')  # h5 is bold: so are its links
+        self._header_actions = QHBoxLayout(self.actions_host)
+        self._header_actions.setContentsMargins(0, 0, 0, 0)
+        self._header_actions.setSpacing(2)
+        self.actions_host.setVisible(False)
+        header.addWidget(self.actions_host)
         column.addLayout(header)
-        # Hidden until the journey's first refresh, so no control shows (or can be clicked) without data
+
         self.body_host = QWidget()
         self.body = QVBoxLayout(self.body_host)
         self.body.setContentsMargins(0, 0, 0, 0)
-        self.body.setSpacing(4)
+        self.body.setSpacing(0)
         self.body_host.setVisible(False)
         self.summary.setText(LOADING_TEXT)
         column.addWidget(self.body_host)
-        outer.addLayout(column, 1)
+
+        # On the timeline, outside the card: placed by hand, beside the card's top
+        self.circle = QLabel(self)
+        self.circle.setProperty('journeyRole', 'circle')
+        self.circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.circle.setGeometry(CIRCLE_LEFT, CIRCLE_TOP, CIRCLE_SIZE, CIRCLE_SIZE)
+        self.set_circle(TODO, number)
+
+    def header_actions(self) -> QHBoxLayout:
+        """The header's right-hand side, for the step's buttons and links."""
+        return self._header_actions
+
+    def show_contents(self) -> None:
+        self.body_host.setVisible(True)
+        self.actions_host.setVisible(True)
 
     def set_state(self, state: str) -> None:
+        """The step's state (done, attention, active or todo), shown by the circle of that kind."""
         self.state = state
-        self.dot.setProperty('journeyStep', state)
-        _repolish(self.dot)
+        self.set_circle(state, self.number)
+
+    def set_circle(self, kind: str, number: int) -> None:
+        """✓ on the online colour (done) or accent.primary (posted); ! on the partial (attention) or
+        offline colour (failed); the step number on border.default (todo) or progress.uploading (active).
+
+        The fill is set on the widget, so a theme switch reaches it at the next refresh.
+        """
+        if kind in _CIRCLE_STATUS:
+            color = get_online_status_colors()[_CIRCLE_STATUS[kind]]
+        elif kind in _CIRCLE_TOKEN:
+            color = get_color_token(_CIRCLE_TOKEN[kind])
+        else:
+            raise ValueError(f"Unknown circle kind {kind!r}")
+        self.circle_kind = kind
+        if kind in (DONE, POSTED):
+            glyph = "✓"
+        elif kind in (ATTENTION, FAILED):
+            glyph = "!"
+        else:
+            glyph = str(number)
+        self.circle.setText(glyph)
+        self.circle.setProperty('journeyCircle', kind)
+        self.circle.setStyleSheet(f"background-color: {color.name()};")
 
     def text(self) -> str:
         parts = [l.text() for l in self.findChildren(QLabel) if l.text()]
@@ -457,7 +641,7 @@ class GalleryJourney(QWidget):
         self.gallery_path = gallery_path
         self._item = None
         self._snapshot: Optional[GallerySnapshot] = None
-        self._renamed: Optional[bool] = None
+        self._line_color = get_color_token('border.light')  # the theme QSS sets it (lineColor)
         self._rows: Dict[str, _HostRow] = {}
         self._pending_focus: Optional[str] = None
         self._my_check = None  # (path, host_id, label) of the check this journey started
@@ -493,12 +677,12 @@ class GalleryJourney(QWidget):
     def _build_ui(self) -> None:
         # No scroll area of its own: the window's body scrolls as one page (set_scroll_area)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(0, 0, 0, CARD_GAP)
+        layout.setSpacing(CARD_GAP)
 
         self._steps: Dict[str, _Step] = {}
         for index, name in enumerate(STEP_NAMES):
-            step = _Step(name, last=index == len(STEP_NAMES) - 1)
+            step = _Step(name, index + 1)
             self._steps[name] = step
             layout.addWidget(step)
         layout.addStretch(1)
@@ -508,57 +692,73 @@ class GalleryJourney(QWidget):
         self._build_file_hosts_step(self._steps["File hosts"])
         self._build_bbcode_step(self._steps["BBCode"])
 
+    # The timeline's line (.tl:before): painted here, behind the circles
+
+    def _get_line_color(self) -> QColor:
+        return self._line_color
+
+    def _set_line_color(self, color: QColor) -> None:
+        self._line_color = QColor(color)
+        self.update()
+
+    lineColor = pyqtProperty(QColor, fget=_get_line_color, fset=_set_line_color)
+
+    def timeline_rect(self) -> QRect:
+        """2 px at x = 9, from 10 px below the first card's top to 10 px above the timeline's end
+        (the last card's bottom and its 8 px margin)."""
+        steps = list(self._steps.values())
+        top = steps[0].geometry().top() + LINE_INSET
+        end = steps[-1].geometry().bottom() + 1 + CARD_GAP - LINE_INSET
+        return QRect(LINE_X, top, LINE_WIDTH, max(0, end - top))
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.fillRect(self.timeline_rect(), self._line_color)
+        painter.end()
+
     def _build_images_step(self, step: _Step) -> None:
+        actions = step.header_actions()
+        self.start_button = styled_button("Start", primary=True)
+        self.start_button.clicked.connect(self._with_item(self._start))
+        self.retry_button = styled_button("Retry", primary=True)
+        self.retry_button.clicked.connect(lambda: self._delegate('retry_selected_via_menu'))
+        self.rescan_button = styled_button("Rescan", primary=True)
+        self.rescan_button.clicked.connect(lambda: self._delegate('rescan_additive_via_menu'))
+        self.folder_button = icon_button("📂", "Open folder")
+        self.folder_button.clicked.connect(lambda: self._delegate('open_folders_via_menu'))
+        self.see_files_link = link_label("See files")
+        self.see_files_link.linkActivated.connect(lambda _text: self.show_files_requested.emit())
+        # One of Start / Retry / Rescan at most, then 📂 (.ic's 2 px margin) and the link right after it
+        actions.setSpacing(0)
+        for widget in (self.start_button, self.retry_button, self.rescan_button):
+            actions.addWidget(widget)
+        actions.addSpacing(2)
+        actions.addWidget(self.folder_button)
+        actions.addWidget(self.see_files_link)
+        step.actions_host.setMinimumHeight(ACTIONS_HEIGHT)  # 📂 is always there: a header with buttons
+
+        # Below the header, only while there is something to show: the error, the progress bar
+        step.body.setContentsMargins(0, BAR_GAP, 0, 0)
+        step.body.setSpacing(BAR_GAP)
         self.images_error = _wrapped_text('error')
+        self.images_error.set_document_margin(0)
         step.body.addWidget(self.images_error)
-        self.images_bar = QProgressBar()
-        self.images_bar.setRange(0, 100)
-        self.images_bar.setTextVisible(False)
-        self.images_bar.setFixedHeight(10)
-        self.images_bar.setProperty('status', 'uploading')
+        self.images_bar = _bar()
         step.body.addWidget(self.images_bar)
 
-        buttons = QHBoxLayout()
-        self.start_button = QPushButton("Start")
-        self.start_button.clicked.connect(self._with_item(self._start))
-        self.retry_button = QPushButton("Retry")
-        self.retry_button.clicked.connect(lambda: self._delegate('retry_selected_via_menu'))
-        self.rescan_button = QPushButton("Rescan")
-        self.rescan_button.clicked.connect(lambda: self._delegate('rescan_additive_via_menu'))
-        self.see_files_button = QPushButton("See files")
-        self.see_files_button.clicked.connect(self.show_files_requested)
-        self.folder_button = _tool_button("Folder", "Open the gallery's folder")
-        self.folder_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.folder_button.clicked.connect(lambda: self._delegate('open_folders_via_menu'))
-        for b in (self.start_button, self.retry_button, self.rescan_button, self.see_files_button,
-                  self.folder_button):
-            buttons.addWidget(b)
-        buttons.addStretch(1)
-        step.body.addLayout(buttons)
-
     def _build_image_host_step(self, step: _Step) -> None:
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        self._image_logo_holder = QHBoxLayout()
-        self._image_logo_holder.setContentsMargins(0, 0, 0, 0)
-        self._image_logo = None
-        self._image_logo_host = None
-        row.addLayout(self._image_logo_holder)
-        self.image_detail = _label(role='detail')
-        row.addWidget(self.image_detail, 1)
-        self.open_gallery_button = _tool_button("↗", "Open the gallery on the image host")
-        self.open_gallery_button.clicked.connect(lambda: self._delegate('open_gallery_links_via_menu'))
-        self.copy_gallery_button = _tool_button("⧉", "Copy the gallery link")
-        self.copy_gallery_button.clicked.connect(self._copy_gallery_link)
-        self.image_check_button = _tool_button("⟳", "Check that the images are still online")
-        self.image_check_button.clicked.connect(self._check_images)
-        for b in (self.open_gallery_button, self.copy_gallery_button, self.image_check_button):
-            row.addWidget(b)
-        step.body.addLayout(row)
+        # The file hosts' row, with the Image host's ↗ ⧉ ⟳ (set_image_host)
+        self.image_host_row = _HostRow('imx')
+        self.image_host_row.action_requested.connect(self._on_image_host_action)
+        step.body.addWidget(self.image_host_row)
+        self.open_gallery_button = self.image_host_row.open_button
+        self.copy_gallery_button = self.image_host_row.copy_button
+        self.image_check_button = self.image_host_row.check_button
 
     def _build_file_hosts_step(self, step: _Step) -> None:
         self._hosts_layout = QVBoxLayout()
-        self._hosts_layout.setSpacing(6)
+        self._hosts_layout.setSpacing(0)  # each row draws its own line above
         step.body.addLayout(self._hosts_layout)
 
     def _build_bbcode_step(self, step: _Step) -> None:
@@ -568,10 +768,10 @@ class GalleryJourney(QWidget):
         self.bbcode_copy_button = QPushButton("Copy")
         self.bbcode_copy_button.clicked.connect(
             self._with_item(lambda it: self._mw.copy_bbcode_to_clipboard(it.path)))
-        self.regenerate_button = _tool_button("↻", "Regenerate the BBCode")
+        self.regenerate_button = icon_button("↻", "Regenerate the BBCode")
         self.regenerate_button.clicked.connect(
             self._with_item(lambda it: self._mw.regenerate_bbcode_for_gallery(it.path)))
-        self.full_view_button = _tool_button("⤢", "Open the full BBCode")
+        self.full_view_button = icon_button("⤢", "Open the full BBCode")
         self.full_view_button.clicked.connect(
             self._with_item(lambda it: self._mw.view_bbcode_files(it.path)))
         for b in (self.bbcode_copy_button, self.regenerate_button, self.full_view_button):
@@ -623,7 +823,7 @@ class GalleryJourney(QWidget):
         self._item = item
         self._snapshot = snapshot
         for step in self._steps.values():
-            step.body_host.setVisible(True)  # the first refresh gives every step its data
+            step.show_contents()  # the first refresh gives every step its data
         self.gallery_path = item.path
         self._refresh_images(item)
         self._refresh_image_host(item, snapshot)
@@ -642,17 +842,11 @@ class GalleryJourney(QWidget):
             return
         self._mw.start_single_item(item.path)
 
-    def set_renamed(self, renamed: Optional[bool]) -> None:
-        """Whether the gallery has been renamed on its image host (None: unknown or not applicable)."""
-        self._renamed = renamed
-        if self._item is not None and self._snapshot is not None:
-            self._refresh_image_host(self._item, self._snapshot)
-
-    def set_progress(self, completed: int, total: int) -> None:
-        """Live image-upload progress."""
+    def set_progress(self, completed: int, total: int, speed_bps: Optional[float] = None) -> None:
+        """Live image-upload progress; without a speed, the item's live speed is shown when it has one."""
         if self._item is None:
             return
-        self._steps["Images"].summary.setText(f"{completed} of {total} uploaded")
+        self._steps["Images"].summary.setText(self._images_count(completed, total, speed_bps))
         self.images_bar.setValue(int(completed * 100 / total) if total else 0)
 
     def set_host_progress(self, host_id: str, uploaded: int, total: int, speed_bps: float) -> None:
@@ -709,97 +903,100 @@ class GalleryJourney(QWidget):
         uploaded = item.uploaded_images or 0
 
         if status == 'ready':
-            summary = "Not started"
+            summary = "not started"
         elif total > 0:
-            summary = f"{uploaded} of {total} uploaded"
+            summary = self._images_count(uploaded, total)
         else:
             summary = status_label(status)
         step.summary.setText(summary)
 
-        if status == 'completed':
-            state = DONE
-        elif status in _ACTIVE_STATUSES:
-            state = ACTIVE
-        elif status in _FAILED_STATUSES or status == 'incomplete':
-            state = ATTENTION
-        else:
-            state = TODO
-        step.set_state(state)
-
         failed = status in _FAILED_STATUSES
-        self.images_error.setVisible(failed and bool(item.error_message))
+        if status == 'completed':
+            step.set_state(DONE)
+        elif status in _ACTIVE_STATUSES:
+            step.set_state(ACTIVE)
+        elif failed or status == 'incomplete':
+            step.set_state(ATTENTION)
+        else:
+            step.set_state(TODO)
+        if failed:
+            step.set_circle(FAILED, step.number)
+
+        show_error = failed and bool(item.error_message)
+        self.images_error.setVisible(show_error)
         self.images_error.set_value(item.error_message or "")
-        self.images_bar.setVisible(status == 'uploading')
+        set_status_color(self.images_error, 'offline')
+        uploading = status == 'uploading'
+        self.images_bar.setVisible(uploading)
         self.images_bar.setValue(int(uploaded * 100 / total) if total else 0)
+        step.body_host.setVisible(show_error or uploading)
 
         self.start_button.setVisible(status in _START_STATUSES)
         self.retry_button.setVisible(status in ('failed', 'upload_failed'))
         self.rescan_button.setVisible(status == 'scan_failed')
+
+    def _images_count(self, uploaded: int, total: int, speed_bps: Optional[float] = None) -> str:
+        """'41 of 87 uploaded', and ' · 6.1 MiB/s' while uploading at a known speed.
+
+        The speed is the one given, else the queue item's live speed (the table's Speed column).
+        """
+        text = f"{uploaded} of {total} uploaded"
+        item = self._item
+        if speed_bps is None and item is not None and item.status == 'uploading':
+            speed_bps = (getattr(item, 'current_kibps', 0) or 0) * 1024
+        if speed_bps:
+            text += f" · {format_binary_rate(speed_bps / 1024)}"
+        return text
 
     # ----------------------------------------------------------- Image host
 
     def _refresh_image_host(self, item, snapshot: GallerySnapshot) -> None:
         step = self._steps["Image host"]
         host_id = item.image_host_id or 'imx'
-        self._set_image_logo(host_id)
-
         status = item.status
         has_images = (item.uploaded_images or 0) > 0 or status == 'completed'
         states = image_online_states(snapshot.images, snapshot.image_scan, item.finished_time)
         counts = {k: sum(1 for s in states.values() if s == k)
                   for k in (IMAGE_ONLINE, IMAGE_OFFLINE, IMAGE_NOT_CHECKED)}
 
+        details = [f"gallery {item.gallery_id}"] if item.gallery_id else []
         if not has_images:
-            summary = "Not uploaded yet"
+            word, key = "not uploaded yet", 'secondary'
             state = ACTIVE if status in _ACTIVE_STATUSES else TODO
         else:
             n = len(states) or (item.uploaded_images or 0)
             checked = counts[IMAGE_ONLINE] + counts[IMAGE_OFFLINE]
             if checked == 0:
-                summary = f"{n} image{'s' if n != 1 else ''} uploaded, not checked"
+                word, key = "not checked", 'secondary'
             else:
-                summary = f"{counts[IMAGE_ONLINE]}/{n} online"
-                if counts[IMAGE_NOT_CHECKED]:
-                    summary += f", {counts[IMAGE_NOT_CHECKED]} not checked"
+                if counts[IMAGE_OFFLINE]:
+                    word, key = f"{counts[IMAGE_OFFLINE]}/{n} offline", 'offline'
+                else:
+                    word, key = f"{counts[IMAGE_ONLINE]}/{n} online", 'online'
                 scan_ts = (snapshot.image_scan or {}).get('checked_ts')
                 if scan_ts:
-                    summary += f", checked {_timestamp(scan_ts)}"
+                    details.append(f"checked {format_time_ago(scan_ts)}")
+                if counts[IMAGE_NOT_CHECKED]:
+                    details.append(f"{counts[IMAGE_NOT_CHECKED]} not checked")
             if status == 'completed':
                 state = ATTENTION if counts[IMAGE_OFFLINE] else DONE
             else:
-                state = ACTIVE
-        step.summary.setText(summary)
+                # Still uploading, or stopped part way (failed, paused): not in progress then
+                state = ACTIVE if status in _ACTIVE_STATUSES else TODO
+        step.summary.setText("")
         step.set_state(state)
-
-        detail = []
-        if item.gallery_id:
-            detail.append(f"Gallery {item.gallery_id}")
-        if host_id == 'imx' and self._renamed is not None:
-            detail.append("Renamed" if self._renamed else "Not renamed yet")
-        self.image_detail.setText(" · ".join(detail))
-        self.image_detail.setVisible(bool(detail))
-
-        link_ok = status == 'completed' and bool(item.gallery_url)
-        self.open_gallery_button.setVisible(link_ok)
-        self.copy_gallery_button.setVisible(link_ok)
-        self.image_check_button.setVisible(has_images)
+        self.image_host_row.set_image_host(
+            host_id, get_display_name(host_id), word, key, details,
+            can_open=status == 'completed' and bool(item.gallery_url), can_check=has_images)
         self._apply_enablement()
 
-    def _set_image_logo(self, host_id: str) -> None:
-        if self._image_logo_host == host_id:
-            return
-        if self._image_logo is not None:
-            self._image_logo.setParent(None)
-            self._image_logo.deleteLater()
-        icons = get_icon_manager()
-        logo = icons.make_image_host_logo_label(host_id, LOGO_HEIGHT) if icons else None
-        if logo is None:
-            logo = QLabel(get_display_name(host_id))
-            logo.setProperty('journeyRole', 'hostName')
-        logo.setToolTip(get_display_name(host_id))
-        self._image_logo = logo
-        self._image_logo_host = host_id
-        self._image_logo_holder.addWidget(logo)
+    def _on_image_host_action(self, _host_id: str, action: str) -> None:
+        if action == 'open':
+            self._delegate('open_gallery_links_via_menu')
+        elif action == 'copy':
+            self._copy_gallery_link()
+        elif action == 'check':
+            self._check_images()
 
     def _copy_gallery_link(self) -> None:
         # The menu only has "Open Gallery Link"; copying is the same URL on the clipboard.
@@ -965,7 +1162,7 @@ class GalleryJourney(QWidget):
         elif not can:
             self.image_check_button.setToolTip(NO_IMX_LOGIN_TOOLTIP)
         else:
-            self.image_check_button.setToolTip("Check that the images are still online")
+            self.image_check_button.setToolTip("Check now")
 
     # --------------------------------------------------------------- BBCode
 
@@ -1047,6 +1244,11 @@ class GalleryJourney(QWidget):
         else:
             state = DONE
         step.set_state(state)
+        # ✓ on accent.primary once anything is posted, stale or not
+        if statuses & {'posted', 'stale'}:
+            step.set_circle(POSTED, step.number)
+        elif 'failed' in statuses:
+            step.set_circle(FAILED, step.number)
 
         if posts:
             step.summary.setText(f"{len(posts)} post{'s' if len(posts) != 1 else ''}")
@@ -1108,7 +1310,7 @@ class GalleryJourney(QWidget):
             layout.addWidget(update)
         url = post.get('posted_url')
         if url:
-            open_button = _tool_button("↗", "Open the post")
+            open_button = icon_button("↗", "Open the post")
             open_button.clicked.connect(
                 lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
             layout.addWidget(open_button)
