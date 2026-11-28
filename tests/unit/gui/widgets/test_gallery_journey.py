@@ -1620,6 +1620,30 @@ class TestHostRows:
             assert centre.name() == get_color_token('progress.uploading', theme == 'dark').name()
             j.shutdown()
 
+    @pytest.mark.parametrize("theme", ['dark', 'light'])
+    def test_images_bar_is_filled_by_the_theme(self, qtbot, mw, checker, restore_app_style, theme):
+        """Same as the host row's bar, with its percentage text kept: the fill shows left of the text."""
+        from types import SimpleNamespace
+        from src.gui.theme_manager import ThemeManager, get_color_token
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme(theme)
+        it = make_item(status='uploading', uploaded_images=41, finished_time=None)
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker),                 patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("", None)):
+            j = GalleryJourney(mw, it.path)
+            qtbot.addWidget(j)
+            j.refresh(it, make_snapshot(it))
+            j.resize(900, 700)
+            j.show()
+            qtbot.waitExposed(j)
+            qtbot.wait(30)
+            bar = j.images_bar
+            assert bar.isVisibleTo(j) and bar.isTextVisible() and bar.value() == 47
+            assert bar.property('status') == 'uploading'
+            image = bar.grab().toImage()
+            fill = image.pixelColor(image.width() // 10, image.height() // 2)  # inside the 47%, away from the text
+            assert fill.name() == get_color_token('progress.uploading', theme == 'dark').name()
+            j.shutdown()
+
 
 class TestHostRowAlignment:
     def test_columns_align_across_steps(self, make_journey, qtbot):

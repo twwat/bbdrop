@@ -818,6 +818,8 @@ class GalleryJourney(QWidget):
         step.body.addLayout(grid)
         self.images_bar = QProgressBar()  # the theme's own, with its percentage text
         self.images_bar.setRange(0, 100)
+        # The theme fills a bar's chunk only for one that has a status (progress.qss; custom_widgets sets it too)
+        self.images_bar.setProperty('status', 'uploading')
         step.body.addWidget(self.images_bar)
         self.images_error = _error_line()
         step.body.addWidget(self.images_error)
