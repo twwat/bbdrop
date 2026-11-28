@@ -1055,10 +1055,6 @@ class TestMenuStructure:
         assert completed_count > ready_count
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--tb=short"])
-
-
 # ============================================================================
 # Test: One name per action (Task 3 of the gallery window cleanup)
 # ============================================================================
@@ -1152,3 +1148,7 @@ class TestMenuNames:
             texts = _texts(context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths))
         assert "Post to Forum\u2026" in texts
         assert "Update Stale Post" in texts
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "--tb=short"])
