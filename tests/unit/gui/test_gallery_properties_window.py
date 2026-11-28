@@ -67,6 +67,7 @@ class _Signals(QObject):
     upload_failed = pyqtSignal(int, str, str, str)
     forum_post_changed = pyqtSignal(int)
     aboutToQuit = pyqtSignal()
+    file_host_status_message = pyqtSignal(str, str)
 
 
 class FakeChecker(QObject):
@@ -106,6 +107,8 @@ class FakeMainWindow(QMainWindow):
 
         self.file_host_controller = create_autospec(FileHostController, instance=True)
         self.file_host_controller._queue_file_host_upload.return_value = True
+        # the controller's real signal, which an autospec'd attribute doesn't carry
+        self.file_host_controller.status_message = sig.file_host_status_message
         self.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
         self._forum_controller = Mock(spec=ForumController)
         self._forum_controller.forum_post_changed = sig.forum_post_changed
@@ -1196,6 +1199,20 @@ class TestWindow:
             window.reload_snapshot()
             qtbot.waitUntil(lambda: refresh.called, timeout=3000)
         refresh.assert_called_with(window)
+
+    def test_file_host_controller_status_reaches_its_own_gallery_only(self, env):
+        hub = env.mw.file_host_controller
+        item = env.add_gallery()
+        other = env.add_gallery('Other', db_id=8)
+        window = open_gallery_properties(env.mw, item.path)
+        other_window = open_gallery_properties(env.mw, other.path)
+        hub.status_message.emit(os.path.join(item.path, '..', os.path.basename(item.path)),
+                                "Queued upload to Katfile.")  # the same gallery, spelled differently
+        assert window.status_line.currentMessage() == "Queued upload to Katfile"
+        assert other_window.status_line.currentMessage() == ""
+        hub.status_message.emit(other.path, "Starting Katfile; the upload is queued once it is running.")
+        assert window.status_line.currentMessage() == "Queued upload to Katfile"
+        assert other_window.status_line.currentMessage() ==             "Starting Katfile; the upload is queued once it is running"
 
     def test_journey_status_goes_to_window(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery().path)

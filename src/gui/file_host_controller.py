@@ -11,7 +11,7 @@ import threading
 import traceback
 from typing import TYPE_CHECKING, Dict, List, Optional, Set
 
-from PyQt6.QtCore import QObject, Qt
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
 
 from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 
 class FileHostController(QObject):
     """Controls file host upload operations and UI interactions."""
+
+    # (gallery path, message): what a send from a gallery's Properties window reports, so that
+    # window can show it in its own status line (the main window's status bar gets it too)
+    status_message = pyqtSignal(str, str)
 
     def __init__(self, main_window: 'BBDropGUI'):
         super().__init__()
@@ -213,7 +217,7 @@ class FileHostController(QObject):
         name = get_display_name(host_id)
         manager = getattr(self._main_window, 'file_host_manager', None)
         if manager is None:
-            self._show_status(f"Couldn't switch on {name}: the file hosts aren't running.")
+            self._show_send_status(f"Couldn't switch on {name}: the file hosts aren't running.", [gallery_path])
             return
         if manager.get_worker(host_id) is not None:
             # Already running (switched on in Settings meanwhile): no start-up will come
@@ -223,7 +227,7 @@ class FileHostController(QObject):
         if self._spinup_source is not manager:
             manager.spinup_complete.connect(self._on_spinup_for_send)
             self._spinup_source = manager
-        self._show_status(f"Starting {name}; the upload is queued once it is running.")
+        self._show_send_status(f"Starting {name}; the upload is queued once it is running.", [gallery_path])
         manager.enable_host(host_id, persist=True)
 
     def pending_sends_for(self, gallery_path: str) -> List[str]:
@@ -236,7 +240,7 @@ class FileHostController(QObject):
             return
         if error:
             from src.core.host_registry import get_display_name
-            self._show_status(f"{get_display_name(host_id)} couldn't start: {error}")
+            self._show_send_status(f"{get_display_name(host_id)} couldn't start: {error}", sorted(paths))
             return
         for path in sorted(paths):
             self._queue_sent(path, host_id)
@@ -245,7 +249,8 @@ class FileHostController(QObject):
         from src.core.host_registry import get_display_name
         name = get_display_name(host_id)
         queued = self._queue_file_host_upload(gallery_path, host_id, name, quiet=True)
-        self._show_status(f"Queued upload to {name}." if queued else f"Couldn't queue an upload to {name}.")
+        self._show_send_status(
+            f"Queued upload to {name}." if queued else f"Couldn't queue an upload to {name}.", [gallery_path])
 
     def _describe_queued_upload(self, gallery_path: str, host_name: str,
                                 upload_id: Optional[int]) -> str:
@@ -317,6 +322,13 @@ class FileHostController(QObject):
 
     def _show_status(self, message: str) -> None:
         self._main_window.statusBar().showMessage(message, 5000)
+
+    def _show_send_status(self, message: str, gallery_paths: List[str]) -> None:
+        """A send's message: on the main window's status bar (the window may be closed) and, for
+        each gallery, to that gallery's Properties window if one is open."""
+        self._show_status(message)
+        for path in gallery_paths:
+            self.status_message.emit(path, message)
 
     def _on_link_check_refused(self, path: str, host_id: str, reason: str) -> None:
         label = self._link_check_label

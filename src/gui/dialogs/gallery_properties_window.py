@@ -211,6 +211,12 @@ class GalleryPropertiesWindow(QDialog):
         self.journey.set_start_guard(self._settle_files_before_start)
         self.journey.set_scroll_area(self.body_scroll)
         self.journey.status_message.connect(self.show_status)
+        # A send to another host is carried on by the shared file host controller, which outlives
+        # this window: it reports here too, for this gallery
+        controller = getattr(self._mw, 'file_host_controller', None)
+        signal = getattr(controller, 'status_message', None)
+        if signal is not None:
+            signal.connect(self._on_controller_status)
         right_layout.addWidget(self.journey)
 
         body_layout.addWidget(self.left_column)
@@ -281,6 +287,10 @@ class GalleryPropertiesWindow(QDialog):
         """Show a result at the bottom of the window for a few seconds (one trailing full stop dropped)."""
         text = message[:-1] if message.endswith('.') else message
         self.status_line.showMessage(text, STATUS_MS)
+
+    def _on_controller_status(self, gallery_path: str, message: str) -> None:
+        if not self._closed and os.path.normpath(gallery_path) == os.path.normpath(self.gallery_path):
+            self.show_status(message)
 
     # ------------------------------------------------------------ public API
 

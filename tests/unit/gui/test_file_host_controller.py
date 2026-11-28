@@ -743,3 +743,43 @@ class TestSendAfterSpinup:
         controller._queue_file_host_upload.assert_not_called()
         mw.statusBar.return_value.showMessage.assert_called_with(
             "Couldn't switch on Katfile: the file hosts aren't running.", 5000)
+
+    def test_every_send_message_also_reaches_the_gallery_with_its_path(self, env):
+        """The main status bar keeps the message (the window may be closed); the signal carries it
+        to the Properties window of the gallery it is about."""
+        controller, mw = env
+        seen = []
+        controller.status_message.connect(lambda path, message: seen.append((path, message)))
+        main_bar = mw.statusBar.return_value.showMessage
+
+        # starting, then queued after the start-up
+        controller.send_after_spinup('/g/a', 'katfile')
+        assert seen == [('/g/a', "Starting Katfile; the upload is queued once it is running.")]
+        mw.file_host_manager.spinup_complete.emit('katfile', '')
+        assert seen[-1] == ('/g/a', "Queued upload to Katfile.")
+        main_bar.assert_called_with("Queued upload to Katfile.", 5000)
+
+        # the controller couldn't queue it
+        controller._queue_file_host_upload.return_value = False
+        mw.file_host_manager.workers['tezfiles'] = Mock()
+        controller.send_after_spinup('/g/b', 'tezfiles')
+        assert seen[-1] == ('/g/b', "Couldn't queue an upload to TezFiles.")
+        controller._queue_file_host_upload.return_value = True
+
+        # a failed start tells every gallery that was waiting for the host
+        seen.clear()
+        controller.send_after_spinup('/g/c', 'rapidgator')
+        controller.send_after_spinup('/g/d', 'rapidgator')
+        seen.clear()
+        mw.file_host_manager.spinup_complete.emit('rapidgator', 'no credentials')
+        message = "Rapidgator couldn't start: no credentials"
+        assert seen == [('/g/c', message), ('/g/d', message)]
+        main_bar.assert_called_with(message, 5000)
+
+    def test_without_a_worker_manager_the_gallery_hears_it_too(self, env):
+        controller, mw = env
+        mw.file_host_manager = None
+        seen = []
+        controller.status_message.connect(lambda path, message: seen.append((path, message)))
+        controller.send_after_spinup('/g/a', 'katfile')
+        assert seen == [('/g/a', "Couldn't switch on Katfile: the file hosts aren't running.")]
