@@ -1712,5 +1712,68 @@ class TestFilesTabConventions:
         assert panel_module.COMPLETED_TOOLTIP == "Completed galleries can't be changed"
 
 
+@pytest.fixture
+def restore_app_style():
+    """Put the application's stylesheet and palette back after a test that applies a theme."""
+    app = QApplication.instance()
+    sheet, palette = app.styleSheet(), app.palette()
+    yield
+    app.setStyleSheet(sheet)
+    app.setPalette(palette)
+
+
+class TestSelectedRowText:
+    """A selected row draws its text in the selection's colour: a status colour on the selection's
+    fill is unreadable (green and red on the light theme's blue)."""
+
+    @staticmethod
+    def _ink(panel, name, column):
+        """The colour of a cell's text: the painted pixel farthest from the cell's background."""
+        image = panel.file_list.viewport().grab().toImage()
+        rect = panel.file_list.visualRect(panel.file_list.indexFromItem(row(panel, name), column))
+        background = image.pixelColor(rect.x() + 1, rect.y() + 1)
+
+        def distance(c):
+            return (abs(c.red() - background.red()) + abs(c.green() - background.green())
+                    + abs(c.blue() - background.blue()))
+
+        pixels = [image.pixelColor(x, y) for x in range(rect.x() + 2, rect.right() - 1)
+                  for y in range(rect.y() + 2, rect.bottom() - 1)]
+        return max(pixels, key=distance)
+
+    @staticmethod
+    def _near(a, b, tolerance=60):
+        return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue()) <= tolerance
+
+    @pytest.mark.parametrize("theme", ['dark', 'light'])
+    def test_selected_cells_use_the_highlighted_text_colour(self, qtbot, make_panel, gallery_item,
+                                                            restore_app_style, theme):
+        from types import SimpleNamespace
+        from PyQt6.QtGui import QPalette
+        from src.gui.theme_manager import ThemeManager, get_online_status_colors
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme(theme)
+        gallery_item.uploaded_files = {"image_0.jpg"}
+        panel = make_panel()
+        panel.set_online_states({'image_0.jpg': 'online'})
+        panel.on_file_scanned("image_1.jpg", False, "Corrupted")
+        panel.resize(900, 400)
+        panel.show()
+        qtbot.waitExposed(panel)
+        colors = get_online_status_colors()
+        cells = (("image_0.jpg", COL_HOST, colors['online']), ("image_1.jpg", COL_STATUS, colors['offline']))
+
+        panel.file_list.clearSelection()
+        for name, column, status in cells:
+            assert self._near(self._ink(panel, name, column), status), (theme, name, "unselected")
+
+        select(panel, "image_0.jpg", "image_1.jpg")
+        highlighted = panel.file_list.palette().color(QPalette.ColorRole.HighlightedText)
+        for name, column, status in cells:
+            ink = self._ink(panel, name, column)
+            assert self._near(ink, highlighted), (theme, name, ink.name(), highlighted.name())
+            assert not self._near(ink, status), (theme, name, "still the status colour")
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v', '--tb=short'])

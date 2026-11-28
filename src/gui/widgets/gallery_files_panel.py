@@ -257,10 +257,11 @@ class _CellDelegate(QStyledItemDelegate):
         body = QRectF(opt.rect.x() + margin, opt.rect.y(), opt.rect.width() - 2 * margin, opt.rect.height())
         name_cell = index.column() == COL_NAME
         color = index.data(Qt.ItemDataRole.ForegroundRole)
-        if color is not None:
-            color = color.color()
-        elif opt.state & QStyle.StateFlag.State_Selected:
+        if opt.state & QStyle.StateFlag.State_Selected:
+            # a status colour on the selection's fill is unreadable (green and red on the light blue)
             color = opt.palette.color(QPalette.ColorRole.HighlightedText)
+        elif color is not None:
+            color = color.color()
         else:
             color = opt.palette.color(QPalette.ColorRole.Text)
 
