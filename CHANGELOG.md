@@ -20,16 +20,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **New app icons**: Blue drop for bbdrop.exe and the splash screen, green drop for bbdrop-cli.exe
 - **Gallery Properties window**: Double-click a gallery, choose **Properties...**, or click one of its File Hosts icons to open one window with everything about that gallery
   - **Overview**: the gallery's values, editable template, image host and custom fields, the cover and thumbnails, and the gallery's steps from images to forum post, each with its own actions: upload, retry or reupload to a host, check its links, copy any link in full, copy or regenerate the BBCode, post or update the forum post
-  - A bar at the top lists what needs attention (an offline or failed host, a failed gallery, offline images) with a button to fix it; several fixes are listed and confirmed first
+  - A bar at the top lists what needs attention (an offline or failed host, a failed gallery, offline images, a missing folder) with a link to its step or row, whose own button does the fix. With two or more fixes, **Fix All (N)** runs them all without asking
   - **Files**: the old Manage Files dialog, with online status and links per image, and a preview side panel. Changes wait for **Apply**; removed files go to the Recycle Bin
   - **Check Online Status** on a file host now checks that gallery's link on that host
 
 ### Changed
 - **Gallery Properties window layout**: New layouts for the **Overview** and **Files** tabs, in both themes
-  - **Overview**: a cover with a caption, a strip of five thumbnails (click one to open **Files** at that file) and a **Properties** list (**Folder**, **Added**, **Finished**, **Size**, **Avg speed**, **Template**, **Image host**, **Renamed**, **Custom 1-4**, **Ext 1-4**, **More**) with dashed-underline editable values. Each step is a card on a timeline with its own row layout and buttons
-  - **Files**: a toolbar with **Add files**, **Remove** and "Select: all, invalid, offline on <host>"; columns **Name**, **Dimensions**, **Size**, **On <host>** and **Uploaded**; a details pane with **Set as cover**, copy, open and 📂; and a pending strip with **Apply** and **Discard**
-  - The attention bar's fix button reads **Fix both** for two fixes and **Fix all N** for more
-- **+ Send to another host**: Switches a host on as Settings does, and queues the upload once the host has started. It asks "Switch on <host> and upload this gallery to it?" first. Closing the window doesn't cancel the upload. Every enabled host has a row in the **File hosts** step
+  - **Overview**: the whole cover image, a strip of five thumbnails (click one to open **Files** at that file) and a **Details** list with one fact per field (**Folder:**, **Tab:**, **Added:**, **Finished:**, **Images:**, **Size:**, **Transfer:**, **Template:**, **Image host:**, **Gallery ID:**, **Renamed:**, **Cover:**, **Custom1:** to **Custom4:**, **Ext1:** to **Ext4:**); **Show Empty Fields** folds the empty Custom and Ext fields. Each step is a card on a timeline; the image host and file host steps list their hosts in columns (**Host**, **Status**, **Sent**, **Checked**, **Link**)
+  - **Files**: a toolbar with **Add Files**, **Remove**, **Select All**, **Select Invalid (N)** and **Select Offline (N)**; columns **Name**, **Dimensions**, **Size**, **Status**, **Uploaded** and **On <host>**; a details pane with **Set as Cover** and icon buttons to copy the image link, open the file and show it in its folder; and a pending strip with **Apply** and **Discard**
+  - The attention bar's fix button reads **Fix All (N)** and shows when there are two or more fixes
+- **Send to Another Host ▾**: Switches a host on as Settings does, and queues the upload once the host has started. It asks "Switch on <host> and upload this gallery to it?" first. Closing the window doesn't cancel the upload. Every enabled host has a row in the **File hosts** step
 - **Log redesign**: Every entry is one line, in the log file and in every view
   - Entries with details show ▸ and open in place: double-click in the log panels, select in the Log Viewer. Copy copies the full entry
   - Lines name their host and gallery number (#N); failed images roll up into one line; each host gets one login check line with the host's own answer; a failed re-login is one line with the real reason

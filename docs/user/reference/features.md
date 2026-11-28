@@ -731,7 +731,7 @@ python hooks/muh.py rapidgator "%z"
 ### BBCode Viewer
 
 **Component:** `src/gui/dialogs/bbcode_viewer.py`
-**Access:** Right-click gallery -> **View BBCode**, or the full-view button on the **BBCode** step of the gallery's Properties window. Double-clicking a gallery no longer opens it. **Ctrl+C** on selected galleries copies their BBCode without opening it.
+**Access:** Right-click gallery -> **View BBCode**, or **View BBCode** on the **BBCode** step of the gallery's Properties window. Double-clicking a gallery no longer opens it. **Ctrl+C** on selected galleries copies their BBCode without opening it.
 
 **Features:**
 - **Syntax Highlighting**: Color-coded BBCode display
@@ -1471,7 +1471,7 @@ See [Customize the Layout](../guides/layout-customization.md) for the user-facin
 - **F5**: Refresh current view
 
 **Gallery table:**
-- **Double-click** a gallery: open its Properties window (Custom 1-4 and Ext 1-4 cells still edit in place)
+- **Double-click** a gallery: open its Properties window (Custom1-4 and Ext1-4 cells still edit in place)
 - **Click** a host icon in the File Hosts column: open the Properties window at that host
 
 **Context Menu** (Right-click gallery):
@@ -1728,40 +1728,40 @@ DUPLICATE_DETECTION = {
 
 ### Gallery Properties Window
 
-**Components:** `src/gui/dialogs/gallery_properties_window.py`, `src/gui/gallery_properties_controller.py`, `src/gui/widgets/gallery_properties_panel.py`, `src/gui/widgets/gallery_journey.py`, `src/gui/widgets/gallery_attention_bar.py`, `src/gui/widgets/gallery_files_panel.py`
-**Access:** Double-click a gallery row (except Custom 1-4 and Ext 1-4 cells, which edit in place), right-click -> **Properties...**, or click a host icon in the File Hosts column (opens at that host's row)
+**Components:** `src/gui/dialogs/gallery_properties_window.py`, `src/gui/gallery_properties_controller.py`, `src/gui/widgets/gallery_properties_panel.py`, `src/gui/widgets/gallery_journey.py`, `src/gui/widgets/gallery_attention_bar.py`, `src/gui/widgets/gallery_files_panel.py`, `src/gui/widgets/gallery_widgets.py`, `src/gui/gallery_details/snapshot.py`
+**Access:** Double-click a gallery row (except Custom1-4 and Ext1-4 cells, which edit in place), right-click -> **Properties...**, or click a host icon in the File Hosts column (opens at that host's row)
 
 **Description:** One non-modal window per gallery that shows everything about it and can do everything to it. Opening a gallery that already has a window brings that window to the front. The window updates while it's open and closes when the gallery is removed from the queue. It remembers its size and position and follows the app theme.
 
-**Tabs:** **Overview** and **Files**. The **⋯** button opens the gallery's right-click menu for this one gallery (**Start Selected**, **Delete Selected** and the rest act on this gallery).
+**Tabs:** **Overview** and **Files (N)**. The **Actions ▾** button opens the gallery's right-click menu for this one gallery (**Start Selected**, **Delete Selected** and the rest act on this gallery). A status line at the bottom of the window shows the result of what you start from it.
 
 **Overview tab:**
-- **Attention bar**: Lists offline or failed file hosts, a failed gallery and offline images, with one fix button. One fix is labelled with the fix; two read **Fix both** and more read **Fix all N**, and several fixes ask **Run these fixes?** first, listing each action. Offline images have no fix; that part of the sentence opens the Files tab with those images selected.
-- **Left column**: The cover (captioned "cover · <file>", "first image · <file>" or "screenshot sheet · <file>"; **No preview** without one), a strip of five thumbnails whose **+N** tile opens the Files tab, and a **Properties** list: **Folder**, **Added**, **Finished**, **Size**, **Avg speed**, **Template**, **Image host**, **Renamed** (IMX.to galleries with an ID only: **Yes** or **Pending**), **Custom 1-4**, **Ext 1-4** and **More** (empty Custom and Ext fields whose columns are hidden fold under it). **Template**, **Image host** and the Custom/Ext fields are editable in place. The image host is locked once a gallery has started uploading or has completed.
+- **Attention bar**: Lists offline or failed file hosts, a failed gallery, offline images and a missing folder, each as a link (red when any is a failure, amber otherwise). A link scrolls to its step or row, where the row's own button does the fix. Two or more fixes add one **Fix All (N)** button, which queues them without asking. Offline images have no fix; their link opens the Files tab with those images selected.
+- **Left column** (**Details**): The cover (the whole image; no box without one), a strip of five thumbnails whose **+N** tile opens the Files tab, and one fact per field: **Folder:**, **Tab:**, **Added:**, **Finished:**, **Images:**, **Size:**, **Transfer:**, **Template:**, **Image host:**, **Gallery ID:**, **Renamed:** (IMX.to galleries with an ID only: **Yes** or **No**; "—" otherwise), **Cover:**, **Custom1:** to **Custom4:** and **Ext1:** to **Ext4:**. An empty value reads "—". **Template**, **Image host** and the Custom/Ext fields are editable in place, and empty Custom and Ext fields fold under **Show Empty Fields ▾**. The image host is locked once a gallery has started uploading or has completed.
 - **Right column**: Five steps in the order things happen.
 
 | Step | Contents |
 |---|---|
-| **Images** | Uploaded count, progress and speed, **Start** / **Retry** / **Rescan** (scan-failed galleries), the **See files** link, the 📂 **Open folder** button |
-| **Image host** | Logo, online count, gallery ID and last check, **Open gallery**, **Copy link**, **Check now** |
-| **File hosts** | One row per enabled host and per host with a record: status, sent and checked times, full link, one labelled button (**Upload**, **Retry** or **Reupload**), a copy-link button, and a **⋯** menu (**Check now** for sent uploads, **Reupload** for online or unchecked uploads, **Copy link**, **Open link**, **Show error**). The header shows "N of M good · one archive, <size>" (or "N parts, <size>" for a split archive; M counts only hosts the gallery has been sent to) and the **+ Send to another host** link |
-| **BBCode** | First three lines, template used, **Copy**, **↻** (**Regenerate**), **⤢** (**Open full**) |
-| **Forum** | One line per post (board and section, when posted, status), **Update post** for stale posts, **↗** (**Open the post**), **+ Post somewhere else**, **Not posted** with **Post** when none |
+| **Images** | **Uploaded:** count, progress bar and **Transfer:** during an upload, an **Error:** line for a failed gallery, **Start** / **Retry Upload** / **Rescan for New Images** (scan-failed galleries), the **Open Folder** button |
+| **Image host** | One row (**Host**, **Status**, **Sent**, **Checked**, **Link**): online count, **Open Gallery Link**, **Copy Link**, and **Check Online Status** in **More** |
+| **File hosts** | **Archive size:** and **Parts:** fields, then one row per enabled host and per host with a record (**Host**, **Status**, **Sent**, **Checked**, **Link**): one labelled button (**Upload**, **Retry** or **Reupload**), **Cancel Upload** while uploading, a **Copy Link** button, an **Error:** line under a failed row, and a **More** menu (**Check Online Status** for sent uploads, **Reupload** for online or unchecked uploads, **Open Link**). The step also has a **Send to Another Host ▾** button |
+| **BBCode** | First three lines, **Copy BBCode**, **Regenerate BBCode**, **View BBCode**; "Not made yet" before the gallery completes |
+| **Forum** | One row per post (**Destination**, **Status**, **Posted**, **Link**), an **Error:** line under a failed post, **Update Stale Post** for stale posts, **Open Link**, and **Post to Forum…** (once the gallery is complete) |
 
-**Check now** in a file host row's **⋯** menu runs a real check of this one gallery on that host and stores the result.
+**Check Online Status** in a file host row's **More** menu runs a real check of this one gallery on that host and stores the result.
 
-**+ Send to another host** lists the hosts that are switched off in **Settings**. After you confirm **Switch on <host> and upload this gallery to it?**, `FileHostController.send_after_spinup()` switches the host on and queues the upload once the host's worker reports it has started. The controller holds the send, so closing the window doesn't cancel it. A host that fails to start queues nothing, and the status bar says "<host> couldn't start: <error>".
+**Send to Another Host ▾** lists the hosts that are switched off in **Settings**. After you confirm **Switch on <host> and upload this gallery to it?**, `FileHostController.send_after_spinup()` switches the host on and queues the upload once the host's worker reports it has started. The controller holds the send, so closing the window doesn't cancel it. A host that fails to start queues nothing, and the status bar and the window's status line say "<host> couldn't start: <error>".
 
 **Files tab:**
-- **Toolbar**: **Add files**, **Remove**, and "Select: all, invalid (N), offline on <host> (N)" (a link with a count of 0 is disabled), with a summary at the right
-- **Columns**: **Name** (with a thumbnail, and a "cover" badge on the cover), **Dimensions**, **Size**, **On <host>** (for example **On IMX.to**: **● Online**, **● Offline** or **Not checked**) and **Uploaded** (the upload time, or **Pending**, **Failed** or **Invalid**)
-- **Details pane**: Preview, filename, **Path**, **Dimensions**, **Size**, **Image**, **Thumbnail** and, for an invalid file or a failed upload, **Problem**; **Set as cover** and the **⧉** (copy image link), **↗** (open) and **📂** (show in folder) buttons
+- **Toolbar**: **Add Files**, **Remove**, **Select All**, **Select Invalid (N)** and **Select Offline (N)** (a select button with a count of 0 is disabled)
+- **Columns**: **Name** (with a thumbnail, and "(cover)" after the cover's name), **Dimensions**, **Size**, **Status** (**Pending**, **Uploaded**, **Invalid**, **Failed**, **Added** or **Removed**), **Uploaded** (the upload time, or blank) and **On <host>** (for example **On IMX.to**: **Online**, **Offline** or **Not checked**; blank for a file not uploaded)
+- **Details pane**: Preview, filename, **Path:**, **Dimensions:**, **Size:**, **Image:**, **Thumbnail:** and, for an invalid file or a failed upload, **Problem:**; **Set as Cover** and the **Copy Image Link**, **Open** and **Show in Folder** icon buttons
 - Drag and drop onto the list adds files
 - **Changes wait for Apply**: added files are marked new and removed files are struck through. The pending strip under the toolbar shows how many, with **Apply** and **Discard**. **Apply** copies added files in and moves removed files to the Recycle Bin (on a drive without one, nothing is deleted and BBDrop says so), then rescans the gallery. **Discard** undoes the changes. Closing with changes waiting, or starting the upload from the window, asks **Apply**, **Discard** or **Cancel**; if **Apply** can't apply them, the **Files** tab shows why.
 - A file with the same name as an existing one is replaced only after you confirm, and never in a completed gallery.
-- **Add files** and **Remove** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
-- Videos show the video file and **Preview screenshot sheet**.
-- A moved or missing folder: the summary reads "Folder missing: <path>" ("File missing: <path>" for a video) and the tab lists the images recorded at upload (names, dimensions, sizes, upload times) from the database. The list is read-only. The tab follows the folder while the window is open: it switches to that list when the folder goes, and lists the folder again when it comes back with no changes waiting.
+- **Add Files** and **Remove** are locked while the gallery is queued or uploading. Files already in a completed gallery can't be removed (files just added and not yet applied can be).
+- Videos show the video file and **Preview Screenshot Sheet**.
+- A moved or missing folder: the tab shows "Folder missing: <path>" ("File missing: <path>" for a video) and lists the images recorded at upload (names, dimensions, sizes, upload times) from the database. The list is read-only. The tab follows the folder while the window is open: it switches to that list when the folder goes, and lists the folder again when it comes back with no changes waiting.
 
 **Elsewhere:** Dropping files on a gallery's table row copies them in after you confirm and never overwrites a same-named file. It reports the files it couldn't add.
 
