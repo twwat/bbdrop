@@ -7,7 +7,7 @@ from PIL import Image
 from PyQt6.QtCore import QByteArray
 
 from tests.visual.gallery_window_mockup_data import (
-    MOCKUP_FOLDER_NAME, make_mockup_folder, mockup_item, mockup_snapshot,
+    MOCKUP_FOLDER_NAME, SCENARIO_NAMES, make_mockup_folder, mockup_item, mockup_snapshot, scenario_data,
 )
 
 pytestmark = pytest.mark.unit
@@ -68,6 +68,65 @@ def test_mockup_item_fields(folder):
     assert item.finished_time - item.added_time == 7 * 60
     assert item.total_size == int(412.6 * 1024 * 1024)
     assert item.final_kibps == pytest.approx(9.8 * 1024)
+
+
+# ---------------------------------------------------------------- the render scenarios
+
+def _scenario(name, folder):
+    return scenario_data(name, folder, now=1_800_000_000)
+
+
+def test_every_scenario_is_the_mockup_with_its_one_change(folder):
+    mockup_row_states = [r.state for r in mockup_snapshot(folder, now=1_800_000_000).host_rows]
+    for name in SCENARIO_NAMES:
+        item, snapshot = _scenario(name, folder)
+        assert item.name == MOCKUP_FOLDER_NAME and snapshot.path in (folder, item.path)
+    # portrait changes nothing: the mockup's cover is already a portrait
+    item, snapshot = _scenario('portrait', folder)
+    assert item == mockup_item(folder)
+    assert [r.state for r in snapshot.host_rows] == mockup_row_states
+
+
+def test_scenarios_change_what_they_name(folder):
+    item, _ = _scenario('wide', folder)
+    assert item.cover_source_path == os.path.join(folder, 'IMG_0419.jpg')
+
+    item, snapshot = _scenario('uploading', folder)
+    assert (item.status, item.uploaded_images, item.current_kibps) == ('uploading', 41, 6246.4)
+    assert {r.host_id: r.state for r in snapshot.host_rows}['gofile'] == 'uploading'
+
+    _, snapshot = _scenario('folder-missing', folder)
+    assert snapshot.source.path == folder and snapshot.source.exists is False
+
+    _, snapshot = _scenario('forum', folder)
+    assert [(p['status'], bool(p['posted_url']), p.get('last_error')) for p in snapshot.forum_posts] == [
+        ('posted', True, None), ('stale', True, None), ('failed', False, 'HTTP 403')]
+    assert {(d['forum_fk'], d['target_id']) for d in snapshot.destinations} == {
+        (p['forum_fk'], p['target_id']) for p in snapshot.forum_posts}
+
+    item, snapshot = _scenario('failed', folder)
+    assert (item.status, item.uploaded_images, item.total_images, item.error_message, item.gallery_id) == (
+        'upload_failed', 0, 111, 'Connection reset', '1o94m')
+    assert {r.state for r in snapshot.host_rows} == {'not_sent'}
+
+    _, snapshot = _scenario('unchecked', folder)
+    assert snapshot.image_scan is None
+    assert [r.state for r in snapshot.host_rows] == [
+        'done_unchecked', 'done_unchecked', 'failed', 'uploading', 'done_unchecked']
+
+
+def test_video_scenario_is_one_video_file_on_disk(folder):
+    item, snapshot = _scenario('video', folder)
+
+    assert item.media_type == 'video' and item.path == snapshot.path
+    assert snapshot.path.endswith('.mp4') and os.path.isfile(snapshot.path)
+    assert snapshot.source.is_video_file and snapshot.source.exists
+    assert snapshot.source.listed_count == 1
+
+
+def test_unknown_scenario_is_refused(folder):
+    with pytest.raises(ValueError):
+        _scenario('no-such-scenario', folder)
 
 
 # ---------------------------------------------------------------- the harness's isolation

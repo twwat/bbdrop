@@ -262,6 +262,7 @@ QFrame[class="info-popover"] { background-color: #2b2b2b; border: 1px solid #555
 /* Host logos with a light/dark pair (assets/hosts/logo/<host>-light.png / -dark.png) */
 QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); image-position: left; }
 
+/* gallery-window:begin */
 /* Gallery Properties window: frame and shared styles, as the approved mockup
    (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html). The rules in this
    block name #galleryPropertiesWindow, so they outrank the app-wide QLabel, QPushButton and QTabBar
@@ -392,3 +393,4 @@ QWidget#galleryFilesPanel QTextEdit[filesRole="link"] { color: $colors.dark.acce
 /* Gallery Properties window: the Files tab's pending strip, styled as the attention bar */
 QWidget#galleryPendingStrip { background-color: $colors.dark.status.attention_bg; border: none; border-bottom: 1px solid $colors.dark.status.warning_light; }
 QWidget#galleryPendingStrip QLabel#pendingText { color: $colors.dark.text.primary; font-size: 9pt; }
+/* gallery-window:end */

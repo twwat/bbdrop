@@ -4,7 +4,7 @@ Render the real Gallery Properties window offscreen, to compare with the mockups
 
 Usage:
     python tests/visual/render_gallery_window.py --base DIR --out DIR
-        [--theme dark|light|both] [--db-galleries 2495,2496]
+        [--theme dark|light|both] [--db-galleries 2495,2496] [--scenarios all|name,name]
 
 --base is a COPY of the BBDrop base folder (bbdrop.db, bbdrop.ini): it becomes
 BBDROP_BASE_PATH, and the script refuses the real ~/.bbdrop. Nothing is shown
@@ -17,6 +17,9 @@ Writes to --out:
     mockup-data-{theme}-files-pending.png   the same, with two files waiting to be added (the
                                             pending strip; nothing is copied, the changes are discarded)
     mockup-data-{theme}-overview-full.png   the whole Overview at its full height
+    scenario-{name}-{theme}-{overview|overview-full|files}.png
+                                            for each --scenarios name (tests/visual/gallery_window_mockup_data.py's
+                                            SCENARIO_NAMES), the mockup's data with one thing changed
     g{id}-{theme}-{overview|overview-full|files}.png
                                             for each --db-galleries id, read from --base's DB
                                             (Files: its first file selected)
@@ -59,9 +62,23 @@ def parse_args(argv=None):
     parser.add_argument("--theme", choices=("dark", "light", "both"), default="both")
     parser.add_argument("--db-galleries", default="",
                         help="comma-separated gallery ids to render from the DB in --base")
+    parser.add_argument("--scenarios", default="",
+                        help="'all', or comma-separated scenario names, rendered from the mockup's data")
     args = parser.parse_args(argv)
     args.ids = [int(x) for x in args.db_galleries.split(",") if x.strip()]
     return args
+
+
+def parse_scenarios(text: str) -> list:
+    """The scenario names --scenarios asks for. It imports src, so it runs once the settings are isolated."""
+    from tests.visual.gallery_window_mockup_data import SCENARIO_NAMES
+    names = [x.strip() for x in text.split(",") if x.strip()]
+    if names == ["all"]:
+        return list(SCENARIO_NAMES)
+    unknown = [n for n in names if n not in SCENARIO_NAMES]
+    if unknown:
+        sys.exit(f"Unknown scenario(s) {', '.join(unknown)}; choose from all, {', '.join(SCENARIO_NAMES)}.")
+    return names
 
 
 def refuse_real_base(base: str) -> None:
@@ -202,27 +219,35 @@ def new_window(mw, path):
     return window
 
 
-def render_mockup(app, mw, folder: str, snapshot, theme: str, out: str, written: list) -> None:
+def render_mockup(app, mw, folder: str, snapshot, theme: str, out: str, written: list,
+                  scenario: str = "") -> None:
+    """The mockup's data (scenario ''): overview, overview-full, files and files-pending as
+    mockup-data-*.png. A scenario: overview, overview-full and files as scenario-<name>-*.png."""
     from src.gui.dialogs import gallery_properties_window
     from src.gui.widgets import gallery_journey
     with patch.object(gallery_properties_window, "load_gallery_snapshot", lambda *a, **k: snapshot), \
             patch.object(gallery_journey, "resolve_gallery_bbcode",
                          lambda *a, **k: (MOCKUP_BBCODE, "database")):
-        window = new_window(mw, folder)
+        window = new_window(mw, snapshot.path)
         wait_for_snapshot(app, window)
         pump(app, 3.0)
-        window.journey.set_host_progress("gofile", int(167.2 * MIB), int(398.1 * MIB), 6.1 * MIB)
+        if any(row.state == "uploading" for row in snapshot.host_rows):
+            window.journey.set_host_progress("gofile", int(167.2 * MIB), int(398.1 * MIB), 6.1 * MIB)
         pump(app, 0.5)
-        save(window.grab(), out, f"mockup-data-{theme}-overview.png", written)
-        save(grab_overview_full(app, window), out, f"mockup-data-{theme}-overview-full.png", written)
+        prefix = f"scenario-{scenario}" if scenario else "mockup-data"
+        save(window.grab(), out, f"{prefix}-{theme}-overview.png", written)
+        save(grab_overview_full(app, window), out, f"{prefix}-{theme}-overview-full.png", written)
         window.select_tab("files")
         pump(app, 4.0)
-        window.files_panel.select_file(MOCKUP_SELECTED_FILE)  # the mockup's selected row
+        window.files_panel.select_file(MOCKUP_SELECTED_FILE)  # the mockup's selected row, when listed
         pump(app, 1.0)
-        save(window.grab(), out, f"mockup-data-{theme}-files.png", written)
+        save(window.grab(), out, f"{prefix}-{theme}-files.png", written)
+        if scenario:
+            window.close()
+            return
         window.files_panel.add_paths(pending_sources(out))
         pump(app, 1.0)
-        save(window.grab(), out, f"mockup-data-{theme}-files-pending.png", written)
+        save(window.grab(), out, f"{prefix}-{theme}-files-pending.png", written)
         window.force_close()  # discards the pending adds: nothing is copied
 
 
@@ -296,8 +321,9 @@ def render_all(app, args) -> list:
     from src.gui.icon_manager import init_icon_manager
     from src.gui.theme_manager import ThemeManager, get_assets_dir
     from tests.visual.gallery_window_mockup_data import (
-        make_mockup_folder, mockup_item, mockup_snapshot,
+        make_mockup_folder, mockup_item, mockup_snapshot, scenario_data,
     )
+    scenarios = parse_scenarios(args.scenarios)
 
     # What main_window.py does at start-up: the stylesheets' url(assets:...) images (FileJoker's
     # logo, the combo, spin and check indicators) load through this search path
@@ -305,7 +331,8 @@ def render_all(app, args) -> list:
 
     folder = make_mockup_folder(os.path.join(args.out, "mockup-folder"))
     item = mockup_item(folder)
-    snapshot = mockup_snapshot(folder, now=time.time())
+    now = time.time()
+    snapshot = mockup_snapshot(folder, now=now)
     db_mw = None
     if args.ids:
         from src.storage.queue_manager import QueueManager
@@ -323,6 +350,11 @@ def render_all(app, args) -> list:
             init_icon_manager(get_assets_dir())
             pump(app, 1.0)
             render_mockup(app, mockup_mw, folder, snapshot, theme, args.out, written)
+            for name in scenarios:
+                scenario_item, scenario_snapshot = scenario_data(name, folder, now)
+                scenario_mw = make_mockup_main_window(scenario_item)
+                render_mockup(app, scenario_mw, folder, scenario_snapshot, theme, args.out, written,
+                              scenario=name)
             if db_mw is not None:
                 render_db_galleries(app, db_mw, args.ids, args.base, theme, args.out, written)
     print(f"{len(written)} images written to {args.out}")

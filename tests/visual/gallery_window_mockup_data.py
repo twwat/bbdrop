@@ -5,14 +5,16 @@ the mockup. Nothing here touches the database or the network.
 """
 
 import colorsys
+import dataclasses
 import os
 import time
-from typing import List
+from typing import List, Tuple
 
 from PIL import Image
 
 from src.gui.gallery_details.snapshot import (
-    STATE_FAILED, STATE_OFFLINE, STATE_ONLINE, STATE_UPLOADING, GallerySnapshot, HostRow, SourceListing,
+    STATE_DONE_UNCHECKED, STATE_FAILED, STATE_NOT_SENT, STATE_OFFLINE, STATE_ONLINE, STATE_UPLOADING,
+    GallerySnapshot, HostRow, SourceListing,
 )
 from src.storage.queue_manager import GalleryQueueItem
 
@@ -138,3 +140,63 @@ def mockup_snapshot(folder: str, now: float) -> GallerySnapshot:
         # so the header offers "+ Send to another host".
         enabled_host_ids=[r.host_id for r in host_rows],
     )
+
+
+# The render tool's scenarios: the mockup's data with one thing changed (see scenario_data)
+SCENARIO_NAMES = ('portrait', 'wide', 'uploading', 'folder-missing', 'forum', 'failed', 'video', 'unchecked')
+
+
+def _forum_post(post_id, target_id, status, **fields) -> dict:
+    return {'id': post_id, 'gallery_fk': 1, 'forum_fk': 1, 'target_id': target_id, 'kind': 'forum',
+            'status': status, 'posted_ts': _nov20(14, 20), 'posted_url': '', **fields}
+
+
+def scenario_data(name: str, folder: str, now: float) -> Tuple[GalleryQueueItem, GallerySnapshot]:
+    """The queue item and snapshot for one render scenario: the mockup's, with what the scenario
+    changes. Nothing is written to any database; only 'video' writes a placeholder file, next to
+    the folder, since the window lists a video file from disk."""
+    if name not in SCENARIO_NAMES:
+        raise ValueError(f"Unknown scenario {name!r}; the scenarios are {', '.join(SCENARIO_NAMES)}")
+    item = mockup_item(folder)
+    snapshot = mockup_snapshot(folder, now)
+    replace = dataclasses.replace
+
+    if name == 'wide':
+        wide = next(n for n, dims, *_ in _MOCKUP_FILES if dims == WIDE)
+        item = replace(item, cover_source_path=os.path.join(folder, wide))
+    elif name == 'uploading':
+        item = replace(item, status='uploading', uploaded_images=41, current_kibps=6246.4)
+    elif name == 'folder-missing':
+        snapshot = replace(snapshot, source=SourceListing(path=folder, exists=False))
+    elif name == 'forum':
+        snapshot = replace(
+            snapshot,
+            forum_posts=[
+                _forum_post(1, 1, 'posted', posted_url='https://forum.example.invalid/threads/1'),
+                _forum_post(2, 2, 'stale', posted_url='https://forum.example.invalid/threads/2'),
+                _forum_post(3, 3, 'failed', last_error='HTTP 403'),
+            ],
+            destinations=[
+                {'forum_fk': 1, 'forum_name': 'ExampleBoard', 'target_id': target_id, 'kind': 'forum',
+                 'target_name': target_name, 'body_template_name': None}
+                for target_id, target_name in ((1, 'Galleries'), (2, 'Mirrors'), (3, 'Requests'))])
+    elif name == 'failed':
+        item = replace(item, status='upload_failed', uploaded_images=0, total_images=111,
+                       error_message='Connection reset', gallery_id='1o94m')
+        snapshot = replace(snapshot, host_rows=[
+            _host_row(row.host_id, row.display_name, STATE_NOT_SENT) for row in snapshot.host_rows])
+    elif name == 'video':
+        video = os.path.join(os.path.dirname(folder), MOCKUP_FOLDER_NAME + '.mp4')
+        if not os.path.exists(video):
+            with open(video, 'wb') as f:
+                f.write(b'\x00' * 1024)  # a placeholder: the window only lists the file
+        item = replace(item, path=video, media_type='video', cover_source_path='')
+        snapshot = replace(snapshot, path=video, images=[], image_scan=None,
+                           source=SourceListing(path=video, exists=True, is_video_file=True,
+                                                video_size=os.path.getsize(video)))
+    elif name == 'unchecked':
+        snapshot = replace(snapshot, image_scan=None, host_rows=[
+            replace(row, state=STATE_DONE_UNCHECKED, checked_ts=None)
+            if row.state in (STATE_ONLINE, STATE_OFFLINE) else row
+            for row in snapshot.host_rows])
+    return item, snapshot
