@@ -334,7 +334,7 @@ class TestStatusOperations:
         assert has_retry
 
     def test_retry_for_generic_failures(self, context_menu_helper, sample_queue_item):
-        """Test Retry action for generic failures"""
+        """A failed item gets the one Retry Upload action; there's no separate Retry"""
         selected_paths = ["/path/to/gallery"]
         sample_queue_item.path = selected_paths[0]
         sample_queue_item.status = "failed"
@@ -342,10 +342,9 @@ class TestStatusOperations:
 
         menu = context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths)
 
-        # Should have generic retry
         action_texts = [a.text() for a in menu.actions()]
-        has_retry = any("Retry" in text and "Upload" not in text for text in action_texts)
-        assert has_retry
+        assert "Retry Upload" in action_texts
+        assert "Retry" not in action_texts
 
     def test_rescan_action_for_rescannable(self, context_menu_helper, sample_queue_item):
         """Test Rescan action appears for rescannable items"""
@@ -1058,3 +1057,98 @@ class TestMenuStructure:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+# ============================================================================
+# Test: One name per action (Task 3 of the gallery window cleanup)
+# ============================================================================
+
+_FORBIDDEN_MENU_TEXT = ('\U0001f504', '\U0001f50d', '\u270f', '\U0001f5d1', '(imx.to)')
+
+
+def _texts(menu):
+    return [a.text() for a in menu.actions() if not a.isSeparator()]
+
+
+class TestMenuNames:
+    """Each action has one name, with no emoji and no site suffix"""
+
+    def test_single_selection_names(self, context_menu_helper, sample_queue_item):
+        """A completed item's menu uses the spec names only"""
+        selected_paths = ["/path/to/gallery"]
+        sample_queue_item.path = selected_paths[0]
+        sample_queue_item.status = "completed"
+        context_menu_helper.main_window.queue_manager.get_item.return_value = sample_queue_item
+
+        menu = context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths)
+        texts = _texts(menu)
+
+        for name in ("Rename Gallery", "Reset Gallery", "View BBCode", "Copy BBCode",
+                     "Regenerate BBCode", "Open Gallery Link", "Check Online Status"):
+            assert name in texts, f"missing {name!r} in {texts}"
+        for text in texts:
+            assert not any(token in text for token in _FORBIDDEN_MENU_TEXT), text
+
+    def test_retry_upload_merged(self, context_menu_helper, sample_queue_item):
+        """One upload_failed and one failed item give one Retry Upload and no Retry"""
+        items = {
+            "/path/to/a": Mock(status="upload_failed", total_images=0, uploaded_images=0),
+            "/path/to/b": Mock(status="failed", total_images=0, uploaded_images=0),
+        }
+        context_menu_helper.main_window.queue_manager.get_item.side_effect = items.get
+
+        menu = context_menu_helper.create_context_menu(QPoint(0, 0), list(items))
+        texts = _texts(menu)
+
+        assert texts.count("Retry Upload") == 1
+        assert "Retry" not in texts
+
+    def test_retry_upload_merged_triggers_both_paths_in_selection_order(self, context_menu_helper):
+        """Triggering the merged item retries both paths, in the order they were selected"""
+        items = {
+            "/path/to/a": Mock(status="upload_failed", total_images=0, uploaded_images=0),
+            "/path/to/b": Mock(status="failed", total_images=0, uploaded_images=0),
+        }
+        context_menu_helper.main_window.queue_manager.get_item.side_effect = items.get
+        # Ensure the method is on main_window, not the table mock
+        context_menu_helper.main_window.gallery_table.table = Mock(spec=[])
+        selected = ["/path/to/b", "/path/to/a"]
+
+        menu = context_menu_helper.create_context_menu(QPoint(0, 0), selected)
+        [action] = [a for a in menu.actions() if a.text() == "Retry Upload"]
+        action.trigger()
+
+        context_menu_helper.main_window.retry_selected_via_menu.assert_called_once_with(
+            ["/path/to/b", "/path/to/a"])
+
+    def test_rescan_names(self, context_menu_helper, sample_queue_item):
+        """Rescan names carry no emoji; Rescan All Items shows for a full completed gallery"""
+        selected_paths = ["/path/to/gallery"]
+        sample_queue_item.path = selected_paths[0]
+        sample_queue_item.status = "completed"
+        sample_queue_item.total_images = 10
+        sample_queue_item.uploaded_images = 5  # not 100 % complete, so Rescan All applies
+        context_menu_helper.main_window.queue_manager.get_item.return_value = sample_queue_item
+
+        texts = _texts(context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths))
+
+        assert "Rescan for New Images" in texts
+        assert "Rescan All Items" in texts
+
+    def test_forum_menu_names(self, context_menu_helper, sample_queue_item):
+        """Post to Forum… is always offered for a gallery with a db id; Update Stale Post only when stale"""
+        selected_paths = ["/path/to/gallery"]
+        sample_queue_item.path = selected_paths[0]
+        sample_queue_item.status = "completed"
+        sample_queue_item.db_id = 5
+        context_menu_helper.main_window.queue_manager.get_item.return_value = sample_queue_item
+
+        with patch.object(context_menu_helper, '_stale_forum_post_id_for_gallery', return_value=None):
+            texts = _texts(context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths))
+        assert "Post to Forum\u2026" in texts
+        assert "Update Stale Post" not in texts
+
+        with patch.object(context_menu_helper, '_stale_forum_post_id_for_gallery', return_value=7):
+            texts = _texts(context_menu_helper.create_context_menu(QPoint(0, 0), selected_paths))
+        assert "Post to Forum\u2026" in texts
+        assert "Update Stale Post" in texts

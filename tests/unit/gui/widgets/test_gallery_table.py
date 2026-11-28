@@ -136,6 +136,12 @@ class TestGalleryTableInit:
             assert header_item is not None
             assert header_item.text() == label
 
+    def test_ext_headers_title_case(self, gallery_table):
+        """The ext headers read Ext1 to Ext4, like the Custom headers"""
+        for idx, expected in ((GalleryTableWidget.COL_EXT1, 'Ext1'), (GalleryTableWidget.COL_EXT2, 'Ext2'),
+                              (GalleryTableWidget.COL_EXT3, 'Ext3'), (GalleryTableWidget.COL_EXT4, 'Ext4')):
+            assert gallery_table.horizontalHeaderItem(idx).text() == expected
+
     def test_table_column_visibility(self, gallery_table):
         """Test that columns have correct default visibility"""
         for idx, name, label, width, mode, hidden, *_ in GalleryTableWidget.COLUMNS:

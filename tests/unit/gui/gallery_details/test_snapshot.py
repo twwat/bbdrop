@@ -251,8 +251,8 @@ def test_attention_fix_labels(make_item):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('status,label', [('upload_failed', 'Retry upload'), ('failed', 'Retry upload'), ('scan_failed', 'Rescan')])
-def test_gallery_failed_fix_label(make_item, status, label):
+@pytest.mark.parametrize('status,label', [('upload_failed', 'Retry Upload'), ('failed', 'Retry Upload'), ('scan_failed', 'Rescan for New Images')])
+def test_gallery_failed_fix_labels(make_item, status, label):
     snap = GallerySnapshot('p', 1, [], None, [], [], [])
     [i] = attention_items(make_item(status=status, finished_time=None), snap)
     assert (i.kind, i.fix_label, i.text) == ('gallery_failed', label, "the upload failed")

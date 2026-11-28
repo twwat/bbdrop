@@ -38,9 +38,9 @@ IMAGE_NOT_CHECKED = 'not_checked'
 _NOT_GOOD_STATES = (STATE_OFFLINE, STATE_FAILED, STATE_NOT_SENT)
 
 _GALLERY_FAILED_LABELS = {
-    'upload_failed': 'Retry upload',
-    'failed': 'Retry upload',
-    'scan_failed': 'Rescan',
+    'upload_failed': 'Retry Upload',
+    'failed': 'Retry Upload',
+    'scan_failed': 'Rescan for New Images',
 }
 
 

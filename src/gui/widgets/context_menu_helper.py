@@ -144,7 +144,7 @@ class GalleryContextMenuHelper(QObject):
                     lambda: self._delegate_to_main_window('open_gallery_properties', path))
 
             # Rename Gallery (single selection only)
-            rename_action = menu.addAction("✏️ Rename Gallery")
+            rename_action = menu.addAction("Rename Gallery")
             rename_action.triggered.connect(lambda: self._delegate_to_main_window('rename_gallery', path))
 
             # Preview Screenshot Sheet (single selection, video only)
@@ -162,32 +162,26 @@ class GalleryContextMenuHelper(QObject):
         rescannable_paths = self._get_rescannable_paths(selected_paths)
         rescan_all_paths = self._get_rescan_all_paths(selected_paths)
         
-        # Retry actions
-        upload_failed_paths = self._get_paths_by_status(selected_paths, "upload_failed")
-        if upload_failed_paths:
-            retry_action = menu.addAction("🔄 Retry Upload")
-            retry_action.setToolTip("Retry failed upload")
-            retry_action.triggered.connect(lambda: self._delegate_to_main_window('retry_selected_via_menu', upload_failed_paths))
-        
-        generic_failed_paths = self._get_paths_by_status(selected_paths, "failed")
-        if generic_failed_paths:
-            retry_generic_action = menu.addAction("🔄 Retry")
-            retry_generic_action.setToolTip("Retry failed operation")
-            retry_generic_action.triggered.connect(lambda: self._delegate_to_main_window('retry_selected_via_menu', generic_failed_paths))
-        
+        # Retry Upload covers upload_failed and failed, in selection order
+        retry_paths = self._get_paths_by_status(selected_paths, ["upload_failed", "failed"])
+        if retry_paths:
+            retry_action = menu.addAction("Retry Upload")
+            retry_action.setToolTip("Retry failed uploads")
+            retry_action.triggered.connect(lambda: self._delegate_to_main_window('retry_selected_via_menu', retry_paths))
+
         # Rescan actions
         if rescannable_paths:
-            rescan_action = menu.addAction("🔍 Rescan for New Images")
+            rescan_action = menu.addAction("Rescan for New Images")
             rescan_action.setToolTip("Scan for new images added to folder (preserves existing uploads)")
             rescan_action.triggered.connect(lambda: self._delegate_to_main_window('rescan_additive_via_menu', rescannable_paths))
-        
+
         if rescan_all_paths:
-            rescan_all_action = menu.addAction("🔄 Rescan All Items")
+            rescan_all_action = menu.addAction("Rescan All Items")
             rescan_all_action.setToolTip("Rescan all items in gallery (preserves successful uploads)")
             rescan_all_action.triggered.connect(lambda: self._delegate_to_main_window('rescan_all_items_via_menu', rescan_all_paths))
-        
+
         # Reset action
-        reset_action = menu.addAction("🗑️ Reset Gallery")
+        reset_action = menu.addAction("Reset Gallery")
         reset_action.setToolTip("Completely reset gallery and rescan from scratch")
         reset_action.triggered.connect(lambda: self._delegate_to_main_window('reset_gallery_via_menu', selected_paths))
         
@@ -213,13 +207,13 @@ class GalleryContextMenuHelper(QObject):
             open_link_action.triggered.connect(lambda: self._delegate_to_main_window('open_gallery_links_via_menu', completed_paths))
 
             # Check Image Status (verify images still exist on imx.to)
-            check_status_action = menu.addAction("Check Online Status (imx.to)")
+            check_status_action = menu.addAction("Check Online Status")
             check_status_action.triggered.connect(
                 lambda: self._delegate_to_main_window('check_image_status_via_menu', completed_paths)
             )
     
     def _add_forum_posting_items(self, menu, selected_paths):
-        """Add 'Post to forum…' and (when stale) 'Update stale post' items."""
+        """Add 'Post to Forum…' and (when stale) 'Update Stale Post' items."""
         if not self.main_window or not selected_paths:
             return
         qm = getattr(self.main_window, 'queue_manager', None)
@@ -233,7 +227,7 @@ class GalleryContextMenuHelper(QObject):
         if not gallery_ids:
             return
         menu.addSeparator()
-        post_action = menu.addAction("Post to forum…")
+        post_action = menu.addAction("Post to Forum…")
         post_action.triggered.connect(
             lambda checked, ids=gallery_ids:
             self.main_window.open_forum_composer(ids),
@@ -241,7 +235,7 @@ class GalleryContextMenuHelper(QObject):
         if len(gallery_ids) == 1:
             stale_post_id = self._stale_forum_post_id_for_gallery(gallery_ids[0])
             if stale_post_id is not None:
-                update_action = menu.addAction("Update stale post")
+                update_action = menu.addAction("Update Stale Post")
                 update_action.triggered.connect(
                     lambda checked, pid=stale_post_id:
                     self.main_window.update_forum_post_from_ui(pid),
