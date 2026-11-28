@@ -632,5 +632,29 @@ def test_storage_progress_pushes_traffic_cache_for_k2s(qtbot, tmp_path, monkeypa
     assert cell.traffic_strip.isVisible()
 
 
+def test_worker_widget_uses_lifted_lookup(widget, monkeypatch):
+    """The image-host icon comes from IconManager.get_image_host_icon_path, dimmed or not."""
+    import os
+    from PyQt6.QtGui import QIcon
+    from src.gui import icon_manager as icon_manager_module
+    from src.gui.icon_manager import IconManager
+
+    assets = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "assets")
+    manager = IconManager(assets)
+    monkeypatch.setattr(icon_manager_module, '_icon_manager', manager)
+    known = os.path.abspath(os.path.join(assets, "image_hosts", "pixhost_icon.png"))  # not imx's own
+
+    widget._icon_cache.clear()  # a host's icon is cached once found; start from none
+    with patch.object(IconManager, 'get_image_host_icon_path', return_value=known) as lookup:
+        plain = widget._get_host_icon('imx', 'imagehost', dimmed=False)
+        dimmed = widget._get_host_icon('imx', 'imagehost', dimmed=True)
+
+    assert lookup.call_args_list[0].args == ('imx',)
+    assert lookup.call_count == 2
+    assert plain.pixmap(16, 16).toImage() == QIcon(known).pixmap(16, 16).toImage()
+    assert dimmed.pixmap(16, 16).toImage() == WorkerStatusWidget._make_dimmed_icon(known).pixmap(16, 16).toImage()
+    assert plain.pixmap(16, 16).toImage() != dimmed.pixmap(16, 16).toImage()
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

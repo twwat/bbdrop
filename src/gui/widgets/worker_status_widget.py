@@ -896,21 +896,12 @@ class WorkerStatusWidget(QWidget):
             return QIcon()
 
         if worker_type == 'imagehost':
-            all_hosts = get_all_hosts()
-            host_config = all_hosts.get(hostname)
-
-            if host_config and host_config.icon:
-                icon_filename = host_config.icon
-                icon_path = os.path.join(icon_mgr.assets_dir, 'image_hosts', icon_filename)
-
-                if os.path.exists(icon_path):
-                    if dimmed:
-                        icon = self._make_dimmed_icon(icon_path)
-                    else:
-                        icon = QIcon(icon_path)
-                    if not icon.isNull():
-                        self._icon_cache[cache_key] = icon
-                        return icon
+            icon_path = icon_mgr.get_image_host_icon_path(hostname)
+            if icon_path:
+                icon = self._make_dimmed_icon(icon_path) if dimmed else QIcon(icon_path)
+                if not icon.isNull():
+                    self._icon_cache[cache_key] = icon
+                    return icon
 
             return QIcon()
         else:

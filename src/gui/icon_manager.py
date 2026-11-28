@@ -126,6 +126,10 @@ class IconManager:
         'drag_handle':          ['svg/drag_handle-light.svg',     'svg/drag_handle-dark.svg'],
         'close':                ['svg/close-light.svg',           'svg/close-dark.svg'],
         'open_in_new':          ['svg/open_in_new-light.svg',     'svg/open_in_new-dark.svg'],
+        'copy':                 ['svg/copy-light.svg',            'svg/copy-dark.svg'],
+        'folder':               ['svg/folder-light.svg',          'svg/folder-dark.svg'],
+        'refresh':              ['svg/refresh-light.svg',         'svg/refresh-dark.svg'],
+        'more':                 ['svg/more-light.svg',            'svg/more-dark.svg'],
         'close_fullscreen':     ['svg/close_fullscreen-light.svg','svg/close_fullscreen-dark.svg'],
         'filter':               ['svg/filter-light.svg',          'svg/filter-dark.svg'],
 
@@ -574,15 +578,31 @@ class IconManager:
         host_config is looked up from host_id when not given. Returns None
         when the host is not an image host or has no logo.
         """
+        logo_path = self._image_host_asset_path(host_id, 'logo', host_config)
+        if not logo_path:
+            return None
+        return self._pixmap_logo_label(logo_path, height)
+
+    def _image_host_asset_path(self, host_id: str, field: str, host_config=None) -> Optional[str]:
+        """The file in assets/image_hosts/ that an image host's config names in ``field``
+        ('logo' or 'icon'), or None when the host, the name or the file is missing."""
         if host_config is None:
             from src.core.image_host_config import get_all_hosts
             host_config = get_all_hosts().get(host_id)
-        if not host_config or not host_config.logo:
+        name = getattr(host_config, field, None) if host_config else None
+        if not name:
             return None
-        logo_path = os.path.join(self.assets_dir, 'image_hosts', host_config.logo)
-        if not os.path.exists(logo_path):
-            return None
-        return self._pixmap_logo_label(logo_path, height)
+        path = os.path.join(self.assets_dir, 'image_hosts', name)
+        return path if os.path.exists(path) else None
+
+    def get_image_host_icon_path(self, host_id: str) -> Optional[str]:
+        """The path of an image host's small icon (config.icon in assets/image_hosts/), or None."""
+        return self._image_host_asset_path(host_id, 'icon')
+
+    def get_image_host_icon(self, host_id: str) -> QIcon:
+        """An image host's small icon; a null QIcon when it has none."""
+        path = self.get_image_host_icon_path(host_id)
+        return QIcon(path) if path else QIcon()
 
     @staticmethod
     def _pixmap_logo_label(logo_path: str, height: int) -> Optional[QLabel]:

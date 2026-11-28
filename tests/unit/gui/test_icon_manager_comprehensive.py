@@ -957,6 +957,34 @@ class TestIconMapConfiguration:
 
 
 # =============================================================================
+# The Gallery Properties window's icons (real assets)
+# =============================================================================
+
+REAL_ASSETS = str(Path(__file__).resolve().parents[3] / "assets")
+
+
+class TestGalleryWindowIcons:
+    """The copy, folder, refresh and more icons, and the image host icon lookup."""
+
+    @pytest.mark.parametrize("key", ['copy', 'folder', 'refresh', 'more'])
+    @pytest.mark.parametrize("theme", ['light', 'dark'])
+    def test_new_icons_load(self, qapp, key, theme):
+        icon = IconManager(REAL_ASSETS).get_icon(key, theme)
+        assert not icon.isNull()
+
+    def test_new_icons_have_a_light_and_a_dark_pair(self):
+        for key in ('copy', 'folder', 'refresh', 'more'):
+            assert IconManager.ICON_MAP[key] == [f'svg/{key}-light.svg', f'svg/{key}-dark.svg']
+
+    def test_image_host_icon(self, qapp):
+        manager = IconManager(REAL_ASSETS)
+        assert not manager.get_image_host_icon('imx').isNull()
+        assert manager.get_image_host_icon('no-such-host').isNull()
+        assert manager.get_image_host_icon_path('imx').endswith('imx.to_icon.png')
+        assert manager.get_image_host_icon_path('no-such-host') is None
+
+
+# =============================================================================
 # Run tests
 # =============================================================================
 

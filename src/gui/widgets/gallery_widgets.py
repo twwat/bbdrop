@@ -6,24 +6,69 @@ panel, the journey and the Files tab):
     ValueText      a read-only value that wraps anywhere, selectable, always in full
     PathText       a path in full, wrapping only after its separators
     ClickLabel     a label that emits ``clicked``, with the mockup's dashed underline when editable
-    RoundedImage   an image clipped to rounded corners, covering or fitting its box
+    ImageBox       an image drawn whole and square, centred in its box
+    StatusDot      a painted circle in a status colour, with an optional glyph
+    icon_button    the app's icon button (``QPushButton`` of class ``icon-btn``) for an icon key
+    refresh_icons  re-sets the icons of the buttons below a widget, so a theme switch reaches them
+    repolish       lets the stylesheet see a changed dynamic property
 
 and ``read_scaled_image`` / ``cover_crop``, which read and crop images on a pool thread.
 """
 
 from typing import List, Optional
 
-from PyQt6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextOption
-from PyQt6.QtWidgets import QFrame, QLabel, QSizePolicy, QTextEdit
+from PyQt6.QtCore import QEvent, QMimeData, QRect, QSize, Qt, pyqtProperty, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPalette, QPen, QPixmap, QTextOption
+from PyQt6.QtWidgets import QAbstractButton, QFrame, QLabel, QPushButton, QSizePolicy, QTextEdit, QWidget
 
-from src.gui.widgets.gallery_style import paint_rounded_pixmap
+from src.gui.icon_manager import get_icon_manager
 
 FIT = Qt.AspectRatioMode.KeepAspectRatio              # read_scaled_image: the whole image inside the box
 COVER = Qt.AspectRatioMode.KeepAspectRatioByExpanding  # ... enough to cover the box, to be cropped
 
+ICON_KEY_PROPERTY = 'iconKey'
+ICON_SIZE = 16
+
 ZWSP, WORD_JOINER, NBSP = '\u200b', '\u2060', '\u00a0'
 _PATH_SEPARATORS = '\\/'
+
+
+def repolish(widget: QWidget) -> None:
+    """Let the stylesheet see a changed dynamic property."""
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+def _themed_icon(icon_key: str) -> QIcon:
+    manager = get_icon_manager()
+    return manager.get_icon(icon_key) if manager else QIcon()
+
+
+def icon_button(icon_key: str, tooltip: str) -> QPushButton:
+    """The app's icon button: a ``QPushButton`` of class ``icon-btn`` with a 16 px icon.
+
+    It has no text; the tooltip is also its accessible name. The icon key is kept in the
+    ``iconKey`` property so that ``refresh_icons`` can set the icon again when the theme changes.
+    """
+    button = QPushButton()
+    button.setProperty('class', 'icon-btn')
+    button.setProperty(ICON_KEY_PROPERTY, icon_key)
+    button.setIcon(_themed_icon(icon_key))
+    button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+    button.setToolTip(tooltip)
+    button.setAccessibleName(tooltip)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
+def refresh_icons(root: QWidget) -> None:
+    """Set the icon of every button below root that has an ``iconKey`` again, for the current theme."""
+    for button in root.findChildren(QAbstractButton):
+        key = button.property(ICON_KEY_PROPERTY)
+        if key:
+            button.setIcon(_themed_icon(key))
 
 
 def shown_text(text: str) -> str:
@@ -233,24 +278,18 @@ class ClickLabel(QLabel):
             self.clicked.emit()
 
 
-class RoundedImage(ClickLabel):
-    """An image clipped to rounded corners: scaled to cover the widget, centred and cropped, or
-    with ``fit`` scaled to fit inside it, centred, whole.
+class ImageBox(ClickLabel):
+    """An image drawn whole and square: scaled to fit inside the widget, centred.
 
-    Without an image it is a plain label: the theme QSS draws its fill and text. With ``fit``
-    the fill also shows around the image.
+    Without an image it is a plain label: the theme QSS draws its fill and text. The fill
+    also shows around an image that doesn't have the widget's shape.
     """
 
-    def __init__(self, radius: int, parent=None, fit: bool = False):
+    def __init__(self, parent=None):
         super().__init__("", parent)
-        self._radius = radius
-        self._fit = fit
         self._image: Optional[QImage] = None
         self._cache: Optional[QPixmap] = None
         self.file_name = ""  # the file a thumbnail tile shows
-
-    def radius(self) -> int:
-        return self._radius
 
     def set_image(self, image: Optional[QImage]) -> None:
         self._image = image if image is not None and not image.isNull() else None
@@ -260,28 +299,59 @@ class RoundedImage(ClickLabel):
     def has_image(self) -> bool:
         return self._image is not None
 
-    def _target(self) -> QRectF:
-        """Where the image goes: the whole widget, or with ``fit`` the image's shape fitted and centred."""
-        if not self._fit:
-            return QRectF(self.rect())
+    def _target(self) -> QRect:
+        """Where the image goes: its shape fitted into the widget and centred."""
         size = self._image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        return QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
-                      max(1, size.width()), max(1, size.height()))
+        size = QSize(max(1, size.width()), max(1, size.height()))
+        return QRect((self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
+                     size.width(), size.height())
 
-    def _scaled(self, target: QRectF, ratio: float) -> QPixmap:
+    def _scaled(self, target: QRect) -> QPixmap:
+        ratio = max(1.0, self.devicePixelRatioF())
         size = QSize(max(1, round(target.width() * ratio)), max(1, round(target.height() * ratio)))
         if self._cache is None or self._cache.size() != size:
-            self._cache = QPixmap.fromImage(cover_crop(self._image, size))
+            self._cache = QPixmap.fromImage(self._image.scaled(
+                size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            self._cache.setDevicePixelRatio(ratio)
         return self._cache
 
     def paintEvent(self, event) -> None:
+        super().paintEvent(event)  # the QSS box, and the text when there is no image
         if self._image is None:
-            super().paintEvent(event)
             return
-        if self._fit:
-            super().paintEvent(event)  # the QSS box (rounded fill) shows around a fitted image
         target = self._target()
         painter = QPainter(self)
-        paint_rounded_pixmap(painter, target, self._scaled(target, max(1.0, self.devicePixelRatioF())),
-                             self._radius)
+        painter.drawPixmap(target.topLeft(), self._scaled(target))
+        painter.end()
+
+
+class StatusDot(QWidget):
+    """A painted circle in a status colour (``set_color``), with an optional glyph in white.
+
+    The glyph is drawn centred in the app font, in bold. Before ``set_color`` the circle takes
+    the text colour.
+    """
+
+    def __init__(self, diameter: int, glyph: str = "", parent=None):
+        super().__init__(parent)
+        self._glyph = glyph
+        self._color = QColor()
+        self.setFixedSize(diameter, diameter)
+
+    def set_color(self, color: QColor) -> None:
+        self._color = QColor(color)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._color if self._color.isValid() else self.palette().color(QPalette.ColorRole.WindowText))
+        painter.drawEllipse(self.rect())
+        if self._glyph:
+            font = self.font()
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(QColor('white'))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._glyph)
         painter.end()

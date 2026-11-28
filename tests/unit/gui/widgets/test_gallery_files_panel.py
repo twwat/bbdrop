@@ -1375,7 +1375,6 @@ class TestFilesTabLayout:
         panel = make_panel()
         assert panel.preview_box.height() == 210 or panel.preview_box.minimumHeight() == 210
         assert panel.preview_box.maximumHeight() == 210
-        assert panel.preview_box.radius() == 6
         panel.set_image_links([('image_0.jpg', {'image_url': 'https://imx.to/i/aaa',
                                                 'thumb_url': 'https://imx.to/u/t/aaa.jpg'})])
         select(panel, "image_0.jpg")

@@ -75,13 +75,19 @@ def test_no_separate_offline_images_button(bar):
     assert not hasattr(bar, 'offline_images_button')
 
 
-def test_attention_dot_is_partial_colour(bar, qtbot):
-    bar.set_items([_offline()])
+def test_attention_dot_still_coloured(bar, qtbot):
+    from unittest.mock import patch
+    from src.gui.widgets.gallery_widgets import StatusDot
+    assert isinstance(bar.dot, StatusDot)
+    partial = get_online_status_colors()['partial']
+    with patch.object(bar.dot, 'set_color', wraps=bar.dot.set_color) as set_color:
+        bar.set_items([_offline()])
+    set_color.assert_called_once_with(partial)
     bar.show()
     qtbot.waitExposed(bar)
     assert (bar.dot.width(), bar.dot.height()) == (8, 8)
     centre = bar.dot.grab().toImage().pixelColor(QPoint(4, 4))
-    assert centre.name() == get_online_status_colors()['partial'].name()
+    assert centre.name() == partial.name()
 
 
 def test_images_offline_not_counted_in_the_fixes(bar):

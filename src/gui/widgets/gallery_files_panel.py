@@ -37,7 +37,7 @@ from src.gui.widgets.gallery_style import (
     styled_button,
 )
 from src.gui.widgets.gallery_widgets import (
-    COVER, FIT, PathText, RoundedImage, ValueText, cover_crop, read_scaled_image,
+    COVER, FIT, ImageBox, PathText, ValueText, cover_crop, read_scaled_image,
 )
 from src.processing.tasks import BackgroundTask
 from src.storage.gallery_management import copy_files_into_gallery
@@ -60,7 +60,6 @@ SELECT_LABEL_INDENT = 6            # "Select:" margin-left 6px
 DETAILS_WIDTH = 290                # grid-template-columns: 1fr 290px
 DETAILS_PADDING = (14, 12)         # padding 12px 14px
 PREVIEW_HEIGHT = 210               # .prev
-PREVIEW_RADIUS = 6
 PREVIEW_READ_SIDE = 2 * (DETAILS_WIDTH - 2 * DETAILS_PADDING[0])  # sharp at a device pixel ratio of 2
 NAME_GAP_ABOVE = 8                 # the filename's margin-top
 GRID_GAP_ABOVE = 10                # .kv2 margin-top
@@ -575,7 +574,7 @@ class GalleryFilesPanel(QWidget):
         pane.setContentsMargins(DETAILS_PADDING[0], DETAILS_PADDING[1], DETAILS_PADDING[0], DETAILS_PADDING[1])
         pane.setSpacing(0)
 
-        self.preview_box = RoundedImage(PREVIEW_RADIUS, fit=True)
+        self.preview_box = ImageBox()
         self.preview_box.set_clickable(False)
         self.preview_box.setProperty('filesRole', 'preview')
         self.preview_box.setAlignment(Qt.AlignmentFlag.AlignCenter)

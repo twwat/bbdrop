@@ -23,10 +23,11 @@ itself; call it again at each refresh so a theme switch reaches them.
 from typing import Dict, Optional
 
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPixmap, QTransform
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPixmap, QTransform
 from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
 
 from src.gui.theme_manager import get_color_token, get_online_status_colors
+from src.gui.widgets.gallery_widgets import repolish
 
 STYLE_PROPERTY = 'galleryStyle'
 STATUS_PROPERTY = 'statusColor'
@@ -51,14 +52,6 @@ GLYPH_NUDGES = {"⧉": 'copy'}
 _ONLINE_KEYS = ('online', 'partial', 'offline')
 _QSS_KEYS = ('secondary', 'placeholder')
 STATUS_KEYS = _ONLINE_KEYS + _QSS_KEYS
-
-
-def repolish(widget: QWidget) -> None:
-    """Let the stylesheet see a changed dynamic property."""
-    style = widget.style()
-    style.unpolish(widget)
-    style.polish(widget)
-    widget.update()
 
 
 def set_gallery_style(widget: QWidget, name: str) -> None:
@@ -142,7 +135,7 @@ def accent_color() -> QColor:
 
 
 def set_status_color(widget: QWidget, key: str, colors: Optional[Dict[str, QColor]] = None) -> None:
-    """Colour a widget's text (or a StatusDot) with a status colour.
+    """Colour a widget's text with a status colour.
 
     'online', 'partial' and 'offline' come from ``colors`` (get_online_status_colors(), read
     here when not given) and are set on the widget's own stylesheet, which this helper owns.
@@ -175,19 +168,3 @@ def paint_rounded_pixmap(painter: QPainter, rect: QRectF, pixmap: QPixmap, radiu
     painter.setBrush(brush)
     painter.drawRoundedRect(rect, radius, radius)
     painter.restore()
-
-
-class StatusDot(QWidget):
-    """A round dot (the mockup's .dot) in its text colour; colour it with set_status_color."""
-
-    def __init__(self, diameter: int = 8, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(diameter, diameter)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self.palette().color(QPalette.ColorRole.WindowText))
-        painter.drawEllipse(self.rect())
-        painter.end()

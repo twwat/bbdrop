@@ -19,7 +19,9 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from src.gui.gallery_details.snapshot import AttentionItem
-from src.gui.widgets.gallery_style import StatusDot, accent_color, set_status_color, styled_button
+from src.gui.theme_manager import get_online_status_colors
+from src.gui.widgets.gallery_style import accent_color, styled_button
+from src.gui.widgets.gallery_widgets import StatusDot
 
 OFFLINE_IMAGES_HREF = "offline"
 
@@ -78,7 +80,7 @@ class GalleryAttentionBar(QWidget):
             return
 
         # Every refresh: the status colours follow the theme
-        set_status_color(self.dot, 'partial')
+        self.dot.set_color(get_online_status_colors()['partial'])
         count = len(items)
         lead = "1 thing needs attention:" if count == 1 else f"{count} things need attention:"
         parts = [self._part(i) for i in items]

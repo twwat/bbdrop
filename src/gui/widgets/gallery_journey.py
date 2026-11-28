@@ -39,9 +39,9 @@ from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
 )
 from src.gui.widgets.gallery_style import (
-    GLYPH_NUDGE_PROPERTY, icon_button, link_label, repolish as _repolish, set_status_color, styled_button,
+    GLYPH_NUDGE_PROPERTY, icon_button, link_label, set_status_color, styled_button,
 )
-from src.gui.widgets.gallery_widgets import ValueText
+from src.gui.widgets.gallery_widgets import ValueText, repolish as _repolish
 from src.gui.table_row_manager import status_label
 from src.gui import theme_manager
 from src.gui.theme_manager import get_color_token, get_online_status_colors

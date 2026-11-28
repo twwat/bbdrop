@@ -25,10 +25,10 @@ from PyQt6.QtWidgets import (
 from src.core.host_registry import get_display_name
 from src.gui.table_row_manager import format_timestamp_for_display
 from src.gui.widgets.gallery_style import (
-    STATUS_PROPERTY, link_label, repolish, set_status_color,
+    STATUS_PROPERTY, link_label, set_status_color,
 )
 from src.gui.widgets.gallery_widgets import (
-    COVER, NBSP, ZWSP, ClickLabel, PathText, RoundedImage, ValueText, read_scaled_image,
+    COVER, NBSP, ZWSP, ClickLabel, ImageBox, PathText, ValueText, read_scaled_image, repolish,
 )
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.gui.widgets.video_sheet_utils import resolve_sheet_path
@@ -38,12 +38,10 @@ from src.utils.logger import log
 
 # Sizes, in logical pixels, from the mockup's CSS
 COVER_WIDTH, COVER_HEIGHT = 270, 170   # .cover (the column is 270 wide)
-COVER_RADIUS = 4
 CAPTION_INSET = 8                      # .cover span: left 8, bottom 8
 STRIP_GAP_ABOVE = 5                    # .thumbs margin-top
 TILE_HEIGHT = 36                       # .thumbs div
 TILE_GAP = 4
-TILE_RADIUS = 3
 STRIP_SLOTS = 5                        # repeat(5, 1fr)
 HEADING_GAP_ABOVE = 12                 # .hdg margin-top
 GRID_GAP_ABOVE = 6                     # .props margin-top (the .hdg's 2 px bottom margin collapses into it)
@@ -273,7 +271,7 @@ class GalleryPropertiesPanel(QWidget):
         # A result is used only while its group's generation is current
         self._gens = {'cover': 0, 'thumbs': 0}
         self._live_signals: dict = {}  # (group, gen, key) -> task signals, kept until delivered
-        self._targets: Dict[str, RoundedImage] = {}
+        self._targets: Dict[str, ImageBox] = {}
 
         self.value_widgets: Dict[str, QWidget] = {}
         self._rows: Dict[str, Tuple[QLabel, QWidget]] = {}  # key -> (label, value widget), in order
@@ -289,7 +287,7 @@ class GalleryPropertiesPanel(QWidget):
         layout.setSpacing(0)
 
         # The cover, with its caption overlaid bottom-left
-        self.cover_box = RoundedImage(COVER_RADIUS)
+        self.cover_box = ImageBox()
         self.cover_box.setProperty('propertiesRole', 'cover')
         self.cover_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.cover_box.setWordWrap(True)
@@ -306,16 +304,16 @@ class GalleryPropertiesPanel(QWidget):
         self._strip_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         layout.addItem(self._strip_gap)  # 5 px while the strip shows
         self.thumb_strip = _ThumbStrip()
-        self._tiles: List[RoundedImage] = []
+        self._tiles: List[ImageBox] = []
         for i in range(STRIP_SLOTS):
-            tile = RoundedImage(TILE_RADIUS, self.thumb_strip)
+            tile = ImageBox(self.thumb_strip)
             tile.setObjectName(f"thumb{i}")
             tile.setProperty('propertiesRole', 'thumb')
             tile.clicked.connect(lambda t=tile: self.show_files_requested.emit(t.file_name))
             tile.setVisible(False)
             self._tiles.append(tile)
             self._targets[tile.objectName()] = tile
-        self.plus_tile = RoundedImage(TILE_RADIUS, self.thumb_strip)
+        self.plus_tile = ImageBox(self.thumb_strip)
         self.plus_tile.setProperty('propertiesRole', 'plusTile')
         self.plus_tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.plus_tile.setToolTip("Show all files")
@@ -679,7 +677,7 @@ class GalleryPropertiesPanel(QWidget):
         self.layout().invalidate()
         self.thumb_strip.relayout()
 
-    def thumb_tiles(self) -> List[RoundedImage]:
+    def thumb_tiles(self) -> List[ImageBox]:
         """The thumbnail tiles showing, left to right (not "+N")."""
         return [t for t in self._tiles if not t.isHidden()]
 
