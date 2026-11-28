@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Gallery numbers**: Each gallery's number comes from the database and is never reused
 - **Double-click a gallery**: Opens its Properties window instead of the BBCode viewer or starting the upload. BBCode is still in the right-click menu, Ctrl+C and the window
 - **Manage Files** is now **Properties...** in the right-click menu, and shows for videos too
+- **Gallery menu and table names**: Right-click menu items lost their emoji. **Retry Upload** replaces both **Retry** and **Retry Upload**, for either failed state. **Check Online Status (imx.to)** is now **Check Online Status**, and **Post to forum…** and **Update stale post** are **Post to Forum…** and **Update Stale Post**. The table's **ext1** to **ext4** headers read **Ext1** to **Ext4**
 - **File Hosts icons**: A click or double-click opens the gallery's Properties window at that host; a double-click no longer starts a reupload
 - **Files dropped on a gallery row** never replace a file with the same name; BBDrop says which files it skipped
 
