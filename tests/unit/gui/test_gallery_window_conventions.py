@@ -1,10 +1,9 @@
 """A guard for the Gallery Properties window's conventions.
 
 The window's cleanup (docs/superpowers/specs/2026-11-27-gallery-window-cleanup-design.md) retires a
-list of patterns from its code and from its QSS sections. Each pattern is a case below. A case
-that is still marked xfail names the task that clears it (the mark's reason); that task removes
-the mark in its own commit, since strict mode reports a case that passes early as a failure.
-The three unmarked text cases are already clean and must stay so.
+list of patterns from its code and from its QSS sections. Each pattern is a case below, and every
+case passes. (While the cleanup ran, a case that was not yet clean carried a strict xfail mark
+naming the task that clears it, which that task removed in its own commit.)
 
 Three kinds of check:
   identifier  a NAME token of the window's six source files (``tokenize``)
@@ -83,16 +82,8 @@ QSS_SELECTOR_CASES = {
         r"\b(?:QPushButton|QToolButton|QTabBar|QProgressBar|QComboBox|QTreeWidget|QHeaderView)\b"),
 }
 
-# case_id -> the task that clears it; the already-clean cases have no owner
-OWNERS = {
-    "format_day_time": "T8", "gallery_style": "T8",
-    "paint_rounded_pixmap": "T8",
-    "GLYPH_NUDGE_PROPERTY": "T8", "cover_crop": "T8",
-    "glyph_⧉": "T8", "glyph_↗": "T8",
-    "glyph_\U0001f4c2": "T8", "plural_s": "T8", "cannot": "T8",
-    "filesRole": "T8",
-    "qss_font": "T8", "qss_radius": "T8", "qss_widget_looks": "T8",
-}
+# case_id -> the task that clears it, as a strict xfail mark. Every case is clean now: none is marked.
+OWNERS: dict = {}
 
 ALL_CASES = (*IDENTIFIER_CASES, *TEXT_CASES, "strftime", *QSS_DECLARATION_CASES, *QSS_SELECTOR_CASES)
 

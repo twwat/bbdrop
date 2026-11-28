@@ -14,7 +14,7 @@ panel, the journey and the Files tab):
     color_text     colours a widget's text from a widget stylesheet
     paint_status   a status word's ``online-status`` property and its status colour
 
-and ``read_scaled_image`` / ``cover_crop``, which read and crop images on a pool thread.
+and ``read_scaled_image``, which reads an image scaled down on a pool thread.
 """
 
 from typing import Dict, List, Optional
@@ -25,15 +25,13 @@ from PyQt6.QtWidgets import QAbstractButton, QFrame, QLabel, QPushButton, QSizeP
 
 from src.gui.icon_manager import get_icon_manager
 
-FIT = Qt.AspectRatioMode.KeepAspectRatio              # read_scaled_image: the whole image inside the box
-COVER = Qt.AspectRatioMode.KeepAspectRatioByExpanding  # ... enough to cover the box, to be cropped
+FIT = Qt.AspectRatioMode.KeepAspectRatio  # read_scaled_image: the whole image inside the box
 
 ICON_KEY_PROPERTY = 'iconKey'
 ICON_SIZE = 16
 
 # What an image box says when it has no image
 NO_PREVIEW = "No preview"
-NO_PREVIEW_FOLDER_MISSING = "No preview, the folder is missing"
 
 ZWSP, WORD_JOINER, NBSP = '\u200b', '\u2060', '\u00a0'
 _PATH_SEPARATORS = '\\/'
@@ -136,8 +134,7 @@ def _path_wrap_text(path: str, fits) -> str:
 def read_scaled_image(path: str, side: int, mode: Qt.AspectRatioMode = FIT) -> QImage:
     """Read an image scaled down for a side x side box, never up (runs on a pool thread).
 
-    FIT: to fit inside the box, whole. COVER: its short side at least ``side``, enough to
-    fill the box once cropped (cover_crop), whatever the image's orientation.
+    FIT: to fit inside the box, whole, whatever the image's orientation.
     """
     reader = QImageReader(path)
     reader.setAutoTransform(True)
@@ -147,14 +144,6 @@ def read_scaled_image(path: str, side: int, mode: Qt.AspectRatioMode = FIT) -> Q
         if target.width() < size.width() or target.height() < size.height():
             reader.setScaledSize(target)
     return reader.read()
-
-
-def cover_crop(image: QImage, size: QSize) -> QImage:
-    """The image scaled to cover size, centred and cropped to it (safe on a pool thread)."""
-    scaled = image.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                          Qt.TransformationMode.SmoothTransformation)
-    return scaled.copy((scaled.width() - size.width()) // 2, (scaled.height() - size.height()) // 2,
-                       size.width(), size.height())
 
 
 class ValueText(QTextEdit):

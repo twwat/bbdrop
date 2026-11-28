@@ -237,6 +237,7 @@ class GalleryPropertiesWindow(QDialog):
         self.files_panel.preview_sheet_requested.connect(
             lambda: helper._delegate_to_main_window('preview_screenshot_sheet', self.gallery_path))
         self.files_panel.changes_applied.connect(self._on_files_applied)
+        self.files_panel.status_message.connect(self.show_status)
         self.files_panel.pending_changed.connect(self._on_pending_changed)
         files_layout.addWidget(self.files_panel, 1)
 

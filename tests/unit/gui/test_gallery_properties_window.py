@@ -721,7 +721,8 @@ class TestWindow:
             window.select_tab('files')
         panel = window.files_panel
         assert panel.file_list.topLevelItemCount() == 1
-        assert panel.summary_text() == f"1 video, {format_binary_size(10, 1)}"
+        assert panel.file_list.topLevelItem(0).text(2) == format_binary_size(10, precision=2)
+        assert not panel.notice_label.isVisibleTo(panel)
         assert calls == []
 
     def test_a_missing_video_says_file_missing(self, env):
@@ -732,7 +733,7 @@ class TestWindow:
         window.select_tab('files')
         panel = window.files_panel
         assert panel.folder_missing()
-        assert panel.summary_text() == f"File missing: {item.path}"
+        assert panel.notice_label.text() == f"File missing: {os.path.normpath(item.path)}"
         assert not panel.add_btn.isVisibleTo(window) and not panel.remove_btn.isVisibleTo(window)
 
     def test_files_tab_lists_without_reading_the_folder_on_the_gui_thread(self, env):
@@ -773,7 +774,7 @@ class TestWindow:
         window.reload_snapshot()
         qtbot.waitUntil(panel.folder_missing, timeout=3000)
         assert row_names(panel) == ['img0.jpg']
-        assert panel.summary_text() == f"Folder missing: {item.path}. Showing the 1 image recorded at upload."
+        assert panel.notice_label.text() == f"Folder missing: {os.path.normpath(item.path)}"
         panel.select_file('img0.jpg')
         assert not panel.add_btn.isEnabled() and not panel.remove_btn.isEnabled()
 
@@ -871,10 +872,10 @@ class TestWindow:
             return label.palette().color(label.foregroundRole()).name()
 
         warning = get_color_token('status.warning', is_dark=theme == 'dark').name()
-        muted = {'dark': '#aaaaaa', 'light': '#666666'}[theme]  # QLabel[class="status-muted"] in the theme QSS
         assert colour(window.load_error_label) == warning
         assert colour(window.files_panel.notice_label) == warning
-        assert colour(window.files_panel.scan_label) == muted
+        # the scan row's label is a plain label: the window's own text colour, in the theme's size
+        assert colour(window.files_panel.scan_label) == get_color_token('text.primary', is_dark=theme == 'dark').name()
         assert colour(child_label) == warning
         # A label with no class still gets the window's text colour
         plain = window.apply_bar.findChildren(QLabel)[0]
@@ -992,12 +993,12 @@ class TestWindow:
         item = env.add_gallery(status='ready', files=1)
         window = open_gallery_properties(env.mw, item.path)
         header = window.files_panel.file_list.headerItem()
-        assert header.text(3) == "On IMX.to"
-        assert window.files_panel.select_offline_link.text() == "offline on IMX.to (0)"
+        assert header.text(5) == "On IMX.to"
+        assert window.files_panel.select_offline_btn.text() == "Select Offline (0)"
 
-    def test_files_page_insets_match_the_mockup(self, qtbot, env, restore_app_style):
+    def test_files_page_insets(self, qtbot, env, restore_app_style):
         """No outer margin on the page: the toolbar spans the page (which sits inside the theme's tab
-        pane), its items 14 px in; the list starts at the page's left edge and the 290 px details pane
+        pane), its buttons 14 px in; the list starts at the page's left edge and the 290 px details pane
         ends at its right."""
         from PyQt6.QtCore import QPoint
         from src.gui.theme_manager import ThemeManager
@@ -1036,12 +1037,15 @@ class TestWindow:
         panel = window.files_panel
         panel.select_file('img0.jpg')
         QApplication.processEvents()
-        for widget in (panel.name_label, panel.add_btn, panel.remove_btn, panel.cover_btn):
+        plain = QPushButton("x")  # the theme's own button, outside the window
+        for widget in (panel.name_label, panel.add_btn, panel.remove_btn, panel.cover_btn, plain):
             widget.ensurePolished()
-        assert panel.name_label.font().weight() == QFont.Weight.DemiBold
-        assert panel.add_btn.font().weight() == QFont.Weight.DemiBold  # the mockup's .b is 600
-        assert panel.summary_label.font().pointSizeF() == 8.625
-        assert panel.file_list.font().pointSizeF() == 9.0
+        # a heading is bold at the text's own size; the buttons and the list are the theme's
+        assert panel.name_label.font().weight() == QFont.Weight.Bold
+        assert panel.name_label.font().pointSizeF() == panel.file_list.font().pointSizeF() == 9.0
+        for button in (panel.add_btn, panel.remove_btn, panel.cover_btn):
+            assert button.font().pointSizeF() == plain.font().pointSizeF()
+            assert button.font().weight() == plain.font().weight()
 
     def test_show_files_requests_open_the_files_tab(self, env):
         item = env.add_gallery(status='ready', files=3)
@@ -1219,6 +1223,11 @@ class TestWindow:
         window.journey.status_message.emit("x")
         assert window.status_line.currentMessage() == "x"
 
+    def test_files_status_goes_to_window(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        window.files_panel.status_message.emit("Cover set")
+        assert window.status_line.currentMessage() == "Cover set"
+
     def test_geometry_is_saved_on_close(self, qtbot, env):
         from PyQt6.QtCore import QSettings
         item = env.add_gallery()
@@ -1309,7 +1318,7 @@ class TestClosing:
         assert window.isVisible()
         assert window.current_tab() == 'files'
         assert window.files_panel.folder_missing()
-        assert window.files_panel.summary_label.value().startswith(f"Folder missing: {item.path}")
+        assert window.files_panel.notice_label.text().startswith("Folder missing: ")
         assert window.files_panel.has_pending_changes()
 
     def test_apply_button_while_uploading_explains(self, env):

@@ -266,8 +266,8 @@ QFrame[class="info-popover"] { background-color: #fff; border: 1px solid #ccc; b
 QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-light.png); image-position: left; }
 
 /* gallery-window:begin */
-/* Gallery Properties window: frame and shared styles. The tabs, the text size and the dialog's
-   background are the theme's own. The galleryStyle classes are set by src/gui/widgets/gallery_style.py. */
+/* Gallery Properties window: frame. The tabs, the buttons, the text size and the dialog's
+   background are the theme's own. */
 /* The body's text colour: scoped by type (GalleryPropertiesWindow, the Python class) and the tab widget, so it
    outranks the app-wide QLabel default but loses to every QLabel[class="..."] rule. */
 GalleryPropertiesWindow QTabWidget QLabel { color: $colors.light.text.primary; }
@@ -275,27 +275,6 @@ QDialog#galleryPropertiesWindow QScrollArea#galleryBodyScroll,
 QDialog#galleryPropertiesWindow QWidget#galleryBody { background-color: $colors.light.background.secondary; border: none; }
 /* A read-only value is text, not an edit box (ValueText sets plainLook="true"; the BBCode preview "false") */
 QDialog#galleryPropertiesWindow QTextEdit[plainLook="true"] { background: transparent; border: none; padding: 0px; }
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"] { background-color: $colors.light.button.background; color: $colors.light.button.text; border: 1px solid $colors.light.button.border; border-radius: 4px; padding: 2px 10px; font-weight: normal; font-style: normal; }
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:hover { background-color: $colors.light.button.hover_bg; border: 1px solid $colors.light.button.hover_border; color: $colors.light.button.text; }
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"] { background-color: $colors.light.button.background; color: $colors.light.accent.primary; border: 1px solid $colors.light.accent.primary; border-radius: 4px; padding: 2px 10px; font-weight: 600; font-style: normal; }
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:hover { background-color: $colors.light.button.hover_bg; border: 1px solid $colors.light.accent.primary; color: $colors.light.accent.primary; }
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:disabled,
-QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"]:disabled { background-color: $colors.light.button.background; border: 1px solid $colors.light.button.border; color: $colors.light.text.disabled; font-style: normal; }
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"] { background: transparent; border: 1px solid transparent; border-radius: 4px; color: $colors.light.text.secondary; font-size: 9.75pt; padding: 0px; }
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:hover { border: 1px solid $colors.light.border.default; }
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]:disabled { color: $colors.light.text.muted; }
-/* The glyph fonts the mockup's browser falls back to (gallery_style.GLYPH_FONTS); no menu arrow on the More button */
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphFont="symbol"] { font-family: "Segoe UI Symbol"; }
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphFont="math"] { font-family: "Cambria Math"; }
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"]::menu-indicator { image: none; width: 0px; }
-/* Glyphs the mockup sets off-centre in their 22 px box (gallery_style.GLYPH_NUDGES): padding on the far side moves the ink */
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrow"] { padding: 0px 10px 4px 0px; }
-QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="copy"] { padding: 0px 4px 0px 0px; }
-QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"] { color: $colors.light.accent.primary; font-size: 8.625pt; }
-QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"]:disabled { color: $colors.light.text.secondary; }
-QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.light.text.secondary; }
-QDialog#galleryPropertiesWindow [statusColor="secondary"] { color: $colors.light.text.secondary; }
-QDialog#galleryPropertiesWindow [statusColor="placeholder"] { color: $colors.light.text.muted; }
 
 /* Gallery Properties window: Overview left column (Details). Its look is the theme's own (labels, line
    edits, buttons, the heading in bold from Python); the layout is in the panel. */
@@ -316,35 +295,13 @@ QWidget#galleryJourney QFrame#journeyRow { background: transparent; border: none
 QWidget#galleryJourney QFrame#journeyRow[rowHeader="true"] { border-top: none; }
 QWidget#galleryJourney QFrame#journeyRow[focused="true"] { background-color: $colors.light.background.hover; }
 
-/* Gallery Properties window: Files tab (layout-v3.html's Files tab, in the theme's colours). The toolbar strip
-   (--code, a border.light line under it), the list (rows on table.background, border.light dividers, table.header
-   header in 600 text.secondary, background.selected selection, no alternating colours, and the border.light
-   separator on its right, as the mockup's list box) and the 290 px details pane. Cell text, the Name cell's swatch and its "cover" badge are painted by
-   gallery_files_panel._CellDelegate: an item colour (the status colours) would lose to a QSS ::item colour.
-   Ruling R8: 11.5 px is 8.625pt, 12 px 9pt, 11 px Consolas 8.25pt. The toolbar's and the details pane's .b and .ic are
-   layout-v3's (600, 3 x 11 padding, radius 6; 24 px glyph boxes at 14 px), as the mockup draws them. */
+/* Gallery Properties window: Files tab. Only its layout lines are here: the toolbar strip (a border.light line
+   under it) and the 290 px details pane (a border.light line on its left). The buttons, the list and its header, the
+   scan bar and the text are the theme's own; the status colours and the Name cell's swatch are painted by
+   gallery_files_panel._CellDelegate. */
 QWidget#galleryFilesPanel QWidget#filesToolbar { background-color: $colors.light.background.tertiary; border: none; border-bottom: 1px solid $colors.light.border.light; }
-QWidget#galleryFilesPanel QWidget#filesToolbar QLabel { font-size: 8.625pt; }
-QWidget#galleryFilesPanel QWidget#filesToolbar QPushButton[galleryStyle="b"],
-QWidget#galleryFilesPanel QWidget#filesDetails QPushButton[galleryStyle="b"] { font-weight: 600; padding: 3px 11px; border-radius: 6px; }
-QWidget#galleryFilesPanel QWidget#filesDetails QToolButton[galleryStyle="ic"] { font-size: 10.5pt; border-radius: 5px; }
-QWidget#galleryFilesPanel QWidget#filesDetails QToolButton[galleryStyle="ic"][glyphNudge="filesArrow"] { padding: 0px 0px 0px 4px; }
-QWidget#galleryFilesPanel QTreeWidget#filesList { background-color: $colors.light.background.secondary; border: none; border-right: 1px solid $colors.light.border.light; outline: 0; color: $colors.light.text.primary; font-size: 9pt; }
-QWidget#galleryFilesPanel QTreeWidget#filesList::item { background-color: $colors.light.table.background; border: none; border-bottom: 1px solid $colors.light.border.light; padding: 0px; height: 26px; }
-QWidget#galleryFilesPanel QTreeWidget#filesList::item:hover { background-color: $colors.light.table.background; }
-QWidget#galleryFilesPanel QTreeWidget#filesList::item:selected { background-color: $colors.light.background.selected; }
-QWidget#galleryFilesPanel QTreeWidget#filesList QHeaderView::section { background-color: $colors.light.table.header; color: $colors.light.text.secondary; font-size: 9pt; font-weight: 600; border: none; border-bottom: 1px solid $colors.light.border.light; padding: 0px 8px; height: 26px; }
-QWidget#galleryFilesPanel QTreeWidget#filesList QHeaderView::section:hover { background-color: $colors.light.table.header; }
-QWidget#galleryFilesPanel QWidget#filesDetails { background-color: $colors.light.background.secondary; border: none; }
-QWidget#galleryFilesPanel QLabel[filesRole="preview"] { background-color: $colors.light.border.light; border: none; border-radius: 6px; color: $colors.light.text.secondary; font-size: 9pt; }
-QWidget#galleryFilesPanel QLabel[filesRole="label"] { color: $colors.light.text.secondary; font-size: 9pt; }
-QWidget#galleryFilesPanel QTextEdit[filesRole] { background: transparent; border: none; padding: 0px; color: $colors.light.text.primary; font-size: 9pt; }
-QWidget#galleryFilesPanel QTextEdit[filesRole="summary"] { background: transparent; border: none; padding: 0px; color: $colors.light.text.secondary; font-size: 8.625pt; }
-QWidget#galleryFilesPanel QTextEdit[filesRole="name"] { font-size: 9.75pt; font-weight: 600; }
-QWidget#galleryFilesPanel QTextEdit[filesRole="path"] { font-family: Consolas; font-size: 8.25pt; }
-QWidget#galleryFilesPanel QTextEdit[filesRole="link"] { color: $colors.light.accent.primary; font-family: Consolas; font-size: 8.25pt; }
+QWidget#galleryFilesPanel QWidget#filesDetails { background-color: $colors.light.background.secondary; border: none; border-left: 1px solid $colors.light.border.light; }
 
 /* Gallery Properties window: the Files tab's pending strip, styled as the attention bar */
-QWidget#galleryPendingStrip { background-color: $colors.light.status.attention_bg; border: none; border-bottom: 1px solid $colors.light.status.warning; }
-QWidget#galleryPendingStrip QLabel#pendingText { color: $colors.light.text.primary; font-size: 9pt; }
+QWidget#galleryPendingStrip { background-color: $colors.light.status.attention_bg; border: none; border-bottom: 1px solid $colors.light.status.warning_light; }
 /* gallery-window:end */
