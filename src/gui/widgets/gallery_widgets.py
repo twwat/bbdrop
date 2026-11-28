@@ -11,11 +11,13 @@ panel, the journey and the Files tab):
     icon_button    the app's icon button (``QPushButton`` of class ``icon-btn``) for an icon key
     refresh_icons  re-sets the icons of the buttons below a widget, so a theme switch reaches them
     repolish       lets the stylesheet see a changed dynamic property
+    color_text     colours a widget's text from a widget stylesheet
+    paint_status   a status word's ``online-status`` property and its status colour
 
 and ``read_scaled_image`` / ``cover_crop``, which read and crop images on a pool thread.
 """
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QEvent, QMimeData, QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPalette, QPixmap, QTextOption
@@ -43,6 +45,24 @@ def repolish(widget: QWidget) -> None:
     style.unpolish(widget)
     style.polish(widget)
     widget.update()
+
+
+def color_text(widget: QWidget, color: Optional[QColor]) -> None:
+    """Colour a widget's text (or give the theme's own colour back with None).
+
+    A widget stylesheet, since the theme's own ``QWidget`` colour rule outranks a palette (and the
+    app's ``online-status`` rules aren't in the assembled theme). The caller reads the colour from the
+    theme at each refresh, so a theme switch shows at the next one.
+    """
+    widget.setStyleSheet(f"color: {color.name()};" if color is not None else "")
+
+
+def paint_status(label: QLabel, health: Optional[str], colours: Dict[str, QColor]) -> None:
+    """A status word's colour: the app's ``online-status`` property (``online``, ``partial``,
+    ``offline``; None for the theme's own colour) and, from ``colours`` (``get_online_status_colors``),
+    the colour itself. Call it again at each refresh."""
+    label.setProperty('online-status', health)
+    color_text(label, colours[health] if health else None)
 
 
 def _themed_icon(icon_key: str) -> QIcon:

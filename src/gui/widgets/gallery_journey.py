@@ -36,7 +36,9 @@ from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
 )
 from src.gui.widgets.gallery_properties_panel import DASH
-from src.gui.widgets.gallery_widgets import StatusDot, ValueText, icon_button, repolish as _repolish
+from src.gui.widgets.gallery_widgets import (
+    StatusDot, ValueText, color_text, icon_button, paint_status, repolish as _repolish,
+)
 from src.gui.table_row_manager import format_timestamp_for_display, format_transfer_text
 from src.gui import theme_manager
 from src.gui.theme_manager import get_color_token, get_online_status_colors
@@ -146,24 +148,6 @@ class _Palette:
         return get_color_token(path, self.is_dark)
 
 
-def _color_text(widget: QWidget, color: Optional[QColor]) -> None:
-    """Colour a widget's text (or give the theme's own colour back with None).
-
-    A widget stylesheet, since the theme's own ``QWidget`` colour rule outranks a palette (and the
-    app's ``online-status`` rules aren't in the assembled theme). The colours are the journey's
-    palette, so a theme switch shows at the next refresh.
-    """
-    widget.setStyleSheet(f"color: {color.name()};" if color is not None else "")
-
-
-def _paint_status(label: QLabel, health: Optional[str], palette: _Palette) -> None:
-    """A status word's colour: the app's ``online-status`` property (``online``, ``partial``,
-    ``offline``; None for the theme's own colour) and, from the palette, the colour itself (the app's
-    ``online-status`` rules aren't in the assembled theme). Call it again at each refresh."""
-    label.setProperty('online-status', health)
-    _color_text(label, palette.status[health] if health else None)
-
-
 def _show_time(label: QLabel, ts) -> None:
     """A date in the app's format, with its seconds in the tooltip; blank when there is none."""
     shown, tip = format_timestamp_for_display(ts)
@@ -182,7 +166,7 @@ def _error_line() -> ValueText:
 def _paint_error(line: ValueText, text: str, palette: _Palette) -> None:
     """Show ``Error: <text>`` in the offline colour; hide the line when there is no text."""
     line.set_value(f"Error: {text}" if text else "")
-    _color_text(line, palette.status['offline'])
+    color_text(line, palette.status['offline'])
     line.setVisible(bool(text))
 
 
@@ -316,7 +300,7 @@ class _PostRow(_ColumnRow):
         """The row's words. ``health`` is the status word's colour: 'online', 'partial', 'offline' or None."""
         self.destination.set_value(destination)
         self.status.setText(word)
-        _paint_status(self.status, health, palette)
+        paint_status(self.status, health, palette.status)
         _show_time(self.posted, posted_ts)
         self.link.set_value(url or "")
 
@@ -486,7 +470,7 @@ class _HostRow(_ColumnRow):
     def _show_status(self, word: str, health: Optional[str], tip: str = "") -> None:
         self.status.setText(word)
         self.status.setToolTip(tip)
-        _paint_status(self.status, health, self.palette)
+        paint_status(self.status, health, self.palette.status)
 
     def _show_link(self, url: str, struck: bool) -> None:
         self.link.set_value(url)

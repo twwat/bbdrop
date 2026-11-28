@@ -372,6 +372,50 @@ class TestRenamed:
         panel.set_renamed(None)
         assert value.property('online-status') in (None, '')
 
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    def test_renamed_takes_the_status_colours(self, make_panel, item, themed, qtbot, theme):
+        """With a real theme on, Yes is painted in the online colour and No in the partial colour
+        (the labels.qss online-status rules never load, so the property alone colours nothing); a
+        dash keeps the theme's own colour."""
+        from src.gui.theme_manager import get_color_token, get_online_status_colors
+        item.image_host_id = 'imx'
+        item.gallery_id = '7xk2Pq'
+        themed(theme)
+        colours = get_online_status_colors(theme == 'dark')
+        panel = make_panel(item_=item, show=True)
+        value = panel.value_widgets['RENAMED']
+
+        def colour():
+            QApplication.processEvents()
+            value.ensurePolished()
+            return value.palette().color(value.foregroundRole()).name()
+
+        with patch.object(panel_module.theme_manager, 'is_dark_mode', return_value=theme == 'dark'):
+            panel.set_renamed(True)
+            assert value.text() == "Yes" and value.property('online-status') == 'online'
+            assert colour() == colours['online'].name()
+            panel.set_renamed(False)
+            assert value.text() == "No" and value.property('online-status') == 'partial'
+            assert colour() == colours['partial'].name()
+            panel.set_renamed(True)
+            panel.refresh(item)  # a refresh paints it again
+            assert colour() == colours['online'].name()
+            panel.set_renamed(None)
+        assert value.text() == "—" and value.property('online-status') is None
+        assert value.styleSheet() == ""
+        assert colour() == get_color_token('text.primary', is_dark=theme == 'dark').name()
+
+    def test_renamed_colours_follow_a_theme_switch_at_the_next_refresh(self, make_panel, item):
+        from src.gui.theme_manager import get_online_status_colors
+        item.image_host_id = 'imx'
+        item.gallery_id = '7xk2Pq'
+        panel = make_panel(item_=item)
+        panel.set_renamed(True)
+        for dark in (True, False):
+            with patch.object(panel_module.theme_manager, 'is_dark_mode', return_value=dark):
+                panel.refresh(item)
+            assert get_online_status_colors(dark)['online'].name() in panel.value_widgets['RENAMED'].styleSheet()
+
     def test_renamed_survives_refresh(self, make_panel, item):
         item.image_host_id = 'imx'
         item.gallery_id = '7xk2Pq'

@@ -22,9 +22,11 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.host_registry import get_display_name
+from src.gui import theme_manager
 from src.gui.table_row_manager import format_timestamp_for_display, format_transfer_text
+from src.gui.theme_manager import get_online_status_colors
 from src.gui.widgets.gallery_widgets import (
-    FIT, ImageBox, PathText, ValueText, read_scaled_image, refresh_icons, repolish,
+    FIT, ImageBox, PathText, ValueText, paint_status, read_scaled_image, refresh_icons,
 )
 from src.gui.widgets.video_sheet_utils import resolve_sheet_path
 from src.processing.tasks import BackgroundTask
@@ -53,7 +55,6 @@ HOST_LOCKED_STATUSES = ("uploading", "completed")
 HOST_LOCKED_TOOLTIP = "The image host can't be changed once a gallery has started uploading or has completed."
 
 _CUSTOM_COLUMNS = ('CUSTOM1', 'CUSTOM2', 'CUSTOM3', 'CUSTOM4', 'EXT1', 'EXT2', 'EXT3', 'EXT4')
-ONLINE_STATUS = 'online-status'  # the app's property for a status word in a QLabel (labels.qss)
 
 
 def _field_label(name: str) -> str:
@@ -101,13 +102,6 @@ class _ThumbStrip(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.relayout()
-
-
-def _set_online_status(label: QLabel, status: Optional[str]) -> None:
-    """The app's status colour for a status word (None: the label's normal colour)."""
-    if label.property(ONLINE_STATUS) != status:
-        label.setProperty(ONLINE_STATUS, status)
-        repolish(label)
 
 
 class GalleryPropertiesPanel(QWidget):
@@ -382,10 +376,12 @@ class GalleryPropertiesPanel(QWidget):
         value = self.value_widgets['RENAMED']
         if not applicable:
             value.setText(DASH)
-            _set_online_status(value, None)
+            paint_status(value, None, {})
             return
         value.setText("Yes" if self._renamed else "No")
-        _set_online_status(value, 'online' if self._renamed else 'partial')
+        # The status colours are read now, at every refresh: a theme switch shows at the next one
+        paint_status(value, 'online' if self._renamed else 'partial',
+                     get_online_status_colors(theme_manager.is_dark_mode()))
 
     @staticmethod
     def _being_edited(edit: QLineEdit) -> bool:
