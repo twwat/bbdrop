@@ -36,7 +36,6 @@ from src.gui.widgets.gallery_journey import run_fix, GalleryJourney
 from src.gui.widgets.gallery_properties_panel import GalleryPropertiesPanel
 from src.gui.widgets.gallery_widgets import refresh_icons
 from src.processing.tasks import BackgroundTask
-from src.utils.format_utils import format_binary_size
 from src.utils.logger import log
 
 # A new name, so the size an earlier layout saved doesn't carry over
@@ -66,8 +65,6 @@ CLOSE_QUESTION = "Apply changes to the files before closing?"
 START_QUESTION = "Apply the file changes first?"
 PENDING_TITLE = "Pending Changes"
 LOCKED_TITLE = "Files Can't Change Now"
-FIX_QUESTION = "Run these fixes?"
-FIX_QUESTION_TITLE = "Run These Fixes?"
 LOAD_ERROR_TEXT = "Couldn't read this gallery's details."
 
 # The gallery menu's actions whose result is certain once they return, and what the status line
@@ -178,7 +175,8 @@ class GalleryPropertiesWindow(QDialog):
         self.load_error_label.setVisible(False)
         overview_layout.addWidget(self.load_error_label)
         self.attention_bar = GalleryAttentionBar()
-        self.attention_bar.fix_requested.connect(self._on_fix_requested)
+        self.attention_bar.fix_all_requested.connect(self._on_fix_all)
+        self.attention_bar.item_activated.connect(self._on_attention_item)
         self.attention_bar.show_offline_images_requested.connect(self._show_offline_images)
         overview_layout.addWidget(self.attention_bar)
 
@@ -202,6 +200,7 @@ class GalleryPropertiesWindow(QDialog):
         left_layout.setContentsMargins(0, 0, 0, 0)
         self.properties_panel = GalleryPropertiesPanel(self._mw, self.gallery_path)
         self.properties_panel.show_files_requested.connect(self._show_file)
+        self.properties_panel.status_message.connect(self.show_status)
         left_layout.addWidget(self.properties_panel)
 
         self.right_column = QWidget()
@@ -547,31 +546,21 @@ class GalleryPropertiesWindow(QDialog):
 
     # ----------------------------------------------------------------- fixes
 
-    def _fix_text(self, attention: AttentionItem, rows: dict) -> str:
-        """The fix's label, with the upload size for a reupload."""
-        row = rows.get(attention.host_id)
-        if attention.kind == 'host_offline' and row is not None and row.file_size:
-            return f"{attention.fix_label} ({format_binary_size(row.file_size)})"
-        return attention.fix_label or ""
+    def _on_attention_item(self, attention: AttentionItem) -> None:
+        """A link in the attention bar: show what it names (the row's own button does the fix)."""
+        if attention.kind in ('host_offline', 'host_failed') and attention.host_id:
+            self.journey.focus_host(attention.host_id)
+        elif attention.kind == 'gallery_failed':
+            self.journey.focus_step("Images")
+        elif attention.kind == 'folder_missing':
+            self.select_tab(TAB_FILES)
 
-    def _on_fix_requested(self, fixes: list) -> None:
+    def _on_fix_all(self, fixes: list) -> None:
+        """Run every fix the bar offers, without asking: queuing uploads isn't destructive."""
         item = self._item()
         if item is None or not fixes:
             return
         rows = {r.host_id: r for r in self._snapshot.host_rows} if self._snapshot else {}
-        if len(fixes) == 1:
-            if not run_fix(self._mw, item, rows.get(fixes[0].host_id), fixes[0], quiet=False):
-                self.show_status(f"Couldn't run: {fixes[0].fix_label}")
-            return
-
-        listing = "\n".join(self._fix_text(f, rows) for f in fixes)
-        answer = QMessageBox.question(
-            self, FIX_QUESTION_TITLE, f"{FIX_QUESTION}\n\n{listing}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-
         not_run = [f.fix_label for f in fixes
                    if not run_fix(self._mw, item, rows.get(f.host_id), f, quiet=True)]
         ran = len(fixes) - len(not_run)

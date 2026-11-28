@@ -6,9 +6,9 @@ from unittest.mock import patch
 import pytest
 
 from src.gui.gallery_details.snapshot import (
-    GallerySnapshot, HostRow,
+    AttentionItem, GallerySnapshot, HostRow, SourceListing,
     attention_items, build_host_rows, good_host_count, image_online_states,
-    list_source, load_gallery_snapshot, sent_host_count,
+    latest_image_upload_ts, list_source, load_gallery_snapshot, sent_host_count,
 )
 from tests.visual.gallery_window_mockup_data import (
     make_mockup_folder, mockup_item, mockup_snapshot,
@@ -206,8 +206,8 @@ def test_host_counts_by_state():
 def test_attention_texts_are_mockup_wording(mockup_folder):
     snap = mockup_snapshot(mockup_folder, now=1_800_000_000)
     items = attention_items(mockup_item(mockup_folder), snap, 'IMX.to')
-    assert [i.text for i in items] == ["the Keep2Share link is offline",
-                                       "the FileJoker upload failed"]
+    assert [i.text for i in items] == ["Keep2Share link is offline",
+                                       "FileJoker upload failed"]
 
 
 @pytest.mark.unit
@@ -246,16 +246,18 @@ def test_attention_fix_labels(make_item):
     items = attention_items(make_item(status='completed', finished_time=100), snap)
     assert [(i.kind, i.fix_label) for i in items] == [
         ('host_offline', 'Reupload to Keep2Share'), ('host_failed', 'Retry FileJoker'), ('images_offline', None)]
-    assert [i.text for i in items] == ["the Keep2Share link is offline", "the FileJoker upload failed",
+    assert [i.text for i in items] == ["Keep2Share link is offline", "FileJoker upload failed",
                                        "1 image is offline on the image host"]
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('status,label', [('upload_failed', 'Retry Upload'), ('failed', 'Retry Upload'), ('scan_failed', 'Rescan for New Images')])
-def test_gallery_failed_fix_labels(make_item, status, label):
+@pytest.mark.parametrize('status,label,text', [
+    ('upload_failed', 'Retry Upload', "Upload failed"), ('failed', 'Retry Upload', "Upload failed"),
+    ('scan_failed', 'Rescan for New Images', "Scan failed")])
+def test_gallery_failed_fix_labels(make_item, status, label, text):
     snap = GallerySnapshot('p', 1, [], None, [], [], [])
     [i] = attention_items(make_item(status=status, finished_time=None), snap)
-    assert (i.kind, i.fix_label, i.text) == ('gallery_failed', label, "the upload failed")
+    assert (i.kind, i.fix_label, i.text) == ('gallery_failed', label, text)
 
 
 @pytest.mark.unit
@@ -417,3 +419,61 @@ def test_load_snapshot_carries_the_enabled_hosts(store_with_gallery):
 @pytest.mark.unit
 def test_snapshot_enabled_hosts_default_to_unknown():
     assert GallerySnapshot('p', 1, [], None, []).enabled_host_ids is None
+
+
+@pytest.mark.unit
+def test_scan_failed_text_is_scan_failed(make_item):
+    snap = GallerySnapshot('p', 1, [], None, [], [], [])
+    [i] = attention_items(make_item(status='scan_failed', finished_time=None), snap)
+    assert (i.kind, i.text) == ('gallery_failed', "Scan failed")
+
+
+@pytest.mark.unit
+def test_latest_image_upload_ts():
+    def image(ts):
+        return ('x.jpg', {'image_url': 'u', 'thumb_url': 't', 'uploaded_ts': ts})
+    assert latest_image_upload_ts([image(100), image(None), image(200)]) == 200
+    assert latest_image_upload_ts([image(None), image(None)]) is None
+    assert latest_image_upload_ts([]) is None
+
+
+def _missing(path, **source):
+    return GallerySnapshot(path, 1, [], None, [], [], [], source=SourceListing(path=path, exists=False, **source))
+
+
+@pytest.mark.unit
+def test_attention_folder_missing(make_item, tmp_path):
+    path = str(tmp_path / 'gone').replace(os.sep, '/')
+    snap = _missing(path)
+    items = attention_items(make_item(path=path), snap)
+    assert items[-1] == AttentionItem('folder_missing', None, f"Folder missing: {os.path.normpath(path)}", None)
+
+    # it comes last, after the problems with the gallery's uploads
+    snap.host_rows = [HostRow('k2s', 'Keep2Share', 'offline', 1, 2, 'u', '', None, 1)]
+    items = attention_items(make_item(path=path, status='failed'), snap)
+    assert [i.kind for i in items] == ['host_offline', 'gallery_failed', 'folder_missing']
+
+    # a video file says so
+    video = _missing(path + '/clip.mp4', is_video_file=True)
+    [i] = attention_items(make_item(path=video.path), video)
+    assert i.text == f"File missing: {os.path.normpath(video.path)}"
+
+
+@pytest.mark.unit
+def test_attention_folder_missing_left_out(make_item, tmp_path):
+    path = str(tmp_path / 'gone')
+    assert attention_items(make_item(path=path, is_from_archive=True), _missing(path)) == []
+    assert attention_items(make_item(path=''), _missing('')) == []
+    present = GallerySnapshot(path, 1, [], None, [], [], [], source=SourceListing(path=path, exists=True))
+    assert attention_items(make_item(path=path), present) == []
+
+
+@pytest.mark.unit
+def test_attention_texts(make_item):
+    rows = [HostRow('keep2share', 'Keep2Share', 'offline', 1, 2, 'u', '', None, 1),
+            HostRow('filejoker', 'FileJoker', 'failed', None, None, '', 'x', None, None)]
+    scan = {'status': 'offline', 'online_count': 0, 'total_count': 2, 'offline_urls': None, 'checked_ts': 10**10}
+    snap = GallerySnapshot('p', 1, rows, scan, IMGS, [], [])
+    assert [i.text for i in attention_items(make_item(status='upload_failed'), snap, 'IMX.to')] == [
+        "Keep2Share link is offline", "FileJoker upload failed", "Upload failed",
+        "2 images are offline on IMX.to"]

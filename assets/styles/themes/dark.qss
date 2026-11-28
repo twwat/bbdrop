@@ -270,6 +270,8 @@ QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png);
 GalleryPropertiesWindow QTabWidget QLabel { color: $colors.dark.text.primary; }
 QDialog#galleryPropertiesWindow QScrollArea#galleryBodyScroll,
 QDialog#galleryPropertiesWindow QWidget#galleryBody { background-color: $colors.dark.background.secondary; border: none; }
+/* A read-only value is text, not an edit box (ValueText sets plainLook="true"; the BBCode preview "false") */
+QDialog#galleryPropertiesWindow QTextEdit[plainLook="true"] { background: transparent; border: none; padding: 0px; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"] { background-color: $colors.dark.button.background; color: $colors.dark.button.text; border: 1px solid $colors.dark.button.border; border-radius: 4px; padding: 2px 10px; font-weight: normal; font-style: normal; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"]:hover { background-color: $colors.dark.button.hover_bg; border: 1px solid $colors.dark.button.hover_border; color: $colors.dark.button.text; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="bPrimary"] { background-color: $colors.dark.button.background; color: $colors.dark.accent.primary; border: 1px solid $colors.dark.accent.primary; border-radius: 4px; padding: 2px 10px; font-weight: 600; font-style: normal; }
@@ -294,27 +296,13 @@ QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.dark
 QDialog#galleryPropertiesWindow [statusColor="secondary"] { color: $colors.dark.text.secondary; }
 QDialog#galleryPropertiesWindow [statusColor="placeholder"] { color: $colors.dark.text.muted; }
 
-/* Gallery Properties window: Overview left column (the mockup's .cover, .thumbs, .hdg and .props).
-   The cover and the tiles paint their images with a rounded clip; these fills show without one. */
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="cover"] { background-color: $colors.dark.border.light; border: none; border-radius: 4px; color: $colors.dark.text.secondary; font-size: 9pt; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="caption"] { background-color: rgba(0, 0, 0, 128); color: #ffffff; border: none; border-radius: 3px; padding: 1px 6px; font-size: 7.5pt; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="thumb"] { background-color: $colors.dark.border.light; border: none; border-radius: 3px; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="plusTile"] { background-color: $colors.dark.text.muted; color: #ffffff; border: none; border-radius: 3px; font-size: 8.25pt; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="heading"] { color: $colors.dark.text.primary; font-size: 9pt; font-weight: 600; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="label"] { color: $colors.dark.text.secondary; font-size: 9pt; font-weight: normal; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="value"],
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="plain"] { font-size: 9pt; border: none; padding: 0px; }
-/* .ed: the panel paints the 1 px dashed underline in the bottom padding (QSS dashes are dotted at 1 px).
-   A drop-down is 1 px taller: the mockup's drop arrow comes from a fallback font with a taller line. */
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="editable"] { font-size: 9pt; border: none; padding: 0px 0px 1px 0px; qproperty-underlineColor: $colors.dark.border.default; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="editable"][propertiesDrop="true"] { padding-bottom: 2px; }
-QWidget#galleryPropertiesPanel QLabel[propertiesRole="editable"][statusColor="placeholder"] { color: $colors.dark.text.muted; font-style: italic; }
-QWidget#galleryPropertiesPanel QTextEdit[propertiesRole="path"] { background: transparent; border: none; padding: 0px; color: $colors.dark.text.primary; font-family: Consolas; font-size: 8.25pt; }
-QWidget#galleryPropertiesPanel QLineEdit[propertiesRole="inlineEdit"] { background-color: $colors.dark.background.input; border: 1px solid $colors.dark.accent.primary; border-radius: 2px; padding: 0px 2px; color: $colors.dark.text.primary; font-size: 9pt; }
+/* Gallery Properties window: Overview left column (Details). Its look is the theme's own (labels, line
+   edits, buttons, the heading in bold from Python); the layout is in the panel. */
 
-/* Gallery Properties window: attention bar (the mockup's .attn) */
+/* Gallery Properties window: attention bar. One background for both severities; a failure changes
+   only the bottom border (there is no error-background token). */
 QWidget#galleryAttentionBar { background-color: $colors.dark.status.attention_bg; border: none; border-bottom: 1px solid $colors.dark.status.warning_light; }
-QWidget#galleryAttentionBar QLabel#attentionText { color: $colors.dark.text.primary; font-size: 9pt; }
+QWidget#galleryAttentionBar[severity="failure"] { border-bottom: 1px solid $colors.dark.status.error; }
 
 /* Gallery Properties window: Overview right column, the journey (the mockup's .tl, .st, .n, .row, .bar2).
    The timeline's line is painted by the journey in lineColor; the circles' fills and the row sentence's
@@ -343,6 +331,7 @@ QWidget#galleryJourney QTextEdit[journeyRole="preview"] { background-color: $col
 QWidget#galleryJourney QTextEdit[journeyRole="post"] { font-size: 8.5pt; qproperty-mutedColor: $colors.dark.text.secondary; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"], QWidget#galleryJourney QFrame[journeyRole="postRow"] { background: transparent; border: none; border-top: 1px solid $colors.dark.border.light; }
 QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.dark.background.hover; }
+QWidget#galleryJourney QFrame[journeyRole="stepCard"][focused="true"] { background-color: $colors.dark.background.hover; }
 QWidget#galleryJourney QProgressBar[journeyRole="bar"] { qproperty-trackColor: $colors.dark.border.light; qproperty-fillColor: $colors.dark.progress.uploading; }
 
 /* Gallery Properties window: Files tab (layout-v3.html's Files tab, in the theme's colours). The toolbar strip

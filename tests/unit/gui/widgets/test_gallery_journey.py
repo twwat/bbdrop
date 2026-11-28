@@ -494,6 +494,34 @@ class TestProgressAndFocus:
         assert j.host_row('host0').property('focused') != 'true'
         qtbot.waitUntil(lambda: row.property('focused') != 'true', timeout=3000)
 
+    def test_focus_step_scrolls_and_highlights_the_card(self, make_journey, qtbot):
+        rows = [make_row(f'host{i}', 'online', download_url="https://x.example/" + "a" * 60) for i in range(12)]
+        j = make_journey(rows=rows)
+        area = QScrollArea()
+        qtbot.addWidget(area)
+        area.setWidgetResizable(True)
+        area.setWidget(j)
+        j.set_scroll_area(area)
+        area.resize(420, 260)
+        area.show()
+        qtbot.waitExposed(area)
+        j.focus_step("Forum")
+        qtbot.waitUntil(lambda: j.scroll_bar_value() > 0, timeout=2000)
+        card = j.step_widget("Forum").card
+        assert card.property('focused') == 'true'
+        assert j.step_widget("Images").card.property('focused') != 'true'
+        # a later focus moves the highlight; it ends after FOCUS_MS
+        j.focus_step("Images")
+        assert card.property('focused') != 'true'
+        assert j.step_widget("Images").card.property('focused') == 'true'
+        qtbot.waitUntil(lambda: j.step_widget("Images").card.property('focused') != 'true',
+                        timeout=gallery_journey.FOCUS_MS + 2000)
+
+    def test_focus_step_without_a_scroll_area_still_highlights(self, make_journey):
+        j = make_journey(rows=[make_row('k2s')])
+        j.focus_step("Images")
+        assert j.step_widget("Images").card.property('focused') == 'true'
+
     def test_focus_before_the_rows_exist_applies_on_refresh(self, qtbot, mw, checker, item):
         with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
                 patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=("", None)):

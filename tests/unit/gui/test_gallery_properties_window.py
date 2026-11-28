@@ -879,6 +879,37 @@ class TestWindow:
         assert plain.font().pointSizeF() == 9.0  # the window's body font
         child.deleteLater()
 
+    @pytest.mark.parametrize("theme", ['dark', 'light'])
+    def test_value_text_is_plain(self, qtbot, env, restore_app_style, theme):
+        """A read-only value has no box: every pixel matches the background behind it."""
+        from src.gui.theme_manager import ThemeManager
+        from src.gui.widgets.gallery_widgets import ValueText
+        item = env.add_gallery()
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme(theme)
+        window.resize(1100, 820)
+        window.show()
+        qtbot.waitExposed(window)
+        QApplication.processEvents()
+        folder = window.properties_panel.value_widgets['FOLDER']
+        assert isinstance(folder, ValueText) and folder.property('plainLook') == 'true'
+        folder.set_value("")  # no text: any pixel that differs from the column behind it is the box
+        QApplication.processEvents()
+        image = window.grab().toImage()
+        top_left = folder.mapTo(window, folder.rect().topLeft())
+        behind = image.pixelColor(top_left.x() - 2, top_left.y() + folder.height() // 2)
+        assert behind.alpha() == 255
+        for y in range(folder.height()):
+            for x in range(folder.width()):
+                assert image.pixelColor(top_left.x() + x, top_left.y() + y) == behind, (x, y)
+
+        # the BBCode preview is the exception: it keeps the theme's own box
+        preview = [w for w in window.journey.findChildren(ValueText) if w.property('plainLook') == 'false']
+        assert len(preview) == 1
+
+
     def test_theme_switch_repolishes(self, qtbot, env, restore_app_style):
         from src.gui.theme_manager import ThemeManager
         item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')])
@@ -1029,7 +1060,9 @@ class TestWindow:
         sources.assert_called_with(snap.source.files, folder_exists=snap.source.exists)
         assert window.journey.host_ids() == ['keep2share']
         assert window.attention_bar.isVisibleTo(window)
-        assert window.attention_bar.fix_button.text() == "Reupload to Keep2Share"
+        assert [label.text() for label in window.attention_bar.item_labels] == [
+            '<a href="item:0">Keep2Share link is offline</a>']
+        assert window.attention_bar.fix_button.isHidden()  # one fix: the row's own button does it
 
     @pytest.mark.parametrize("status", ['uploading', 'queued'])
     def test_files_locked_while_uploading(self, env, status):
@@ -1333,51 +1366,64 @@ class TestFixes:
         env.wait_loaded(window)
         return item, window
 
-    def test_fix_many_asks_first_and_lists_each_action(self, env):
+    def test_fix_all_runs_without_asking(self, env):
+        item, window = self._two_problems(env)
+        assert window.attention_bar.fix_button.text() == "Fix All (2)"
+        fixes = window.attention_bar._fixable
+        with patch.object(QMessageBox, 'question', side_effect=AssertionError("asked")), \
+                patch.object(window_module, 'run_fix', return_value=True) as run:
+            window._on_fix_all(fixes)
+        assert [c.args[3].kind for c in run.call_args_list] == ['host_offline', 'host_failed']
+        assert all(c.kwargs['quiet'] is True for c in run.call_args_list)
+        assert window.status_line.currentMessage() == "Queued 2 fixes"
+
+    def test_fix_all_button_queues_both_uploads(self, env):
         item, window = self._two_problems(env)
         queue = env.mw.file_host_controller._queue_file_host_upload
-        assert window.attention_bar.fix_button.text() == "Fix both"
-
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as q:
-            window.attention_bar.fix_button.click()
-        text = q.call_args.args[2]
-        assert q.call_args.args[1] == "Run These Fixes?"
-        assert "Reupload to Keep2Share (398.1 MiB)" in text
-        assert "Retry FileJoker" in text
-        queue.assert_not_called()
-
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+        with patch.object(QMessageBox, 'question', side_effect=AssertionError("asked")):
             window.attention_bar.fix_button.click()
         assert sorted(c.args[1] for c in queue.call_args_list) == ['filejoker', 'keep2share']
         assert all(c.kwargs['quiet'] is True for c in queue.call_args_list)
         assert window.status_line.currentMessage() == "Queued 2 fixes"
 
-    def test_fix_many_reports_what_could_not_run(self, env):
+    def test_fix_all_reports_what_could_not_run(self, env):
         item, window = self._two_problems(env)
         queue = env.mw.file_host_controller._queue_file_host_upload
         queue.side_effect = lambda path, host, name, quiet=False: host == 'keep2share'
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+        with patch.object(QMessageBox, 'question', side_effect=AssertionError("asked")):
             window.attention_bar.fix_button.click()
         assert window.status_line.currentMessage() == "Queued 1 fix. Couldn't run: Retry FileJoker"
 
-    def test_fix_one_runs_without_confirmation(self, env):
-        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline', file_size=1024)])
-        env.mw.add_worker('keep2share')
+    def test_no_fix_question_is_left(self):
+        assert not hasattr(window_module, 'FIX_QUESTION_TITLE')
+        assert not hasattr(window_module.GalleryPropertiesWindow, '_fix_text')
+
+    def test_item_link_focuses_row(self, env):
+        item, window = self._two_problems(env)
+        bar = window.attention_bar
+        with patch.object(window.journey, 'focus_host') as focus_host:
+            bar.item_labels[0].linkActivated.emit("item:0")
+            bar.item_labels[1].linkActivated.emit("item:1")
+        assert [c.args for c in focus_host.call_args_list] == [('keep2share',), ('filejoker',)]
+
+    def test_failed_gallery_link_focuses_the_images_step(self, env):
+        item = env.add_gallery(status='failed')
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        assert window.attention_bar.fix_button.text() == "Reupload to Keep2Share"
+        with patch.object(window.journey, 'focus_step') as focus_step:
+            window.attention_bar.item_labels[0].linkActivated.emit("item:0")
+        focus_step.assert_called_once_with("Images")
 
-        with patch.object(QMessageBox, 'question') as q:
-            window.attention_bar.fix_button.click()
-        q.assert_not_called()
-        env.mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
-            item.path, 'keep2share', 'Keep2Share', quiet=False)
-
-    def test_fix_one_that_cannot_run_says_so(self, env):
-        """No worker for the host: run_fix does nothing, and the user is told."""
-        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline', file_size=1024)])
+    def test_missing_folder_link_opens_the_files_tab(self, env):
+        item = env.add_gallery()
+        os.rmdir(item.path)
+        env.loader.snapshots[item.db_id] = make_snapshot(item)  # read again: the folder is gone
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        window.attention_bar.fix_button.click()
-        env.mw.file_host_controller._queue_file_host_upload.assert_not_called()
-        assert window.status_line.currentMessage() == "Couldn't run: Reupload to Keep2Share"
+        [label] = window.attention_bar.item_labels
+        assert f"Folder missing: {item.path}" in label.text()
+        assert window.current_tab() == 'overview'
+        with patch.object(window, 'select_tab', wraps=window.select_tab) as select_tab:
+            label.linkActivated.emit("item:0")
+        select_tab.assert_called_once_with('files')
+        assert window.current_tab() == 'files'

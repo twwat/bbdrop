@@ -3,9 +3,9 @@ Gallery Widgets
 The widgets and image helpers the gallery Properties window's parts share (the properties
 panel, the journey and the Files tab):
 
-    ValueText      a read-only value that wraps anywhere, selectable, always in full
+    ValueText      a read-only value that wraps anywhere, selectable, always in full, drawn without a box
     PathText       a path in full, wrapping only after its separators
-    ClickLabel     a label that emits ``clicked``, with the mockup's dashed underline when editable
+    ClickLabel     a label that emits ``clicked``
     ImageBox       an image drawn whole and square, centred in its box
     StatusDot      a painted circle in a status colour, with an optional glyph
     icon_button    the app's icon button (``QPushButton`` of class ``icon-btn``) for an icon key
@@ -17,8 +17,8 @@ and ``read_scaled_image`` / ``cover_crop``, which read and crop images on a pool
 
 from typing import List, Optional
 
-from PyQt6.QtCore import QEvent, QMimeData, QRect, QSize, Qt, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPalette, QPen, QPixmap, QTextOption
+from PyQt6.QtCore import QEvent, QMimeData, QRect, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPalette, QPixmap, QTextOption
 from PyQt6.QtWidgets import QAbstractButton, QFrame, QLabel, QPushButton, QSizePolicy, QTextEdit, QWidget
 
 from src.gui.icon_manager import get_icon_manager
@@ -28,6 +28,10 @@ COVER = Qt.AspectRatioMode.KeepAspectRatioByExpanding  # ... enough to cover the
 
 ICON_KEY_PROPERTY = 'iconKey'
 ICON_SIZE = 16
+
+# What an image box says when it has no image
+NO_PREVIEW = "No preview"
+NO_PREVIEW_FOLDER_MISSING = "No preview, the folder is missing"
 
 ZWSP, WORD_JOINER, NBSP = '\u200b', '\u2060', '\u00a0'
 _PATH_SEPARATORS = '\\/'
@@ -134,7 +138,12 @@ def cover_crop(image: QImage, size: QSize) -> QImage:
 
 
 class ValueText(QTextEdit):
-    """A read-only value that wraps anywhere, can be selected and always shows in full."""
+    """A read-only value that wraps anywhere, can be selected and always shows in full.
+
+    It is plain text, not an edit box: ``plainLook="true"`` lets the window's QSS take the box away.
+    A widget that wants the theme's own box sets it to ``"false"``. (Not ``plainText``: that is a
+    QTextEdit property of its own, the document's text.)
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -146,7 +155,7 @@ class ValueText(QTextEdit):
         self.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setProperty('propertiesRole', 'value')
+        self.setProperty('plainLook', 'true')
         self.document().setDocumentMargin(2)
         self._value = ""
         self._fit()
@@ -229,47 +238,19 @@ class PathText(ValueText):
 
 
 class ClickLabel(QLabel):
-    """A label that emits ``clicked`` on a left click while it is clickable.
-
-    With ``propertiesRole="editable"`` it draws the mockup's dashed underline (.ed: 1 px
-    dashed border.default) along its bottom row: 3 px dashes, 2 px gaps, as the browser draws
-    it. QSS's own dashed border is a dotted half-tone at 1 px. The theme QSS sets the colour
-    through ``qproperty-underlineColor`` and keeps the row free with ``padding-bottom``.
-    """
+    """A label that emits ``clicked`` on a left click while it is clickable."""
 
     clicked = pyqtSignal()
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self._clickable = True
-        self._underline = QColor()
         self.setIndent(0)  # QLabel indents its text when the style gives it a frame
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def _get_underline(self) -> QColor:
-        return self._underline
-
-    def _set_underline(self, color) -> None:
-        self._underline = QColor(color)
-        self.update()
-
-    underlineColor = pyqtProperty(QColor, _get_underline, _set_underline)
 
     def set_clickable(self, clickable: bool) -> None:
         self._clickable = clickable
         self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        if self.property('propertiesRole') == 'editable' and self._underline.isValid():
-            painter = QPainter(self)
-            pen = QPen(self._underline, 1)
-            pen.setDashPattern([3, 2])
-            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-            painter.setPen(pen)
-            y = self.height() - 1
-            painter.drawLine(0, y, self.width(), y)
-            painter.end()
 
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)

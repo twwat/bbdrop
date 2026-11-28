@@ -291,6 +291,7 @@ class _CodeText(_RowText):
 
     def __init__(self, parent=None):
         super().__init__('preview', parent)
+        self.setProperty('plainLook', 'false')  # the theme's own box, unlike the plain values
         self.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self.setWordWrapMode(QTextOption.WrapMode.NoWrap)
 
@@ -792,6 +793,11 @@ class _Step(QWidget):
         self.circle.setGeometry(CIRCLE_LEFT, CIRCLE_TOP, CIRCLE_SIZE, CIRCLE_SIZE)
         self.set_circle(TODO, number)
 
+    def set_focused(self, focused: bool) -> None:
+        """Highlight the card (the QSS reads its ``focused`` property)."""
+        self.card.setProperty('focused', 'true' if focused else 'false')
+        _repolish(self.card)
+
     def header_actions(self) -> QHBoxLayout:
         """The header's right-hand side, for the step's buttons and links."""
         return self._header_actions
@@ -892,7 +898,7 @@ class GalleryJourney(QWidget):
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout.connect(self._scroll_to_focused)
-        self._focused_row: Optional[_HostRow] = None
+        self._focused: Optional[QWidget] = None  # a host row or a step: it has set_focused
         self._scroll: Optional[QScrollArea] = None
 
         self._build_ui()
@@ -1123,25 +1129,32 @@ class GalleryJourney(QWidget):
             self._pending_focus = host_id  # applied once the snapshot brings the row
             return
         self._pending_focus = None
+        self._focus(row)
+
+    def focus_step(self, name: str) -> None:
+        """Scroll to a step and highlight its card for 1500 ms."""
+        self._focus(self._steps[name])
+
+    def _focus(self, target: QWidget) -> None:
         self._clear_focus()
-        self._focused_row = row
-        row.set_focused(True)
+        self._focused = target
+        target.set_focused(True)
         self._scroll_to_focused()
         self._scroll_timer.start(0)  # again once the layout has settled
         self._focus_timer.start(FOCUS_MS)
 
     def _scroll_to_focused(self) -> None:
-        if self._focused_row is None or self._scroll is None:
+        if self._focused is None or self._scroll is None:
             return
         content = self._scroll.widget()
         if content is not None and content.layout() is not None:
             content.layout().activate()
-        self._scroll.ensureWidgetVisible(self._focused_row)
+        self._scroll.ensureWidgetVisible(self._focused)
 
     def _clear_focus(self) -> None:
-        if self._focused_row is not None:
-            self._focused_row.set_focused(False)
-            self._focused_row = None
+        if self._focused is not None:
+            self._focused.set_focused(False)
+            self._focused = None
 
     def shutdown(self) -> None:
         """Stop background reads and timers. The window calls this whenever it closes."""
@@ -1281,8 +1294,8 @@ class GalleryJourney(QWidget):
         wanted = {r.host_id for r in rows}
         for host_id in [h for h in self._rows if h not in wanted]:
             row = self._rows.pop(host_id)
-            if row is self._focused_row:
-                self._focused_row = None
+            if row is self._focused:
+                self._focused = None
             self._hosts_layout.removeWidget(row)
             row.setParent(None)
             row.deleteLater()

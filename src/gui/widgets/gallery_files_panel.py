@@ -31,13 +31,12 @@ from PyQt6.QtGui import (
 from src.core.constants import IMAGE_EXTENSIONS, QUEUE_STATE_COMPLETED
 from src.gui.gallery_details.snapshot import SourceListing
 from src.gui.theme_manager import get_color_token, get_online_status_colors
-from src.gui.widgets.gallery_properties_panel import NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING
 from src.gui.widgets.gallery_style import (
     GLYPH_NUDGE_PROPERTY, icon_button, link_label, paint_rounded_pixmap, set_gallery_style, set_status_color,
     styled_button,
 )
 from src.gui.widgets.gallery_widgets import (
-    COVER, FIT, ImageBox, PathText, ValueText, cover_crop, read_scaled_image,
+    COVER, FIT, NO_PREVIEW, NO_PREVIEW_FOLDER_MISSING, ImageBox, PathText, ValueText, cover_crop, read_scaled_image,
 )
 from src.processing.tasks import BackgroundTask
 from src.storage.gallery_management import copy_files_into_gallery

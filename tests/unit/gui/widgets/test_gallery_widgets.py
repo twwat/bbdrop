@@ -169,3 +169,20 @@ class TestStatusDot:
         assert dot.grab().toImage().pixelColor(4, 4).name() == '#ff0000'
         dot.set_color(QColor('#0000ff'))
         assert dot.grab().toImage().pixelColor(4, 4).name() == '#0000ff'
+
+
+def test_value_text_is_plain_and_has_no_private_role(qtbot):
+    from src.gui.widgets.gallery_widgets import PathText, ValueText
+    for cls in (ValueText, PathText):
+        box = cls()
+        qtbot.addWidget(box)
+        assert box.property('plainLook') == 'true'
+        assert box.property('propertiesRole') is None
+
+
+def test_click_label_has_no_underline_code(qtbot):
+    from src.gui.widgets.gallery_widgets import ClickLabel
+    label = ClickLabel("x")
+    qtbot.addWidget(label)
+    assert not hasattr(label, 'underlineColor')
+    assert not hasattr(label, '_underline')

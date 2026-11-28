@@ -91,7 +91,7 @@ OWNERS = {
     "glyph_⋯": "T7", "glyph_⟳": "T7", "glyph_✕": "T7",
     "glyph_↻": "T6", "glyph_⤢": "T6", "glyph_⧉": "T8", "glyph_↗": "T8",
     "glyph_\U0001f4c2": "T8", "middle_dot": "T7", "plural_s": "T8", "cannot": "T8",
-    "propertiesRole": "T5", "journeyRole": "T7", "filesRole": "T8",
+    "journeyRole": "T7", "filesRole": "T8",
     "qss_font": "T8", "qss_radius": "T8", "qss_literal_colour": "T8", "qss_widget_looks": "T8",
 }
 

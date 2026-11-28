@@ -64,7 +64,7 @@ class HostRow:
 
 @dataclass
 class AttentionItem:
-    kind: str  # host_offline | host_failed | gallery_failed | images_offline
+    kind: str  # host_offline | host_failed | gallery_failed | images_offline | folder_missing
     host_id: Optional[str]
     text: str
     fix_label: Optional[str]
@@ -288,30 +288,37 @@ def sent_host_count(rows: List[HostRow]) -> int:
     return sum(1 for r in rows if r.state != STATE_NOT_SENT)
 
 
+def latest_image_upload_ts(images: List[Tuple[str, Dict[str, Any]]]) -> Optional[int]:
+    """The latest time an image was uploaded (the images' own ``uploaded_ts``), or None when none is recorded."""
+    stamps = [data.get('uploaded_ts') for _name, data in images]
+    stamps = [ts for ts in stamps if ts is not None]
+    return max(stamps) if stamps else None
+
+
 def attention_items(item, snapshot: GallerySnapshot,
                     image_host_name: str = 'the image host') -> List[AttentionItem]:
-    """Problems worth the user's attention, in display order: offline hosts,
-    failed hosts, a failed gallery, offline images. A stale forum post is not one:
-    the Forum row offers its own Update post button."""
+    """Problems worth the user's attention, in display order: offline hosts, failed hosts,
+    a failed gallery, offline images, and last the gallery's missing folder (or video file).
+    A stale forum post is not one: the Forum step shows it."""
     items: List[AttentionItem] = []
 
     for row in snapshot.host_rows:
         if row.state == STATE_OFFLINE:
             items.append(AttentionItem(
                 'host_offline', row.host_id,
-                f"the {row.display_name} link is offline",
+                f"{row.display_name} link is offline",
                 f"Reupload to {row.display_name}"))
     for row in snapshot.host_rows:
         if row.state == STATE_FAILED:
             items.append(AttentionItem(
                 'host_failed', row.host_id,
-                f"the {row.display_name} upload failed",
+                f"{row.display_name} upload failed",
                 f"Retry {row.display_name}"))
 
     status = getattr(item, 'status', None)
     if status in _GALLERY_FAILED_LABELS:
         items.append(AttentionItem(
-            'gallery_failed', None, "the upload failed",
+            'gallery_failed', None, "Scan failed" if status == 'scan_failed' else "Upload failed",
             _GALLERY_FAILED_LABELS[status]))
 
     states = image_online_states(
@@ -321,6 +328,13 @@ def attention_items(item, snapshot: GallerySnapshot,
         noun = "1 image is" if offline_count == 1 else f"{offline_count} images are"
         items.append(AttentionItem(
             'images_offline', None, f"{noun} offline on {image_host_name}", None))
+
+    source = snapshot.source
+    path = source.path or snapshot.path
+    if path and not source.exists and not getattr(item, 'is_from_archive', False):
+        what = "File" if source.is_video_file else "Folder"
+        # Native separators (many galleries are stored as C:/...); normpath is string work only
+        items.append(AttentionItem('folder_missing', None, f"{what} missing: {os.path.normpath(path)}", None))
 
     return items
 
