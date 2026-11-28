@@ -85,10 +85,10 @@ QSS_SELECTOR_CASES = {
 
 # case_id -> the task that clears it; the already-clean cases have no owner
 OWNERS = {
-    "format_day_time": "T8", "format_time_ago": "T7", "gallery_style": "T8", "statusBar": "T4",
+    "format_day_time": "T8", "format_time_ago": "T7", "gallery_style": "T8",
     "QToolButton": "T7", "paint_rounded_pixmap": "T8",
     "GLYPH_NUDGE_PROPERTY": "T8", "cover_crop": "T8",
-    "galleryStyle": "T4", "glyph_⋯": "T7", "glyph_⟳": "T7", "glyph_✕": "T7",
+    "glyph_⋯": "T7", "glyph_⟳": "T7", "glyph_✕": "T7",
     "glyph_↻": "T6", "glyph_⤢": "T6", "glyph_⧉": "T8", "glyph_↗": "T8",
     "glyph_\U0001f4c2": "T8", "middle_dot": "T7", "plural_s": "T8", "cannot": "T8",
     "propertiesRole": "T5", "journeyRole": "T7", "filesRole": "T8",

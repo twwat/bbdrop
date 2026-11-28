@@ -19,9 +19,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec, patch
 
 import pytest
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QRect, QSettings, Qt, pyqtSignal
+from PyQt6.QtGui import QScreen
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QMainWindow, QMessageBox, QScrollArea, QTabBar,
+    QAbstractItemView, QApplication, QDialog, QMainWindow, QMessageBox, QPushButton, QScrollArea,
     QTableWidgetItem,
 )
 
@@ -314,7 +315,7 @@ class TestDoubleClick:
         window = controller_of(env).window_for(item.path)
         assert isinstance(window, GalleryPropertiesWindow)
         assert window.isVisible()
-        assert window.windowTitle() == f"{item.name} · Main tab"
+        assert window.windowTitle() == item.name
         # Double-click no longer starts an upload or opens the BBCode viewer
         env.mw.start_single_item.assert_not_called()
         env.mw.view_bbcode_files.assert_not_called()
@@ -406,7 +407,7 @@ class TestOnePerGallery:
         wa = open_gallery_properties(env.mw, a.path)
         wb = open_gallery_properties(env.mw, b.path)
         assert wa is not wb
-        assert sorted(w.windowTitle() for w in open_windows(env)) == ['A · Main tab', 'B · Main tab']
+        assert sorted(w.windowTitle() for w in open_windows(env)) == ['A', 'B']
 
     def test_second_window_does_not_cover_the_first(self, env):
         wa = open_gallery_properties(env.mw, env.add_gallery('A', db_id=7).path)
@@ -637,59 +638,59 @@ class TestWindow:
         window = open_gallery_properties(env.mw, env.add_gallery().path)
         assert window.tab_names() == ["Overview", "Files"]
 
-    def test_geometry_key_bumped_default_size(self, env):
-        from PyQt6.QtCore import QSettings
-        assert window_module.GEOMETRY_KEY == "GalleryPropertiesWindow/geometry2"
-        assert window_module.DEFAULT_SIZE == (980, 760)
-        # A size saved by the old layout doesn't carry over. The new key is cleared first: QSettings
-        # outlive a test, and a window an earlier test closed saved its size there
-        QSettings("BBDropUploader", "BBDropGUI").remove("GalleryPropertiesWindow/geometry2")
-        from PyQt6.QtWidgets import QWidget
-        old = QWidget()
-        old.resize(800, 600)
-        QSettings("BBDropUploader", "BBDropGUI").setValue("GalleryPropertiesWindow/geometry", old.saveGeometry())
-        old.deleteLater()
+    def test_default_size_and_key(self, env):
+        assert window_module.GEOMETRY_KEY == "GalleryPropertiesWindow/geometry3"
+        assert window_module.DEFAULT_SIZE == (1100, 820)
+        # A size an earlier layout saved doesn't carry over; the new key is cleared first, since
+        # QSettings outlive a test and a window an earlier test closed saved its size there
+        QSettings("BBDropUploader", "BBDropGUI").remove("GalleryPropertiesWindow/geometry3")
+        path = env.add_gallery().path
+        with patch.object(QScreen, 'availableGeometry', return_value=QRect(0, 0, 1920, 1040)):
+            window = open_gallery_properties(env.mw, path)
+        assert (window.width(), window.height()) == (1100, 820)
+
+    def test_default_size_is_clamped_to_a_small_screen(self, env):
+        QSettings("BBDropUploader", "BBDropGUI").remove("GalleryPropertiesWindow/geometry3")
+        path = env.add_gallery().path
+        with patch.object(QScreen, 'availableGeometry', return_value=QRect(0, 0, 1366, 728)):
+            window = open_gallery_properties(env.mw, path)
+        assert window.height() <= int(728 * 0.95) == 691
+        assert window.width() == 1100
+
+    def test_body_scrolls_sideways_when_narrow(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery().path)
-        # 980x760 unless the contents need more (the offscreen platform's stand-in font is wide)
-        least = window.minimumSizeHint()
-        assert (window.width(), window.height()) == (max(980, least.width()), max(760, least.height()))
+        assert window.body_scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
 
-    def test_title_is_name_and_tab(self, env):
+    def test_window_title_is_gallery_name(self, env):
         window = open_gallery_properties(env.mw, env.add_gallery('Summer Trip 2026').path)
-        assert window.windowTitle() == "Summer Trip 2026 · Main tab"
-        other = open_gallery_properties(env.mw, env.add_gallery('B', db_id=8, tab_name='Archive').path)
-        assert other.windowTitle() == "B · Archive tab"
+        assert window.windowTitle() == "Summer Trip 2026"
+        other = open_gallery_properties(env.mw, env.add_gallery('X', db_id=8, tab_name='Main').path)
+        assert other.windowTitle() == "X"
 
-    def test_files_tab_badge(self, qtbot, env):
+    def test_files_tab_reads_count(self, qtbot, env):
         item = env.add_gallery()
         snap = env.loader.snapshots[item.db_id]
-        snap.source.files = [os.path.join(item.path, f"img{i}.jpg") for i in range(87)]
+        snap.source.files = [os.path.join(item.path, f"img{i}.jpg") for i in range(6)]
         snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        assert window.tabs.tabText(1) == "Files"
-        badge = window.tabs.tabBar().tabButton(1, QTabBar.ButtonPosition.RightSide)
-        assert badge is window.files_badge
-        assert badge.property('galleryStyle') == 'badge'
-        assert badge.text() == "87"
-        assert badge.isVisibleTo(window)
+        assert window.tab_names() == ["Overview", "Files (6)"]
+        assert not hasattr(window, 'files_badge')
         assert not window._files_loaded  # set from the snapshot, before the Files tab loads
 
-        # A new count shows too (the tab bar hides a button that is set again)
+        # A new count shows too
         snap.source.files = snap.source.files[:3]
         window.reload_snapshot()
-        qtbot.waitUntil(lambda: badge.text() == "3", timeout=3000)
-        assert badge.isVisibleTo(window)
-        assert window.tabs.tabBar().tabButton(1, QTabBar.ButtonPosition.RightSide) is badge
+        qtbot.waitUntil(lambda: window.tab_names()[1] == "Files (3)", timeout=3000)
 
-    def test_files_tab_badge_counts_recorded_images_when_the_folder_is_missing(self, qtbot, env):
+    def test_files_tab_counts_recorded_images_when_the_folder_is_missing(self, qtbot, env):
         item = env.add_gallery()
         snap = env.loader.snapshots[item.db_id]
         snap.images = [(f"rec{i}.jpg", {}) for i in range(74)]
         snap.source.exists = False
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        assert window.files_badge.text() == "74"
+        assert window.tab_names() == ["Overview", "Files (74)"]
 
     def test_files_count_makes_no_filesystem_call(self, env):
         """The snapshot says whether the folder exists (read on the pool): a stat on a slow
@@ -701,18 +702,18 @@ class TestWindow:
         missing = make_snapshot(item, images=[("a.jpg", {})], source=SourceListing(item.path, exists=False))
         with patch.object(window_module.os.path, 'isdir', side_effect=AssertionError("stat")) as isdir,                 patch.object(window_module.os.path, 'exists', side_effect=AssertionError("stat")) as exists:
             window._set_files_count(empty_folder)
-            assert window.files_badge.text() == "0"  # the folder is there, with no images in it
+            assert window.tab_names()[1] == "Files (0)"  # the folder is there, with no images in it
             window._set_files_count(missing)
-            assert window.files_badge.text() == "1"
+            assert window.tab_names()[1] == "Files (1)"
         isdir.assert_not_called()
         exists.assert_not_called()
 
-    def test_files_badge_counts_a_video_file(self, env):
-        """A video gallery's path is its file: the badge counts the one row the Files tab lists."""
+    def test_files_tab_counts_a_video_file(self, env):
+        """A video gallery's path is its file: the tab counts the one row the Files tab lists."""
         item = env.add_video()
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        assert window.files_badge.text() == "1"
+        assert window.tab_names()[1] == "Files (1)"
         with gui_thread_file_calls() as calls:
             window.select_tab('files')
         panel = window.files_panel
@@ -724,7 +725,7 @@ class TestWindow:
         item = env.add_video(exists=False)
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
-        assert window.files_badge.text() == "0"
+        assert window.tab_names()[1] == "Files (0)"
         window.select_tab('files')
         panel = window.files_panel
         assert panel.folder_missing()
@@ -926,8 +927,9 @@ class TestWindow:
         assert window.files_panel.select_offline_link.text() == "offline on IMX.to (0)"
 
     def test_files_page_insets_match_the_mockup(self, qtbot, env, restore_app_style):
-        """No outer margin on the page: the toolbar spans the window, its items 14 px in;
-        the list starts at the window's left edge and the 290 px details pane ends at its right."""
+        """No outer margin on the page: the toolbar spans the page (which sits inside the theme's tab
+        pane), its items 14 px in; the list starts at the page's left edge and the 290 px details pane
+        ends at its right."""
         from PyQt6.QtCore import QPoint
         from src.gui.theme_manager import ThemeManager
         ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
@@ -941,15 +943,16 @@ class TestWindow:
         qtbot.waitExposed(window)
         panel = window.files_panel
         env.wait_scanned(panel)  # the scan's progress row sits between the toolbar and the list meanwhile
-        origin = lambda w: w.mapTo(window, QPoint(0, 0))  # noqa: E731
+        page = window.tabs.widget(1)
+        origin = lambda w: w.mapTo(page, QPoint(0, 0))  # noqa: E731
         # Hiding the progress row lays the page out again at the next event loop pass, not at once
         qtbot.waitUntil(lambda: origin(panel.file_list).y() == origin(panel.toolbar).y() + panel.toolbar.height(),
                         timeout=3000)
         assert origin(panel.toolbar).x() == 0
-        assert panel.toolbar.width() == window.width()
+        assert panel.toolbar.width() == page.width()
         assert origin(panel.add_btn).x() == 14
         assert origin(panel.file_list).x() == 0
-        assert origin(panel.details_pane).x() + panel.details_pane.width() == window.width()
+        assert origin(panel.details_pane).x() + panel.details_pane.width() == page.width()
         assert panel.details_pane.width() == 290
         assert origin(panel.file_list).y() == origin(panel.toolbar).y() + panel.toolbar.height()
 
@@ -1041,12 +1044,58 @@ class TestWindow:
         get_gallery_events().gallery_changed.emit(item.path)
         assert window.files_panel.add_btn.isEnabled()
 
-    def test_ellipsis_menu_is_window_mode(self, env):
+    def test_actions_button_opens_gallery_menu(self, env):
         item = env.add_gallery()
         window = open_gallery_properties(env.mw, item.path)
-        window.more_button.click()
+        assert isinstance(window.actions_button, QPushButton)
+        assert window.actions_button.text() == "Actions ▾"
+        menu = env.mw.context_menu_helper.create_context_menu.return_value
+        menu.exec.return_value = None
+        window.actions_button.click()
         env.mw.context_menu_helper.create_context_menu.assert_called_once_with(
             None, [item.path], for_window=True, before_start=window._settle_files_before_start)
+        button = window.actions_button
+        menu.exec.assert_called_once_with(button.mapToGlobal(button.rect().bottomLeft()))
+        assert window.status_line.currentMessage() == ""
+
+    def test_menu_action_writes_status(self, env):
+        assert window_module.MENU_STATUS == {
+            "Copy BBCode": "BBCode copied", "Retry Upload": "Retry queued",
+            "Rescan for New Images": "Rescan started", "Rescan All Items": "Rescan started",
+            "Regenerate BBCode": "Regenerating BBCode"}
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        menu = env.mw.context_menu_helper.create_context_menu.return_value
+        menu.exec.return_value = Mock(**{'text.return_value': "Copy BBCode"})
+        window.actions_button.click()
+        assert window.status_line.currentMessage() == "BBCode copied"
+
+        # An action the map doesn't hold (Start Selected can be cancelled by a guard) writes nothing
+        window.status_line.clearMessage()
+        menu.exec.return_value = Mock(**{'text.return_value': "Start Selected"})
+        window.actions_button.click()
+        assert window.status_line.currentMessage() == ""
+
+    def test_status_line_shows_window_messages(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        with patch.object(env.mw, 'statusBar') as main_status:
+            window.show_status("Queued 2 fixes.")
+            assert window.status_line.currentMessage() == "Queued 2 fixes"
+            window.show_status("Rescan started")
+            assert window.status_line.currentMessage() == "Rescan started"
+        main_status.assert_not_called()
+
+    def test_icons_are_set_again_after_every_snapshot_load(self, qtbot, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        env.wait_loaded(window)
+        with patch.object(window_module, 'refresh_icons') as refresh:
+            window.reload_snapshot()
+            qtbot.waitUntil(lambda: refresh.called, timeout=3000)
+        refresh.assert_called_with(window)
+
+    def test_journey_status_goes_to_window(self, env):
+        window = open_gallery_properties(env.mw, env.add_gallery().path)
+        window.journey.status_message.emit("x")
+        assert window.status_line.currentMessage() == "x"
 
     def test_geometry_is_saved_on_close(self, qtbot, env):
         from PyQt6.QtCore import QSettings
@@ -1055,11 +1104,11 @@ class TestWindow:
         least = window.minimumSizeHint()
         # Restoring clamps to the screen, and the offscreen screen is small: change the height
         wanted = (least.width(), least.height() + 140)
-        assert wanted[1] != 760
+        assert wanted[1] != 820
         window.resize(*wanted)
         with qtbot.waitSignal(window.closed, timeout=3000):
             window.close()
-        assert QSettings("BBDropUploader", "BBDropGUI").value("GalleryPropertiesWindow/geometry2") is not None
+        assert QSettings("BBDropUploader", "BBDropGUI").value("GalleryPropertiesWindow/geometry3") is not None
 
         again = open_gallery_properties(env.mw, item.path)
         assert (again.width(), again.height()) == wanted
@@ -1156,6 +1205,23 @@ class TestClosing:
         assert not window.files_panel.has_pending_changes()
         assert not window.apply_bar.isVisibleTo(window)
 
+    def test_pending_strip_plain_buttons(self, env):
+        item, window = self._pending(env)
+        for button in (window.apply_button, window.discard_button):
+            assert isinstance(button, QPushButton)
+            assert button.property('galleryStyle') is None
+        assert (window.apply_button.text(), window.discard_button.text()) == ("Apply", "Discard")
+
+    def test_dialog_titles_title_case(self, env):
+        item, window = self._pending(env)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as q:
+            window.close()
+        assert q.call_args.args[1] == "Pending Changes"
+        item.status = 'uploading'
+        with patch.object(QMessageBox, 'information') as info:
+            window.apply_button.click()
+        assert info.call_args.args[1] == "Files Can't Change Now"
+
     def test_pending_strip_text(self, env):
         """The Apply bar is the pending strip under the Files toolbar: text, Apply (primary), Discard."""
         item, window = self._pending(env)
@@ -1173,8 +1239,6 @@ class TestClosing:
         bar = window.apply_bar.layout()
         widgets = [bar.itemAt(i).widget() for i in range(bar.count()) if bar.itemAt(i).widget() is not None]
         assert widgets == [window.pending_label, window.apply_button, window.discard_button]
-        assert window.apply_button.property('galleryStyle') == 'bPrimary'
-        assert window.discard_button.property('galleryStyle') == 'b'
         # The window's Apply still refuses while the gallery uploads
         item.status = 'uploading'
         with patch.object(QMessageBox, 'information') as info, \
@@ -1246,7 +1310,7 @@ class TestStartWithPendingFiles:
 
     def test_menu_start_asks_the_same_question(self, env):
         item, window = self._pending(env)
-        window.more_button.click()
+        window.actions_button.click()
         before_start = env.mw.context_menu_helper.create_context_menu.call_args.kwargs['before_start']
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as q:
             assert before_start() is False
@@ -1277,7 +1341,7 @@ class TestFixes:
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as q:
             window.attention_bar.fix_button.click()
         text = q.call_args.args[2]
-        assert q.call_args.args[1] == "Run these fixes?"
+        assert q.call_args.args[1] == "Run These Fixes?"
         assert "Reupload to Keep2Share (398.1 MiB)" in text
         assert "Retry FileJoker" in text
         queue.assert_not_called()
@@ -1286,7 +1350,7 @@ class TestFixes:
             window.attention_bar.fix_button.click()
         assert sorted(c.args[1] for c in queue.call_args_list) == ['filejoker', 'keep2share']
         assert all(c.kwargs['quiet'] is True for c in queue.call_args_list)
-        assert env.mw.statusBar().currentMessage() == "Queued 2 fixes"
+        assert window.status_line.currentMessage() == "Queued 2 fixes"
 
     def test_fix_many_reports_what_could_not_run(self, env):
         item, window = self._two_problems(env)
@@ -1294,7 +1358,7 @@ class TestFixes:
         queue.side_effect = lambda path, host, name, quiet=False: host == 'keep2share'
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             window.attention_bar.fix_button.click()
-        assert env.mw.statusBar().currentMessage() == "Queued 1 fix. Couldn't run: Retry FileJoker"
+        assert window.status_line.currentMessage() == "Queued 1 fix. Couldn't run: Retry FileJoker"
 
     def test_fix_one_runs_without_confirmation(self, env):
         item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline', file_size=1024)])
@@ -1316,4 +1380,4 @@ class TestFixes:
         env.wait_loaded(window)
         window.attention_bar.fix_button.click()
         env.mw.file_host_controller._queue_file_host_upload.assert_not_called()
-        assert env.mw.statusBar().currentMessage() == "Couldn't run: Reupload to Keep2Share"
+        assert window.status_line.currentMessage() == "Couldn't run: Reupload to Keep2Share"

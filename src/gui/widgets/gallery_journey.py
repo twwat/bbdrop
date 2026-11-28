@@ -82,7 +82,6 @@ FOCUS_MS = 1500
 PREVIEW_LINES = 3        # the BBCode box shows the first lines; the whole text is under ⤢
 CODE_LINE = 16           # .code: Consolas 11 px at line-height 1.45
 CODE_GAP = 6             # .code's margin-top
-STATUS_MS = 5000
 
 _START_STATUSES = ('ready', 'paused', 'incomplete')
 _ACTIVE_STATUSES = ('uploading', 'queued', 'scanning', 'validating')
@@ -862,6 +861,7 @@ class GalleryJourney(QWidget):
     """The five-step journey of one gallery, with each step's actions."""
 
     show_files_requested = pyqtSignal()
+    status_message = pyqtSignal(str)  # a result to show; the window's status line takes it
 
     def __init__(self, main_window, gallery_path: str, parent=None):
         super().__init__(parent)
@@ -1438,7 +1438,7 @@ class GalleryJourney(QWidget):
         self._check('image', host_id, get_display_name(host_id))
 
     def _show_status(self, message: str) -> None:
-        self._mw.statusBar().showMessage(message, STATUS_MS)
+        self.status_message.emit(message)
 
     def _is_my_check(self, path: str, host_id: Optional[str] = None) -> bool:
         mine = self._my_check

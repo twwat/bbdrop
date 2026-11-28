@@ -263,24 +263,11 @@ QFrame[class="info-popover"] { background-color: #2b2b2b; border: 1px solid #555
 QLabel[hostLogo="filejoker"] { image: url(assets:hosts/logo/filejoker-dark.png); image-position: left; }
 
 /* gallery-window:begin */
-/* Gallery Properties window: frame and shared styles, as the approved mockup
-   (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html). The rules in this
-   block name #galleryPropertiesWindow, so they outrank the app-wide QLabel, QPushButton and QTabBar
-   rules, except the body font and text colour (scoped by type, as explained just below); the
-   blocks after it are scoped by their part's own #id. The galleryStyle classes are set by
-   src/gui/widgets/gallery_style.py. */
-QDialog#galleryPropertiesWindow { background-color: $colors.dark.background.secondary; color: $colors.dark.text.primary; }
-/* The body font and text colour: scoped by type (GalleryPropertiesWindow, the Python class) and the
-   tab widget, not by #id, so they outrank the app-wide QWidget / QLabel defaults (0,0,1) but lose to
-   every QLabel[class="..."] rule (0,1,1): status-warning, status-muted and the rest keep their colours
-   and sizes. Dialogs parented to the window (QMessageBox(self)) sit outside the tab widget. */
-GalleryPropertiesWindow QTabWidget QWidget { font-size: 9pt; }
+/* Gallery Properties window: frame and shared styles. The tabs, the text size and the dialog's
+   background are the theme's own. The galleryStyle classes are set by src/gui/widgets/gallery_style.py. */
+/* The body's text colour: scoped by type (GalleryPropertiesWindow, the Python class) and the tab widget, so it
+   outranks the app-wide QLabel default but loses to every QLabel[class="..."] rule. */
 GalleryPropertiesWindow QTabWidget QLabel { color: $colors.dark.text.primary; }
-QDialog#galleryPropertiesWindow QTabWidget::tab-bar { left: 10px; }
-QDialog#galleryPropertiesWindow QTabWidget::pane { background-color: $colors.dark.background.secondary; border: none; border-top: 2px solid $colors.dark.accent.primary; }
-QDialog#galleryPropertiesWindow QTabBar::tab { background-color: $colors.dark.tab.inactive_bg; color: $colors.dark.tab.inactive_text; border: 1px solid $colors.dark.border.default; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; padding: 5px 14px; margin-right: 2px; min-width: 0px; font-weight: normal; }
-QDialog#galleryPropertiesWindow QTabBar::tab:selected { background-color: $colors.dark.tab.active_bg; color: $colors.dark.tab.active_text; border: 1px solid $colors.dark.border.default; border-bottom: none; font-weight: 600; }
-QDialog#galleryPropertiesWindow QTabBar::tab:hover:!selected { background-color: $colors.dark.tab.inactive_bg; color: $colors.dark.tab.active_text; border: 1px solid $colors.dark.border.default; border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; }
 QDialog#galleryPropertiesWindow QScrollArea#galleryBodyScroll,
 QDialog#galleryPropertiesWindow QWidget#galleryBody { background-color: $colors.dark.background.secondary; border: none; }
 QDialog#galleryPropertiesWindow QPushButton[galleryStyle="b"] { background-color: $colors.dark.button.background; color: $colors.dark.button.text; border: 1px solid $colors.dark.button.border; border-radius: 4px; padding: 2px 10px; font-weight: normal; font-style: normal; }
@@ -304,10 +291,6 @@ QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrow
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"] { color: $colors.dark.accent.primary; font-size: 8.625pt; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="link"]:disabled { color: $colors.dark.text.secondary; }
 QDialog#galleryPropertiesWindow QLabel[galleryStyle="mut"] { color: $colors.dark.text.secondary; }
-QDialog#galleryPropertiesWindow QLabel[galleryStyle="badge"] { background-color: $colors.dark.border.light; color: $colors.dark.text.secondary; border-radius: 8px; padding: 0px 6px; min-height: 16px; max-height: 16px; font-size: 8.25pt; }
-/* The Files tab's count badge: 6 px after "Files" and the tab's 14 px padding after it, as the mockup's .cnt */
-QDialog#galleryPropertiesWindow QTabBar::tab:last { padding-right: 6px; }
-QDialog#galleryPropertiesWindow QTabBar QLabel[galleryStyle="badge"] { margin-right: 12px; }
 QDialog#galleryPropertiesWindow [statusColor="secondary"] { color: $colors.dark.text.secondary; }
 QDialog#galleryPropertiesWindow [statusColor="placeholder"] { color: $colors.dark.text.muted; }
 

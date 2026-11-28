@@ -73,7 +73,8 @@ class FakeMainWindow:
         self.view_bbcode_files = Mock()
         self.update_forum_post_from_ui = Mock()
         self.open_forum_composer = Mock()
-        self.status_bar = Mock()
+        self.status = Mock()  # what the journey's status_message signal reaches (the window shows it)
+        self.status_bar = Mock()  # the shared controller's own messages (file_host_controller)
 
     def statusBar(self):
         return self.status_bar
@@ -133,6 +134,7 @@ def make_journey(qtbot, mw, checker, item):
     def _make(item_=None, rows=(), snapshot=None, **snap_kw):
         it = item_ or item
         j = GalleryJourney(mw, it.path)
+        j.status_message.connect(mw.status)
         qtbot.addWidget(j)
         j.refresh(it, snapshot or make_snapshot(it, rows, **snap_kw))
         journeys.append(j)
@@ -189,7 +191,7 @@ class TestHostRows:
         j.host_row('k2s').button(label).click()
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'k2s', 'Keep2Share', quiet=True)
-        mw.status_bar.showMessage.assert_called_once_with("Queued upload to Keep2Share.", 5000)
+        mw.status.assert_called_once_with("Queued upload to Keep2Share.")
 
     def test_reupload_calls_existing_path(self, make_journey, mw, item):
         mw.add_worker('k2s')
@@ -197,7 +199,7 @@ class TestHostRows:
         j.host_row('k2s').action('Reupload').trigger()
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'k2s', 'Keep2Share', quiet=True)
-        mw.status_bar.showMessage.assert_called_once_with("Queued upload to Keep2Share.", 5000)
+        mw.status.assert_called_once_with("Queued upload to Keep2Share.")
 
     def test_upload_disabled_when_host_not_running(self, make_journey, mw):
         j = make_journey(rows=[make_row(state='not_sent')])  # no worker
@@ -422,36 +424,36 @@ class TestLinkChecks:
         j = make_journey(rows=[make_row(state='online')])
         # A check somebody else started: no message
         checker.refused.emit(item.path, 'k2s', 'nothing')
-        mw.status_bar.showMessage.assert_not_called()
+        mw.status.assert_not_called()
         # Ours
         j.host_row('k2s').action('Check now').trigger()
         checker.refused.emit(item.path, 'k2s', 'nothing')
-        mw.status_bar.showMessage.assert_called_once_with("Nothing to check for Keep2Share yet.", 5000)
+        mw.status.assert_called_once_with("Nothing to check for Keep2Share yet.")
 
     def test_unfinished_check_says_it_could_not_be_checked(self, make_journey, mw, checker, item):
         j = make_journey(rows=[make_row(state='online')])
         j.host_row('k2s').action('Check now').trigger()
         checker.finished.emit(item.path, {'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
-        mw.status_bar.showMessage.assert_called_once_with("Keep2Share couldn't be checked.", 5000)
+        mw.status.assert_called_once_with("Keep2Share couldn't be checked.")
 
     def test_finished_check_with_results_stays_quiet(self, make_journey, mw, checker, item):
         j = make_journey(rows=[make_row(state='online')])
         j.host_row('k2s').action('Check now').trigger()
         checker.finished.emit(item.path, {'total_hosts': 1, 'total_galleries': 1, 'elapsed': 3})
-        mw.status_bar.showMessage.assert_not_called()
+        mw.status.assert_not_called()
 
     def test_busy_refusal_says_so(self, make_journey, mw, checker):
         checker.result = 'busy'
         j = make_journey(rows=[make_row(state='online')])
         j.host_row('k2s').action('Check now').trigger()
-        mw.status_bar.showMessage.assert_called_once_with("A link check is already running.", 5000)
+        mw.status.assert_called_once_with("A link check is already running.")
 
     def test_another_gallerys_result_is_ignored(self, make_journey, mw, checker):
         j = make_journey(rows=[make_row(state='online')])
         j.host_row('k2s').action('Check now').trigger()
         checker.finished.emit(os.path.join(os.sep, 'galleries', 'other'),
                               {'total_hosts': 0, 'total_galleries': 0, 'elapsed': 0})
-        mw.status_bar.showMessage.assert_not_called()
+        mw.status.assert_not_called()
 
 
 class TestProgressAndFocus:
@@ -929,13 +931,13 @@ class TestQueueOutcome:
         mw.file_host_controller._queue_file_host_upload.return_value = False
         j = make_journey(rows=[make_row(state='not_sent')])
         j.host_row('k2s').button("Upload").click()
-        mw.status_bar.showMessage.assert_called_once_with("Couldn't queue an upload to Keep2Share.", 5000)
+        mw.status.assert_called_once_with("Couldn't queue an upload to Keep2Share.")
 
     def test_status_says_queued_when_it_queued(self, make_journey, mw):
         mw.add_worker('k2s')
         j = make_journey(rows=[make_row(state='not_sent')])
         j.host_row('k2s').button("Upload").click()
-        mw.status_bar.showMessage.assert_called_once_with("Queued upload to Keep2Share.", 5000)
+        mw.status.assert_called_once_with("Queued upload to Keep2Share.")
 
 
 class TestLiveProgressOnlyWhileUploading:
@@ -1604,6 +1606,7 @@ class TestSendToAnotherHost:
         manager.spinup_complete.emit('katfile', '')
         mw.file_host_controller._queue_file_host_upload.assert_called_once_with(
             item.path, 'katfile', 'Katfile', quiet=True)
+        # the shared controller (it outlives the window) says this one, in the main window
         mw.status_bar.showMessage.assert_called_with("Queued upload to Katfile.", 5000)
         manager.spinup_complete.emit('katfile', '')  # once only
         assert mw.file_host_controller._queue_file_host_upload.call_count == 1

@@ -2,11 +2,12 @@
 Gallery Properties Window
 One non-modal window per gallery, laid out as the approved mockup
 (docs/superpowers/specs/2026-11-25-gallery-window-mockups/theme-check.html):
-the tab row (Overview, and Files with its count badge; the gallery menu behind
-⋯ at the row's right end), then on the Overview the attention bar and one
+the tab row (Overview, and Files (N); the gallery menu behind the Actions ▾
+button at the row's right end), then on the Overview the attention bar and one
 scrolling body: the properties panel in a fixed 270 px left column, the journey
 in the right column. The Files tab holds the gallery's files, changes held
 until Apply; while any are pending, the Apply / Discard strip shows under its toolbar.
+A status line at the bottom of the window shows the result of what was started in it.
 
 The window only assembles the parts and feeds them. Every action lives in the
 parts or in the code they call; the window reads the database only through
@@ -20,8 +21,8 @@ from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QPoint, QSettings, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QStyle, QTabBar,
-    QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QStatusBar,
+    QStyle, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.core.file_host_config import get_config_manager
@@ -33,14 +34,15 @@ from src.gui.widgets.gallery_attention_bar import GalleryAttentionBar
 from src.gui.widgets.gallery_files_panel import GalleryFilesPanel
 from src.gui.widgets.gallery_journey import run_fix, GalleryJourney
 from src.gui.widgets.gallery_properties_panel import GalleryPropertiesPanel
-from src.gui.widgets.gallery_style import icon_button, styled_button
+from src.gui.widgets.gallery_widgets import refresh_icons
 from src.processing.tasks import BackgroundTask
 from src.utils.format_utils import format_binary_size
 from src.utils.logger import log
 
-# A new name, so the size the old layout saved (800 x 600) doesn't carry over
-GEOMETRY_KEY = "GalleryPropertiesWindow/geometry2"
-DEFAULT_SIZE = (980, 760)
+# A new name, so the size an earlier layout saved doesn't carry over
+GEOMETRY_KEY = "GalleryPropertiesWindow/geometry3"
+DEFAULT_SIZE = (1100, 820)  # at 980 px the host rows' columns don't fit
+SCREEN_FRACTION = 0.95      # the most of a screen's available area the default size takes
 RELOAD_DEBOUNCE_MS = 150
 STATUS_MS = 5000
 
@@ -62,8 +64,21 @@ LOCKED_REASON = "Files can't change while the gallery is uploading"
 
 CLOSE_QUESTION = "Apply changes to the files before closing?"
 START_QUESTION = "Apply the file changes first?"
-FIX_QUESTION_TITLE = "Run these fixes?"
+PENDING_TITLE = "Pending Changes"
+LOCKED_TITLE = "Files Can't Change Now"
+FIX_QUESTION = "Run these fixes?"
+FIX_QUESTION_TITLE = "Run These Fixes?"
 LOAD_ERROR_TEXT = "Couldn't read this gallery's details."
+
+# The gallery menu's actions whose result is certain once they return, and what the status line
+# says for each. Start Selected isn't here: a guard can cancel it.
+MENU_STATUS: Dict[str, str] = {
+    "Copy BBCode": "BBCode copied",
+    "Retry Upload": "Retry queued",
+    "Rescan for New Images": "Rescan started",
+    "Rescan All Items": "Rescan started",
+    "Regenerate BBCode": "Regenerating BBCode",
+}
 
 
 def _settings() -> QSettings:
@@ -137,17 +152,18 @@ class GalleryPropertiesWindow(QDialog):
         layout.setContentsMargins(0, TAB_ROW_TOP, 0, 0)
         layout.setSpacing(0)
 
-        # The tab row: the tabs (10 px in, by the theme QSS), ⋯ at its right end
+        # The tab row: the theme's tabs, the Actions ▾ button at its right end
         self.tabs = QTabWidget()
         self.tabs.setObjectName("galleryTabs")
-        self.more_button = icon_button("⋯", "Gallery actions")
-        self.more_button.clicked.connect(self._show_gallery_menu)
+        self.actions_button = QPushButton("Actions ▾")
+        self.actions_button.setToolTip("Gallery actions")
+        self.actions_button.clicked.connect(self._show_gallery_menu)
         corner = QWidget()
         corner_layout = QHBoxLayout(corner)
         corner_layout.setContentsMargins(0, 0, TAB_ROW_SIDE, 0)
-        corner_layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        corner_layout.addWidget(self.actions_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
-        layout.addWidget(self.tabs)
+        layout.addWidget(self.tabs, 1)
 
         # Overview: the attention bar, then one scrolling body
         overview = QWidget()
@@ -171,7 +187,8 @@ class GalleryPropertiesWindow(QDialog):
         self.body_scroll.setObjectName("galleryBodyScroll")
         self.body_scroll.setWidgetResizable(True)
         self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # A window narrower than the host rows need scrolls sideways instead of clipping them
+        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         body = QWidget()
         body.setObjectName("galleryBody")
         body_layout = QHBoxLayout(body)
@@ -195,6 +212,7 @@ class GalleryPropertiesWindow(QDialog):
         self.journey.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
         self.journey.set_start_guard(self._settle_files_before_start)
         self.journey.set_scroll_area(self.body_scroll)
+        self.journey.status_message.connect(self.show_status)
         right_layout.addWidget(self.journey)
 
         body_layout.addWidget(self.left_column)
@@ -230,27 +248,41 @@ class GalleryPropertiesWindow(QDialog):
         self.pending_label.setObjectName("pendingText")
         self.pending_label.setWordWrap(True)
         bar.addWidget(self.pending_label, 1)
-        self.apply_button = styled_button("Apply", primary=True)
+        self.apply_button = QPushButton("Apply")
         self.apply_button.clicked.connect(self._apply_files)
-        self.discard_button = styled_button("Discard")
+        self.discard_button = QPushButton("Discard")
         self.discard_button.clicked.connect(self.files_panel.discard_changes)
         bar.addWidget(self.apply_button, 0, Qt.AlignmentFlag.AlignVCenter)
         bar.addWidget(self.discard_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.apply_bar.setVisible(False)
         self.files_panel.pending_text_changed.connect(self.pending_label.setText)
         self.files_panel.set_pending_strip(self.apply_bar)
-        self.tabs.addTab(files, "Files")
-        # The count badge beside "Files" (the mockup's .cnt): it joins the tab with the first snapshot
-        self.files_badge = QLabel(self.tabs.tabBar())
-        self.files_badge.setProperty('galleryStyle', 'badge')
-        self.files_badge.setVisible(False)
+        self.tabs.addTab(files, "Files")  # reads Files (N) once the first snapshot has arrived
 
         self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        # The status line: the result of what was started in this window, never the main window's
+        self.status_line = QStatusBar()
+        self.status_line.setSizeGripEnabled(False)
+        layout.addWidget(self.status_line)
 
     def _restore_geometry(self) -> None:
         geometry = _settings().value(GEOMETRY_KEY)
         if geometry is None or not self.restoreGeometry(geometry):
-            self.resize(*DEFAULT_SIZE)
+            width, height = DEFAULT_SIZE
+            screen = self.screen()
+            if screen is not None:
+                available = screen.availableGeometry()
+                width = min(width, int(available.width() * SCREEN_FRACTION))
+                height = min(height, int(available.height() * SCREEN_FRACTION))
+            self.resize(width, height)
+
+    # ----------------------------------------------------------- status line
+
+    def show_status(self, message: str) -> None:
+        """Show a result at the bottom of the window for a few seconds (one trailing full stop dropped)."""
+        text = message[:-1] if message.endswith('.') else message
+        self.status_line.showMessage(text, STATUS_MS)
 
     # ------------------------------------------------------------ public API
 
@@ -385,31 +417,22 @@ class GalleryPropertiesWindow(QDialog):
         self.attention_bar.set_items(attention_items(
             item, snapshot, get_display_name(host_id) if host_id else 'the image host'))
         self._push_files_data(item)
+        refresh_icons(self)  # a theme switched since the last load reaches the icons here
 
     def _set_files_count(self, snapshot: GallerySnapshot) -> None:
-        """The Files badge: the files the Files tab lists from disk (a video file counts one), or the
+        """The Files tab's count: the files the tab lists from disk (a video file counts one), or the
         images recorded at upload when the folder (or video file) is missing.
 
         No filesystem call here: the snapshot read the folder on the pool thread.
         """
         source = snapshot.source
-        text = str(source.listed_count if source.exists else len(snapshot.images))
-        bar = self.tabs.tabBar()
-        side = QTabBar.ButtonPosition.RightSide
-        index = _TABS.index(TAB_FILES)
-        if self.files_badge.text() == text and bar.tabButton(index, side) is self.files_badge:
-            return
-        self.files_badge.setText(text)
-        # The tab bar sizes a tab only when its button is set, and setting the same button
-        # again hides it: clear it, then set it (which shows it)
-        bar.setTabButton(index, side, None)
-        bar.setTabButton(index, side, self.files_badge)
+        count = source.listed_count if source.exists else len(snapshot.images)
+        self.tabs.setTabText(_TABS.index(TAB_FILES), f"Files ({count})")
 
     def _refresh_item(self, item) -> None:
         """What the in-memory queue item alone decides."""
         name = item.name or os.path.basename(item.path)
-        tab_name = getattr(item, 'tab_name', '') or ''
-        self.setWindowTitle(f"{name} · {tab_name} tab" if tab_name else name)
+        self.setWindowTitle(name)
         self.properties_panel.refresh(item)
         host_id = getattr(item, 'image_host_id', None)
         self.files_panel.set_image_host_name(get_display_name(host_id) if host_id else '')
@@ -461,7 +484,7 @@ class GalleryPropertiesWindow(QDialog):
             self._refresh_item(item)  # the gallery may have started uploading a moment ago
         if getattr(item, 'status', None) in LOCKED_STATUSES:
             QMessageBox.information(
-                self, "Files can't change now",
+                self, LOCKED_TITLE,
                 f"{LOCKED_REASON}. Your changes are kept: apply them once the upload has "
                 "finished, or discard them.")
             return
@@ -484,7 +507,7 @@ class GalleryPropertiesWindow(QDialog):
         if not (self._files_loaded and self.files_panel.has_pending_changes()):
             return True
         answer = QMessageBox.question(
-            self, "Pending changes", question,
+            self, PENDING_TITLE, question,
             QMessageBox.StandardButton.Apply | QMessageBox.StandardButton.Discard
             | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
@@ -517,7 +540,10 @@ class GalleryPropertiesWindow(QDialog):
             None, [self.gallery_path], for_window=True, before_start=self._settle_files_before_start)
         if menu is None:
             return
-        menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
+        action = menu.exec(self.actions_button.mapToGlobal(self.actions_button.rect().bottomLeft()))
+        message = MENU_STATUS.get(action.text()) if action is not None else None
+        if message:
+            self.show_status(message)
 
     # ----------------------------------------------------------------- fixes
 
@@ -535,12 +561,12 @@ class GalleryPropertiesWindow(QDialog):
         rows = {r.host_id: r for r in self._snapshot.host_rows} if self._snapshot else {}
         if len(fixes) == 1:
             if not run_fix(self._mw, item, rows.get(fixes[0].host_id), fixes[0], quiet=False):
-                self._mw.statusBar().showMessage(f"Couldn't run: {fixes[0].fix_label}", STATUS_MS)
+                self.show_status(f"Couldn't run: {fixes[0].fix_label}")
             return
 
         listing = "\n".join(self._fix_text(f, rows) for f in fixes)
         answer = QMessageBox.question(
-            self, FIX_QUESTION_TITLE, f"{FIX_QUESTION_TITLE}\n\n{listing}",
+            self, FIX_QUESTION_TITLE, f"{FIX_QUESTION}\n\n{listing}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
@@ -552,7 +578,7 @@ class GalleryPropertiesWindow(QDialog):
         message = f"Queued {ran} fix" + ("" if ran == 1 else "es")
         if not_run:
             message += ". Couldn't run: " + ", ".join(not_run)
-        self._mw.statusBar().showMessage(message, STATUS_MS)
+        self.show_status(message)
         self.reload_snapshot()
 
     # --------------------------------------------------------------- closing
