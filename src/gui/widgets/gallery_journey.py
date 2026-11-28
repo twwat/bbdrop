@@ -60,6 +60,7 @@ _NEUTRAL_TOKEN = 'border.default'
 # across the steps. The link stretches; the actions fit their content.
 ROW_COLUMNS = {'name': 120, 'status': 100, 'sent': 105, 'checked': 105}
 ROW_ORDER = ('name', 'status', 'sent', 'checked', 'link', 'actions')
+LINK_MIN_WIDTH = 100  # the link stretches, but not below this: a narrower window scrolls the body sideways
 
 # Geometry the journey keeps from the mockup (theme-check.html: .tl, .st, .n, .row), in pixels
 TIMELINE_INDENT = 26   # .tl padding-left: the cards sit this far in
@@ -135,6 +136,9 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
 
 
 # ------------------------------------------------------------------- helpers
+
+_START_MESSAGES = {'queued': "Upload queued", 'uploading': "Upload started"}
+
 
 class _Palette:
     """The theme's colours, read once per refresh: reading one asks the settings which theme is
@@ -250,8 +254,10 @@ class _ColumnRow(QFrame):
             box.setSpacing(2)
             if column in ROW_COLUMNS and span == 1:
                 cell.setFixedWidth(ROW_COLUMNS[column])
-            else:
-                cell.setMinimumWidth(1)
+            elif column == 'link' or span > 1:
+                # A post's link takes the Checked column's place too, so it brings that column's width
+                cell.setMinimumWidth(LINK_MIN_WIDTH + (ROW_GAP + ROW_COLUMNS['checked']) * (span - 1))
+            # the actions keep the width of their buttons
             self._grid.addWidget(cell, 0, ROW_ORDER.index(column), 1, span, Qt.AlignmentFlag.AlignTop)
             self._cells[column] = cell
         return cell
@@ -951,8 +957,16 @@ class GalleryJourney(QWidget):
     def _start(self, item) -> None:
         if self._start_guard is not None and not self._start_guard():
             return
+        before = item.status
         self._mw.start_single_item(item.path)
-        self._show_status("Upload started")
+        # It only logs when the queue refuses, and queues rather than starts a busy worker's gallery:
+        # the message is what the queue now holds for the gallery
+        now = self._mw.queue_manager.get_item(item.path)
+        status = now.status if now is not None else before
+        if status != before:
+            word = _START_MESSAGES.get(status)
+            if word:
+                self._show_status(word)
 
     def set_progress(self, completed: int, total: int) -> None:
         """Live image-upload progress: Uploaded, the bar and the Transfer rate the queue item holds."""
@@ -1092,10 +1106,13 @@ class GalleryJourney(QWidget):
         self._apply_enablement()
 
     def _on_image_host_action(self, _host_id: str, action: str) -> None:
+        url = self._item.gallery_url if self._item is not None else ""
         if action == 'open':
-            self._delegate('open_gallery_links_via_menu')
+            # Not the table's open-links action: it skips a gallery that isn't completed
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
         elif action == 'copy':
-            self._copy_link(self._item.gallery_url if self._item is not None else "")
+            self._copy_link(url)
         elif action == 'check':
             self._check_images()
 
@@ -1355,7 +1372,7 @@ class GalleryJourney(QWidget):
             self._preview_key = None  # try again on the next refresh
             self._bbcode_made = False
             self._steps["BBCode"].set_state(TODO)
-            self.preview_label.set_value("The BBCode could not be read.")
+            self.preview_label.set_value("The BBCode couldn't be read.")
 
     def _on_preview_loaded(self, result) -> None:
         gen, text = result

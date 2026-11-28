@@ -8,6 +8,7 @@ panel, the journey and the Files tab):
     ClickLabel     a label that emits ``clicked``
     ImageBox       an image drawn whole and square, centred in its box
     StatusDot      a painted circle in a status colour, with an optional glyph
+    glyph_color    the text colour that reads on a fill
     icon_button    the app's icon button (``QPushButton`` of class ``icon-btn``) for an icon key
     refresh_icons  re-sets the icons of the buttons below a widget, so a theme switch reaches them
     repolish       lets the stylesheet see a changed dynamic property
@@ -24,6 +25,7 @@ from PyQt6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPalette,
 from PyQt6.QtWidgets import QAbstractButton, QFrame, QLabel, QPushButton, QSizePolicy, QTextEdit, QWidget
 
 from src.gui.icon_manager import get_icon_manager
+from src.gui.theme_manager import get_color_token
 
 FIT = Qt.AspectRatioMode.KeepAspectRatio  # read_scaled_image: the whole image inside the box
 
@@ -315,10 +317,31 @@ class ImageBox(ClickLabel):
         painter.end()
 
 
-class StatusDot(QWidget):
-    """A painted circle in a status colour (``set_color``), with an optional glyph in white.
+def _relative_luminance(color: QColor) -> float:
+    def linear(v: float) -> float:
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF())
 
-    The glyph is drawn centred in the app font, in bold. Before ``set_color`` the circle takes
+
+def glyph_color(fill: QColor) -> QColor:
+    """The text colour for a glyph on ``fill``: the one of the two themes' ``text.inverse`` tokens
+    (black in the dark theme, white in the light one) that contrasts more with the fill, whichever
+    theme is on. The fills are status colours and the border token, light in one theme and dark in
+    the other, so neither theme's own text colour reads on all of them."""
+    fill_lum = _relative_luminance(fill)
+
+    def contrast(ink: QColor) -> float:
+        hi, lo = sorted((_relative_luminance(ink), fill_lum), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    return max((get_color_token('text.inverse', True), get_color_token('text.inverse', False)), key=contrast)
+
+
+class StatusDot(QWidget):
+    """A painted circle in a status colour (``set_color``), with an optional glyph.
+
+    The glyph is drawn centred in the app font, in bold, in whichever of the themes' inverse text
+    colours reads better on the fill (``glyph_color``). Before ``set_color`` the circle takes
     the text colour. ``glyph`` is what it shows and ``kind`` is a word its owner keeps on it
     (the journey's step state), neither used for drawing beyond the glyph.
     """
@@ -352,6 +375,7 @@ class StatusDot(QWidget):
             font = self.font()
             font.setBold(True)
             painter.setFont(font)
-            painter.setPen(QColor('white'))
+            painter.setPen(glyph_color(self._color) if self._color.isValid()
+                           else self.palette().color(QPalette.ColorRole.Base))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.glyph)
         painter.end()

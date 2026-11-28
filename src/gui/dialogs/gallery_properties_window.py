@@ -19,7 +19,7 @@ src/gui/gallery_properties_controller.py) opens it and routes live updates.
 import os
 from typing import Dict, List, Optional
 
-from PyQt6.QtCore import QPoint, QSettings, Qt, QThreadPool, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QSettings, Qt, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QStatusBar,
     QStyle, QTabWidget, QVBoxLayout, QWidget,
@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
 
 from src.core.file_host_config import get_config_manager
 from src.core.host_registry import get_all_host_ids, get_display_name
+from src.gui import theme_manager
 from src.gui.gallery_details.snapshot import (
     AttentionItem, GallerySnapshot, attention_items, image_online_states, load_gallery_snapshot,
 )
@@ -127,6 +128,7 @@ class GalleryPropertiesWindow(QDialog):
         self._files_listed = False  # ... and listed from a snapshot (the first after it was shown)
         self._closed = False
         self._force = False
+        self._dark = theme_manager.is_dark_mode()  # the theme the parts were last coloured for
 
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(2)
@@ -345,6 +347,19 @@ class GalleryPropertiesWindow(QDialog):
         """Read the gallery again (debounced: a burst of changes costs one read)."""
         if not self._closed:
             self._reload_timer.start()
+
+    def event(self, event) -> bool:
+        """A theme switch: the icons, status words, circles and dots take their colours from the theme at
+        each refresh, and nothing else tells the window, so it reads the gallery again (the refresh ends in
+        every re-colour). The app sets its palette on a switch (ThemeManager.apply_theme). Seen in event(),
+        not changeEvent(): QWidget handles ApplicationPaletteChange without passing it to changeEvent."""
+        handled = super().event(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+            dark = theme_manager.is_dark_mode()
+            if dark != self._dark:
+                self._dark = dark
+                self.reload_snapshot()
+        return handled
 
     def pending_loads(self) -> int:
         """Snapshot reads not yet delivered."""

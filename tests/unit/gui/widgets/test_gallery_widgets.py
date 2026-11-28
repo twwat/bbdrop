@@ -180,6 +180,48 @@ class TestStatusDot:
         assert dot.grab().toImage().pixelColor(4, 4).name() == '#0000ff'
 
 
+def _contrast(a, b):
+    def luminance(c):
+        def lin(v):
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF())
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _circle_fills():
+    """Every fill a step circle takes, in both themes: the status colours and the border.default token."""
+    from src.gui.theme_manager import get_color_token, get_online_status_colors
+    for dark in (True, False):
+        colours = get_online_status_colors(dark)
+        for state in ('online', 'partial', 'offline'):
+            yield f"{'dark' if dark else 'light'} {state}", colours[state]
+        yield f"{'dark' if dark else 'light'} border.default", get_color_token('border.default', dark)
+
+
+class TestStatusDotGlyphContrast:
+    @pytest.mark.parametrize('glyph', ["✓", "!", "5"])
+    def test_the_glyph_reads_on_every_fill_in_both_themes(self, qtbot, glyph):
+        for name, fill in _circle_fills():
+            dot = StatusDot(20, glyph)
+            qtbot.addWidget(dot)
+            dot.set_color(fill)
+            image = dot.grab().toImage()
+            middle = [image.pixelColor(x, y) for x in range(5, 16) for y in range(5, 16)]
+            best = max(_contrast(p, fill) for p in middle)
+            assert best >= 3, f"{glyph} on {name} {fill.name()}: {best:.2f}:1"
+
+    def test_the_glyph_colour_is_a_theme_text_colour_with_the_better_contrast(self):
+        from src.gui.theme_manager import get_color_token
+        from src.gui.widgets.gallery_widgets import glyph_color
+        ink = {get_color_token('text.inverse', True).name(), get_color_token('text.inverse', False).name()}
+        assert len(ink) == 2
+        for name, fill in _circle_fills():
+            colour = glyph_color(fill)
+            assert colour.name() in ink, name
+            assert _contrast(colour, fill) >= 3, name
+
+
 def test_value_text_is_plain_and_has_no_private_role(qtbot):
     from src.gui.widgets.gallery_widgets import PathText, ValueText
     for cls in (ValueText, PathText):

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec, patch
 
 import pytest
-from PyQt6.QtCore import QObject, QRect, QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QRect, QSettings, Qt, pyqtSignal
 from PyQt6.QtGui import QScreen
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QMainWindow, QMessageBox, QPushButton, QScrollArea,
@@ -38,6 +38,7 @@ from src.gui.gallery_table_controller import GalleryTableController
 from src.gui.progress_tracker import ProgressTracker
 from src.gui.widgets import gallery_files_panel, gallery_journey
 from src.gui.widgets.context_menu_helper import GalleryContextMenuHelper
+from src.gui.widgets.gallery_widgets import shown_text
 from src.gui.widgets.gallery_table import GalleryTableWidget
 from src.processing.file_host_worker_manager import FileHostWorkerManager
 from src.processing.file_host_workers import FileHostWorker
@@ -276,6 +277,29 @@ def restore_app_style():
     yield
     app.setStyleSheet(sheet)
     app.setPalette(palette)
+
+
+@pytest.fixture
+def real_theme(restore_app_style):
+    """The dark theme and the app's icons, as the app starts: the host rows' widths depend on the theme's
+    button paddings, on the icon buttons having icons and on the font. Puts the icon manager and font back."""
+    from PyQt6.QtGui import QFont, QFontDatabase
+    from src.gui import icon_manager as icons
+    from src.gui.theme_manager import ThemeManager, get_assets_dir
+    # The test platform has no fonts (every glyph is a box, 12 px wide): text widths need a real one
+    segoe = r"C:\Windows\Fonts\segoeui.ttf"
+    if not os.path.exists(segoe) or QFontDatabase.addApplicationFont(segoe) < 0:
+        pytest.skip("needs Segoe UI: the widths of the host rows depend on the text")
+    app_font = QApplication.font()
+    QApplication.setFont(QFont("Segoe UI", 9))
+    previous = icons._icon_manager
+    ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                 refresh_all_status_icons=lambda: None)).apply_theme('dark')
+    icons.init_icon_manager(get_assets_dir())
+    QApplication.processEvents()
+    yield
+    icons._icon_manager = previous
+    QApplication.setFont(app_font)
 
 
 def controller_of(env):
@@ -969,6 +993,68 @@ class TestWindow:
         themes.apply_theme('light')
         assert background() == "#fdf1e3"
 
+    @pytest.mark.parametrize("event_type", [QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange])
+    def test_a_theme_switch_with_the_window_open_recolours_it(self, qtbot, env, event_type):
+        """Icons, status words, the attention dot and the step circles are read from the theme at refresh:
+        a switch while the window is open makes the window refresh, with no change to the gallery."""
+        from src.gui import icon_manager as icons
+        from src.gui import theme_manager
+        from src.gui.theme_manager import get_assets_dir, get_online_status_colors
+        previous = icons._icon_manager
+        icons.init_icon_manager(get_assets_dir())
+        dark = Mock(return_value=True)
+        try:
+            with patch.object(theme_manager, 'is_dark_mode', dark):
+                item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')])
+                window = open_gallery_properties(env.mw, item.path)
+                env.wait_loaded(window)
+
+                def look():
+                    row = window.journey.host_row('keep2share')
+                    return (row.copy_button.icon().cacheKey(), row.status.styleSheet(),
+                            window.attention_bar.dot.color().name(),
+                            window.journey.step_widget("File hosts").circle.color().name())
+
+                before = look()
+                assert before[1] == f"color: {get_online_status_colors(True)['offline'].name()};"
+                dark.return_value = False
+                QApplication.sendEvent(window, QEvent(event_type))
+                qtbot.waitUntil(lambda: look()[1] == f"color: {get_online_status_colors(False)['offline'].name()};",
+                                timeout=3000)
+                after = look()
+                assert all(a != b for a, b in zip(after, before)), (before, after)
+                assert after[2] == get_online_status_colors(False)['partial'].name()  # an offline link is a warning
+        finally:
+            icons._icon_manager = previous
+
+    def test_the_apps_own_theme_switch_reaches_the_open_window(self, qtbot, env, restore_app_style):
+        """The real ThemeManager.apply_theme, as set_theme_mode calls it after storing the new mode."""
+        from src.gui import theme_manager
+        dark = Mock(return_value=True)
+        with patch.object(theme_manager, 'is_dark_mode', dark):
+            theme_manager.ThemeManager(SimpleNamespace(
+                setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                refresh_all_status_icons=lambda: None)).apply_theme('dark')
+            window = open_gallery_properties(env.mw, env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'offline')]).path)
+            env.wait_loaded(window)
+            row = window.journey.host_row('keep2share')
+            before = row.status.styleSheet()
+            dark.return_value = False
+            theme_manager.ThemeManager(SimpleNamespace(
+                setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                refresh_all_status_icons=lambda: None)).apply_theme('light')
+            qtbot.waitUntil(lambda: window.journey.host_row('keep2share').status.styleSheet() != before, timeout=3000)
+
+    def test_a_palette_event_without_a_theme_change_reads_nothing_again(self, qtbot, env):
+        from src.gui import theme_manager
+        with patch.object(theme_manager, 'is_dark_mode', return_value=True):
+            window = open_gallery_properties(env.mw, env.add_gallery().path)
+            env.wait_loaded(window)
+            loads = len(env.loader.calls)
+            QApplication.sendEvent(window, QEvent(QEvent.Type.PaletteChange))
+            qtbot.wait(window_module.RELOAD_DEBOUNCE_MS * 3)
+            assert window.pending_loads() == 0 and len(env.loader.calls) == loads
+
     def test_files_tab_loads_lazily(self, qtbot, env):
         item = env.add_gallery(status='ready', files=1)
         window = open_gallery_properties(env.mw, item.path)
@@ -1114,7 +1200,7 @@ class TestWindow:
         assert [window.journey.step_widget(n).title for n in window.journey.step_names()] == [
             "Images", "Image host", "File hosts", "BBCode", "Forum"]
 
-    def test_row_actions_inside_card_at_default_size(self, qtbot, env, tmp_path):
+    def test_row_actions_inside_card_at_default_size(self, qtbot, env, tmp_path, real_theme):
         """At the window's default size every host row's last action sits inside its card, and the body
         doesn't scroll sideways, though one row's link and another's error are 300 characters with no spaces."""
         import dataclasses
@@ -1142,6 +1228,34 @@ class TestWindow:
             rect = QRect(last.mapTo(card, last.rect().topLeft()), last.size())
             assert card.contentsRect().contains(rect), (host_id, rect, card.contentsRect())
         assert window.body_scroll.horizontalScrollBar().maximum() == 0
+
+    @pytest.mark.parametrize("width", [1000, 1040, 1060])
+    def test_a_narrower_window_scrolls_sideways_instead_of_squeezing_the_links(self, qtbot, env, tmp_path, real_theme, width):
+        """Below the width the host rows need, the body scrolls sideways and every link keeps a readable width
+        (at about 1000 px the Link column used to shrink to a few pixels beside Reupload)."""
+        from tests.visual.gallery_window_mockup_data import make_mockup_folder, mockup_snapshot
+        rows = list(mockup_snapshot(make_mockup_folder(str(tmp_path / 'mockup')), now=1_800_000_000).host_rows)
+        for host_id in ('rapidgator', 'keep2share', 'filejoker', 'gofile', 'filedot'):
+            env.mw.add_worker(host_id)
+        item = env.add_gallery(rows=rows)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.resize(width, window_module.DEFAULT_SIZE[1])
+        window.show()
+        qtbot.waitExposed(window)
+        QApplication.processEvents()
+        qtbot.wait(100)
+        links = [window.journey.host_row(h).link for h in window.journey.host_ids()]
+        assert links
+        for link in links:
+            assert link.isVisibleTo(window)
+            assert link.width() >= gallery_journey.LINK_MIN_WIDTH, (width, link.width())
+        # What the rows need (the columns, a readable link and the actions) is wider than the window gives
+        # the body, so the body scrolls sideways to the whole of it
+        scroll = window.body_scroll
+        needed = scroll.widget().minimumSizeHint().width()
+        assert needed > scroll.viewport().width()
+        assert scroll.horizontalScrollBar().maximum() == needed - scroll.viewport().width()
 
     @pytest.mark.parametrize("status", ['uploading', 'queued'])
     def test_files_locked_while_uploading(self, env, status):
@@ -1519,7 +1633,7 @@ class TestFixes:
         window = open_gallery_properties(env.mw, item.path)
         env.wait_loaded(window)
         [label] = window.attention_bar.item_labels
-        assert f"Folder missing: {item.path}" in label.text()
+        assert f"Folder missing: {item.path}" in shown_text(label.text())  # the path has break marks
         assert window.current_tab() == 'overview'
         with patch.object(window, 'select_tab', wraps=window.select_tab) as select_tab:
             label.linkActivated.emit("item:0")

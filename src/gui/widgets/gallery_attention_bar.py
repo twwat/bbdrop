@@ -21,11 +21,12 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidg
 
 from src.gui.gallery_details.snapshot import AttentionItem
 from src.gui.theme_manager import get_online_status_colors
-from src.gui.widgets.gallery_widgets import StatusDot, repolish
+from src.gui.widgets.gallery_widgets import StatusDot, _path_wrap_text, repolish
 
 FAILURE_KINDS = ('host_failed', 'gallery_failed')
 ITEM_HREF = "item:"
 DOT_TOP = 5  # half the lead line's height, less the dot's radius
+PATH_LINE = 400  # a path segment up to this wide keeps its spaces; a wider one may break there too
 
 
 class GalleryAttentionBar(QWidget):
@@ -102,10 +103,19 @@ class GalleryAttentionBar(QWidget):
         count = len(items)
         self.lead_label.setText("1 thing needs attention:" if count == 1 else f"{count} things need attention:")
         for index, item in enumerate(items):
-            label = QLabel(f'<a href="{ITEM_HREF}{index}">{html.escape(item.text, quote=False)}</a>')
+            label = QLabel()
+            text = item.text
+            if item.kind == 'folder_missing':
+                # A QLabel breaks at spaces only: give a path its break points, as PathText does
+                metrics = label.fontMetrics()
+                head, colon, path = text.partition(": ")  # "Folder missing: <path>": only the path is glued
+                text = head + colon + _path_wrap_text(
+                    path, lambda segment: metrics.horizontalAdvance(segment) <= PATH_LINE)
+            label.setText(f'<a href="{ITEM_HREF}{index}">{html.escape(text, quote=False)}</a>')
             label.setTextFormat(Qt.TextFormat.RichText)
             label.setWordWrap(True)
-            label.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                          | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
             label.linkActivated.connect(self._on_link)
             self._lines.addWidget(label)
             self.item_labels.append(label)

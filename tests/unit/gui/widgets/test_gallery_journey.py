@@ -67,7 +67,10 @@ class FakeMainWindow:
         self.workers = {}
         self.file_host_manager.get_worker.side_effect = lambda host_id: self.workers.get(host_id)
         self.context_menu_helper = Mock(spec=GalleryContextMenuHelper)
-        self.start_single_item = Mock()
+        self.items = {}  # path -> the queue item the fake queue holds
+        self.queue_manager = Mock()
+        self.queue_manager.get_item.side_effect = lambda path: self.items.get(path)
+        self.start_single_item = Mock(side_effect=self._start_single_item)
         self.copy_bbcode_to_clipboard = Mock()
         self.regenerate_bbcode_for_gallery = Mock()
         self.view_bbcode_files = Mock()
@@ -75,6 +78,12 @@ class FakeMainWindow:
         self.open_forum_composer = Mock()
         self.status = Mock()  # what the journey's status_message signal reaches (the window shows it)
         self.status_bar = Mock()  # the shared controller's own messages (file_host_controller)
+
+    def _start_single_item(self, path):
+        # the real one queues a ready, paused or incomplete gallery and refuses any other
+        item = self.items.get(path)
+        if item is not None and item.status in ('ready', 'paused', 'incomplete'):
+            item.status = 'queued'
 
     def statusBar(self):
         return self.status_bar
@@ -133,6 +142,7 @@ def make_journey(qtbot, mw, checker, item):
 
     def _make(item_=None, rows=(), snapshot=None, **snap_kw):
         it = item_ or item
+        mw.items[it.path] = it
         j = GalleryJourney(mw, it.path)
         j.status_message.connect(mw.status)
         qtbot.addWidget(j)
@@ -564,7 +574,7 @@ class TestPreviewFailure:
             qtbot.addWidget(j)
             snap = make_snapshot(item)
             j.refresh(item, snap)
-            qtbot.waitUntil(lambda: "could not be read" in j.preview_label.value(), timeout=3000)
+            qtbot.waitUntil(lambda: "couldn't be read" in j.preview_label.value(), timeout=3000)
             resolve.side_effect = None
             resolve.return_value = ("[b]back[/b]", 'database')
             j.refresh(item, snap)
@@ -1121,7 +1131,23 @@ class TestImagesStepFields:
         mw.status.assert_called_with("Rescan started")
         j = make_journey(make_item(status='ready', uploaded_images=0))
         j.step_button("Images", "Start").click()
+        mw.status.assert_called_with("Upload queued")  # the queue holds it until a worker picks it up
+
+    def test_start_says_started_once_the_gallery_is_uploading(self, make_journey, mw):
+        it = make_item(status='ready', uploaded_images=0)
+        j = make_journey(it)
+        mw.start_single_item.side_effect = lambda path: setattr(it, 'status', 'uploading')
+        j.step_button("Images", "Start").click()
         mw.status.assert_called_with("Upload started")
+
+    def test_start_the_queue_refuses_says_nothing(self, make_journey, mw):
+        # start_single_item only logs when the queue refuses: the status is unchanged
+        it = make_item(status='ready', uploaded_images=0)
+        j = make_journey(it)
+        mw.start_single_item.side_effect = lambda path: None
+        j.step_button("Images", "Start").click()
+        mw.start_single_item.assert_called_once_with(it.path)
+        mw.status.assert_not_called()
 
     def test_a_refused_start_says_nothing(self, make_journey, mw):
         j = make_journey(make_item(status='ready', uploaded_images=0))
@@ -1738,11 +1764,19 @@ class TestImageHostRowCleanup:
         j.image_host_row.action("Check Online Status").trigger()
         assert checker.calls == [(item.db_id, item.path, 'image', 'imx')]
 
+    @pytest.mark.parametrize('status', ['completed', 'uploading', 'upload_failed', 'failed', 'incomplete'])
+    def test_open_gallery_link_opens_the_link_whatever_the_status(self, make_journey, mw, status):
+        # The table's open_gallery_links_via_menu skips a gallery that isn't completed: Open goes straight to the URL
+        it = make_item(status=status)
+        j = make_journey(it)
+        assert j.open_gallery_button.isVisibleTo(j)
+        with patch.object(gallery_journey, 'QDesktopServices') as desktop:
+            j.open_gallery_button.click()
+        assert desktop.openUrl.call_args[0][0].toString() == it.gallery_url
+        mw.context_menu_helper._delegate_to_main_window.assert_not_called()
+
     def test_image_host_buttons(self, make_journey, mw, item):
         j = make_journey()
-        j.open_gallery_button.click()
-        mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
-            'open_gallery_links_via_menu', [item.path])
         with patch.object(gallery_journey, 'QApplication') as app:
             j.copy_gallery_button.click()
         app.clipboard.return_value.setText.assert_called_once_with(item.gallery_url)
@@ -1879,7 +1913,10 @@ class TestFileHostsStep:
 
 
 class TestHostRowFit:
-    def test_every_state_fits_a_narrow_column_with_nothing_clipped(self, make_journey, mw, item, qtbot):
+    def test_a_narrow_column_scrolls_sideways_and_nothing_is_clipped_or_squeezed(self, make_journey, mw, item, qtbot):
+        """In a column too narrow for the rows, the journey keeps its minimum width (the scroll area
+        behind it scrolls sideways) and in every state each row's link keeps LINK_MIN_WIDTH and each
+        button stays inside the journey."""
         from PyQt6.QtWidgets import QAbstractButton
         mw.add_worker('k2s', current_db_id=item.db_id)
         url = "https://files.example/" + "a1b2c3d4e5" * 12
@@ -1888,19 +1925,31 @@ class TestHostRowFit:
                          progress=(100, 400) if state == 'uploading' else None)
                 for i, state in enumerate(('not_sent', 'pending', 'uploading', 'online', 'offline', 'failed',
                                            'done_unchecked'))]
-        j = make_journey(rows=rows)
-        j.resize(340, 900)
-        j.show()
-        qtbot.waitExposed(j)
+        j = make_journey(rows=rows, forum_posts=[forum_post()], destinations=_destinations())
+        scroll = QScrollArea()
+        qtbot.addWidget(scroll)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(j)
+        scroll.resize(340, 900)
+        scroll.show()
+        qtbot.waitExposed(scroll)
         qtbot.wait(100)
-        if j.minimumSizeHint().width() > j.width():
-            j.resize(j.minimumSizeHint().width(), 900)
-            qtbot.wait(50)
-        for row in j._rows.values():
+        needed = j.minimumSizeHint().width()
+        assert needed > scroll.viewport().width()  # the rows don't fit 340 px
+        assert j.width() == needed  # the journey doesn't shrink below it ...
+        assert scroll.horizontalScrollBar().maximum() == needed - scroll.viewport().width()  # ... the body scrolls
+        for row in list(j._rows.values()) + [j.image_host_row]:
             assert row.width() <= j.width()
+            assert row.link.width() >= gallery_journey.LINK_MIN_WIDTH, row.host_id
             for b in [b for b in row.findChildren(QAbstractButton) if b.isVisibleTo(j)]:
                 right = b.mapTo(j, b.rect().bottomRight()).x()
                 assert right <= j.width(), f"{b.accessibleName() or b.text()!r} is clipped ({right} > {j.width()})"
+        posts = j.step_widget("Forum").findChildren(gallery_journey._PostRow)
+        assert posts
+        for post in posts:
+            assert post.link.width() >= gallery_journey.LINK_MIN_WIDTH
+            assert post.width() <= j.width()
+        scroll.takeWidget()  # the journey outlives the scroll area: the fixture shuts it down
 
 
 class TestHostRowsOnTheMockupData:

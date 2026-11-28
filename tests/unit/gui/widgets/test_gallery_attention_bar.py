@@ -9,12 +9,14 @@ from pathlib import Path
 
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWidgets import QLabel, QPushButton
 
 from src.gui.gallery_details.snapshot import AttentionItem, attention_items
 from src.gui.theme_manager import get_online_status_colors
+from src.gui.dialogs.gallery_properties_window import DEFAULT_SIZE
 from src.gui.widgets.gallery_attention_bar import GalleryAttentionBar
+from src.gui.widgets.gallery_widgets import shown_text
 from tests.visual.gallery_window_mockup_data import make_mockup_folder, mockup_item, mockup_snapshot
 
 
@@ -124,7 +126,7 @@ def test_every_problem_is_listed_in_full(bar):
     shown = " ".join(label.text() for label in bar.item_labels)
     for item in (_offline(), _failed(), _images_offline()):
         assert item.text in shown
-    assert "Folder missing: C:\\gone" in shown
+    assert "Folder missing: C:\\gone" in shown_text(shown)  # a path's break marks aren't text
     assert "…" not in shown and "..." not in shown
 
 
@@ -190,3 +192,25 @@ def test_set_items_replaces_the_old_labels(bar, qtbot):
     bar.set_items([_offline()])
     assert len(bar.item_labels) == 1
     qtbot.waitUntil(lambda: sip.isdeleted(first[0]) and sip.isdeleted(first[1]), timeout=2000)
+
+
+def test_links_can_be_reached_by_keyboard_as_well_as_mouse(bar):
+    bar.set_items([_offline(), _failed()])
+    wanted = Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+    for label in bar.item_labels:
+        assert label.textInteractionFlags() & wanted == wanted
+
+
+def test_a_long_path_does_not_widen_the_bar(bar):
+    # QLabel breaks at spaces only: a path with none gave the bar its full width, and the bar sits outside the scroll
+    path = "C:\\" + "\\".join(f"folder{n:03d}" for n in range(30))
+    assert len(path) > 250
+    bar.set_items([AttentionItem('folder_missing', None, f"Folder missing: {path}", None)])
+    assert bar.minimumSizeHint().width() < DEFAULT_SIZE[0] // 2
+    assert shown_text(bar.item_labels[0].text()) == f'<a href="item:0">Folder missing: {path}</a>'
+
+
+def test_a_long_path_with_spaces_still_wraps_inside_the_window(bar):
+    path = "D:\\" + "\\".join(f"My Holiday Photos {n:03d}" for n in range(12))
+    bar.set_items([AttentionItem('folder_missing', None, f"Folder missing: {path}", None)])
+    assert bar.minimumSizeHint().width() < DEFAULT_SIZE[0] // 2
