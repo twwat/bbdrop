@@ -310,17 +310,27 @@ class StatusDot(QWidget):
     """A painted circle in a status colour (``set_color``), with an optional glyph in white.
 
     The glyph is drawn centred in the app font, in bold. Before ``set_color`` the circle takes
-    the text colour.
+    the text colour. ``glyph`` is what it shows and ``kind`` is a word its owner keeps on it
+    (the journey's step state), neither used for drawing beyond the glyph.
     """
 
     def __init__(self, diameter: int, glyph: str = "", parent=None):
         super().__init__(parent)
-        self._glyph = glyph
+        self.glyph = glyph
+        self.kind = ""
         self._color = QColor()
         self.setFixedSize(diameter, diameter)
 
     def set_color(self, color: QColor) -> None:
         self._color = QColor(color)
+        self.update()
+
+    def color(self) -> QColor:
+        """The fill set by ``set_color`` (invalid before that)."""
+        return QColor(self._color)
+
+    def set_glyph(self, glyph: str) -> None:
+        self.glyph = glyph
         self.update()
 
     def paintEvent(self, event) -> None:
@@ -329,10 +339,10 @@ class StatusDot(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._color if self._color.isValid() else self.palette().color(QPalette.ColorRole.WindowText))
         painter.drawEllipse(self.rect())
-        if self._glyph:
+        if self.glyph:
             font = self.font()
             font.setBold(True)
             painter.setFont(font)
             painter.setPen(QColor('white'))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._glyph)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.glyph)
         painter.end()

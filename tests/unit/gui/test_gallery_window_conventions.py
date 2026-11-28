@@ -89,10 +89,10 @@ OWNERS = {
     "QToolButton": "T7", "paint_rounded_pixmap": "T8",
     "GLYPH_NUDGE_PROPERTY": "T8", "cover_crop": "T8",
     "glyph_⋯": "T7", "glyph_⟳": "T7", "glyph_✕": "T7",
-    "glyph_↻": "T6", "glyph_⤢": "T6", "glyph_⧉": "T8", "glyph_↗": "T8",
+    "glyph_⧉": "T8", "glyph_↗": "T8",
     "glyph_\U0001f4c2": "T8", "middle_dot": "T7", "plural_s": "T8", "cannot": "T8",
     "journeyRole": "T7", "filesRole": "T8",
-    "qss_font": "T8", "qss_radius": "T8", "qss_literal_colour": "T8", "qss_widget_looks": "T8",
+    "qss_font": "T8", "qss_radius": "T8", "qss_widget_looks": "T8",
 }
 
 ALL_CASES = (*IDENTIFIER_CASES, *TEXT_CASES, "strftime", *QSS_DECLARATION_CASES, *QSS_SELECTOR_CASES)

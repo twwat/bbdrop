@@ -880,6 +880,41 @@ class TestWindow:
         child.deleteLater()
 
     @pytest.mark.parametrize("theme", ['dark', 'light'])
+    def test_step_status_words_and_errors_take_the_status_colours(self, qtbot, env, restore_app_style, theme):
+        """With the real theme on: a forum post's status word has the app's online-status colour, and an
+        Error: line is in the offline colour (the window's own text colour must not win)."""
+        from src.gui.theme_manager import ThemeManager, get_online_status_colors
+        item = env.add_gallery(status='upload_failed', error_message='Connection reset')
+        env.loader.snapshots[item.db_id].forum_posts = [
+            dict(id=1, forum_fk=3, kind='thread', target_id='9', status='posted', posted_url='https://x/1',
+                 posted_ts=1_700_000_000, last_error=None),
+            dict(id=2, forum_fk=3, kind='thread', target_id='9', status='stale', posted_url='https://x/2',
+                 posted_ts=1_700_000_000, last_error=None),
+            dict(id=3, forum_fk=3, kind='thread', target_id='9', status='failed', posted_url=None,
+                 posted_ts=None, last_error='HTTP 403')]
+        with patch.object(gallery_journey.theme_manager, 'is_dark_mode', return_value=theme == 'dark'):
+            window = open_gallery_properties(env.mw, item.path)
+            env.wait_loaded(window)
+        ThemeManager(SimpleNamespace(setUpdatesEnabled=lambda on: None, _refresh_button_icons=lambda: None,
+                                     refresh_all_status_icons=lambda: None)).apply_theme(theme)
+        window.resize(1100, 820)
+        window.show()
+        qtbot.waitExposed(window)
+        QApplication.processEvents()
+        colours = get_online_status_colors(theme == 'dark')
+
+        def colour(widget):
+            widget.ensurePolished()
+            return widget.palette().color(widget.foregroundRole()).name()
+
+        posted, stale, failed = window.journey.forum_rows()
+        assert colour(posted.status) == colours['online'].name()
+        assert colour(stale.status) == colours['partial'].name()
+        assert colour(failed.status) == colours['offline'].name()
+        assert colour(failed.error_text.viewport()) == colours['offline'].name()
+        assert colour(window.journey.images_error.viewport()) == colours['offline'].name()
+
+    @pytest.mark.parametrize("theme", ['dark', 'light'])
     def test_value_text_is_plain(self, qtbot, env, restore_app_style, theme):
         """A read-only value has no box: every pixel matches the background behind it."""
         from src.gui.theme_manager import ThemeManager
@@ -1016,9 +1051,6 @@ class TestWindow:
         window.properties_panel.show_files_requested.emit('')  # "+N": nothing selected
         assert window.current_tab() == 'files'
         assert window.files_panel._selected_names() == []
-        window.select_tab('overview')
-        window.journey.show_files_requested.emit()
-        assert window.current_tab() == 'files'
 
     def test_thumbnail_click_selects_its_file(self, env):
         item = env.add_gallery(status='ready', files=3)
@@ -1063,6 +1095,17 @@ class TestWindow:
         assert [label.text() for label in window.attention_bar.item_labels] == [
             '<a href="item:0">Keep2Share link is offline</a>']
         assert window.attention_bar.fix_button.isHidden()  # one fix: the row's own button does it
+
+    def test_window_still_builds(self, env):
+        """The steps' rebuild leaves the window working: it loads, and the File hosts step shows its rows."""
+        item = env.add_gallery(rows=[make_row('keep2share', 'Keep2Share', 'online')])
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        step = window.journey.step_widget("File hosts")
+        assert window.journey.host_ids() == ['keep2share']
+        assert window.journey.host_row('keep2share').isVisibleTo(step)
+        assert [window.journey.step_widget(n).title for n in window.journey.step_names()] == [
+            "Images", "Image host", "File hosts", "BBCode", "Forum"]
 
     @pytest.mark.parametrize("status", ['uploading', 'queued'])
     def test_files_locked_while_uploading(self, env, status):

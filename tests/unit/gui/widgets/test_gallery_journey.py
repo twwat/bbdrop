@@ -15,7 +15,8 @@ from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
-from PyQt6.QtWidgets import QPushButton, QScrollArea
+from PyQt6.QtGui import QFontDatabase
+from PyQt6.QtWidgets import QProgressBar, QPushButton, QScrollArea, QWidget
 
 from src.gui.file_host_controller import FileHostController
 from src.gui.gallery_details.snapshot import (
@@ -150,7 +151,7 @@ def make_journey(qtbot, mw, checker, item):
 
 
 def labelled(widget):
-    return [b.text() for b in widget.findChildren(QPushButton) if not b.isHidden()]
+    return [b.text() for b in widget.findChildren(QPushButton) if b.text() and not b.isHidden()]
 
 
 class TestStructure:
@@ -163,8 +164,8 @@ class TestStructure:
                 text = f.read()
             assert '#galleryAttentionBar' in text
             assert '#galleryJourney' in text
-            assert 'stepCard' in text
-            assert 'journeyRole="circle"' in text
+            assert '#journeyStepCard' in text
+            assert '#journeyRow' in text
             assert 'hostState' in text
 
 
@@ -307,11 +308,11 @@ class TestHostRows:
         with patch.object(theme_manager, 'is_dark_mode', return_value=True):
             j.refresh(item, make_snapshot(item, rows))
         assert dark in j.host_row('k2s').status_label.text()
-        assert dark in j.step_widget("File hosts").circle.styleSheet()
+        assert j.step_widget("File hosts").circle.color().name() == dark
         with patch.object(theme_manager, 'is_dark_mode', return_value=False):
             j.refresh(item, make_snapshot(item, rows))
         assert light in j.host_row('k2s').status_label.text()
-        assert light in j.step_widget("File hosts").circle.styleSheet()
+        assert j.step_widget("File hosts").circle.color().name() == light
 
     def test_times_shown_in_full(self, make_journey):
         from src.utils.format_utils import format_day_time, format_time_ago
@@ -333,16 +334,6 @@ class TestHostRows:
         assert "● Sent" in row.status_label.text()
         assert row.status_label.value() == (f"● Sent · sent {format_day_time(1_700_000_000)}"
                                             f" · checked {format_time_ago(1_700_003_600)}, result unknown")
-        # The header is the mockup's: good of sent, then the archive
-        assert j._steps["File hosts"].summary.text() == (
-            "1 of 1 good · one archive, " + format_binary_size(398 * 1024 * 1024, 1))
-
-    def test_header_counts_good_rows_and_shows_size(self, make_journey):
-        rows = [make_row('k2s', 'online'), make_row('filejoker', 'offline'),
-                make_row('rapidgator', 'done_unchecked')]
-        j = make_journey(rows=rows)
-        assert j._steps["File hosts"].summary.text() == (
-            "2 of 3 good · one archive, " + format_binary_size(398 * 1024 * 1024, 1))
 
     def test_rows_follow_the_snapshot(self, make_journey, item):
         j = make_journey(rows=[make_row('k2s'), make_row('filejoker')])
@@ -568,23 +559,23 @@ class TestImagesStep:
     def test_scan_failed_offers_rescan(self, make_journey, mw):
         it = make_item(status='scan_failed', uploaded_images=0, error_message="Could not read folder")
         j = make_journey(it)
-        assert "Rescan" in labelled(j.step_widget("Images"))
-        j.step_button("Images", "Rescan").click()
+        assert "Rescan for New Images" in labelled(j.step_widget("Images"))
+        j.step_button("Images", "Rescan for New Images").click()
         mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
             'rescan_additive_via_menu', [it.path])
-        assert "Could not read folder" in j.step_text("Images")
-        assert j.step_state("Images") == 'attention'
+        assert "Error: Could not read folder" in j.step_text("Images")
+        assert j.step_state("Images") == 'failed'
 
     def test_upload_failed_offers_retry(self, make_journey, mw):
         it = make_item(status='upload_failed', uploaded_images=10, error_message="Connection reset")
         j = make_journey(it)
-        j.step_button("Images", "Retry").click()
+        j.step_button("Images", "Retry Upload").click()
         mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
             'retry_selected_via_menu', [it.path])
 
     def test_shows_uploaded_count_and_done_state(self, make_journey):
         j = make_journey()
-        assert "87 of 87 uploaded" in j.step_text("Images")
+        assert j.images_uploaded.text() == "87/87"
         assert j.step_state("Images") == 'done'
 
     def test_set_progress_updates_count_during_upload(self, make_journey):
@@ -592,12 +583,7 @@ class TestImagesStep:
         j = make_journey(it)
         assert j.step_state("Images") == 'active'
         j.set_progress(40, 87)
-        assert "40 of 87 uploaded" in j.step_text("Images")
-
-    def test_see_files_emits(self, make_journey, qtbot):
-        j = make_journey()
-        with qtbot.waitSignal(j.show_files_requested):
-            qtbot.mouseClick(j.see_files_link, Qt.MouseButton.LeftButton)
+        assert j.images_uploaded.text() == "40/87"
 
     def test_open_folder_uses_the_menu_target(self, make_journey, mw, item):
         j = make_journey()
@@ -670,16 +656,8 @@ class TestImageHostStep:
 
 
 class TestBBCodeStep:
-    def test_step_before_completion_says_after_upload(self, make_journey):
-        it = make_item(status='uploading', finished_time=None)
-        j = make_journey(it)
-        assert "once the upload finishes" in j.step_text("BBCode")
-        assert j.step_state("BBCode") == 'todo'
-        assert labelled(j.step_widget("BBCode")) == []
-
-    def test_completed_shows_template_and_preview_text(self, make_journey, qtbot):
+    def test_completed_shows_the_preview_text_and_ticks(self, make_journey, qtbot):
         j = make_journey()
-        assert "Default" in j.step_text("BBCode")
         qtbot.waitUntil(lambda: "line two" in j.preview_label.value(), timeout=3000)
         assert j.step_state("BBCode") == 'done'
 
@@ -718,7 +696,7 @@ class TestBBCodeStep:
 
     def test_buttons_call_the_main_window(self, make_journey, mw, item):
         j = make_journey()
-        j.step_button("BBCode", "Copy").click()
+        j.step_button("BBCode", "Copy BBCode").click()
         mw.copy_bbcode_to_clipboard.assert_called_once_with(item.path)
         j.regenerate_button.click()
         mw.regenerate_bbcode_for_gallery.assert_called_once_with(item.path)
@@ -734,19 +712,20 @@ class TestForumStep:
         return values
 
     def test_posts_are_listed_with_destination_time_and_status(self, make_journey):
-        from src.utils.format_utils import format_day_time
+        from src.gui.table_row_manager import format_timestamp_for_display
         dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
                  'target_name': 'Releases'}]
         j = make_journey(forum_posts=[self._post()], destinations=dest)
         text = j.step_text("Forum")
         assert "ExampleBoard › Releases" in text
-        assert f"posted {format_day_time(1_700_000_000)}" in text
+        assert format_timestamp_for_display(1_700_000_000)[0] in text
+        assert "Posted" in text
         assert j.step_state("Forum") == 'done'
 
     def test_stale_post_offers_update(self, make_journey, mw):
         j = make_journey(forum_posts=[self._post(status='stale')])
-        assert "Update post" in labelled(j.step_widget("Forum"))
-        j.step_button("Forum", "Update post").click()
+        assert "Update Stale Post" in labelled(j.step_widget("Forum"))
+        j.step_button("Forum", "Update Stale Post").click()
         mw.update_forum_post_from_ui.assert_called_once_with(11)
         assert j.step_state("Forum") == 'attention'
 
@@ -756,24 +735,19 @@ class TestForumStep:
             j.forum_open_buttons()[0].click()
         assert desktop.openUrl.call_args[0][0].toString() == 'https://forum.example/t/9'
 
-    def test_post_somewhere_else_opens_the_composer(self, make_journey, mw, item):
-        j = make_journey(forum_posts=[self._post()])
-        j.post_elsewhere_link.linkActivated.emit(j.post_elsewhere_link.text())
-        mw.open_forum_composer.assert_called_once_with([item.db_id])
-
     def test_no_posts_shows_destinations_and_a_post_button(self, make_journey, mw, item):
         dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
                  'target_name': 'Releases'}]
         j = make_journey(destinations=dest)
         assert "ExampleBoard" in j.step_text("Forum")
-        j.step_button("Forum", "Post").click()
+        j.step_button("Forum", "Post to Forum…").click()
         mw.open_forum_composer.assert_called_once_with([item.db_id])
         assert j.step_state("Forum") == 'todo'
 
     def test_post_not_offered_before_completion(self, make_journey):
         it = make_item(status='uploading', finished_time=None)
         j = make_journey(it)
-        assert "Post" not in labelled(j.step_widget("Forum"))
+        assert not j.post_to_forum_button.isEnabled()
 
 
 class TestRunFix:
@@ -825,7 +799,7 @@ class TestRunFix:
 
     def test_run_fix_retry_gallery(self, mw):
         item = make_item(status='upload_failed')
-        run_fix(mw, item, None, self._fix('gallery_failed', None, 'Retry upload'), True)
+        run_fix(mw, item, None, self._fix('gallery_failed', None, 'Retry Upload'), True)
         mw.context_menu_helper._delegate_to_main_window.assert_called_once_with(
             'retry_selected_via_menu', [item.path])
 
@@ -880,10 +854,9 @@ class TestBeforeFirstRefresh:
         shown = [b.text() for b in fresh.findChildren(QAbstractButton) if b.isVisibleTo(fresh)]
         assert shown == []
 
-    def test_steps_say_loading(self, fresh):
+    def test_steps_show_only_their_names(self, fresh):
         for name in fresh.step_names():
-            assert "Loading" in fresh.step_text(name)
-            assert "…" not in fresh.step_text(name)
+            assert fresh.step_text(name) == name
 
     def test_every_handler_is_safe_before_refresh(self, fresh, mw, checker):
         for button in (fresh.start_button, fresh.retry_button, fresh.rescan_button, fresh.folder_button,
@@ -901,8 +874,8 @@ class TestBeforeFirstRefresh:
     def test_first_refresh_shows_the_steps(self, make_journey):
         j = make_journey()
         j.show()
-        assert j.see_files_link.isVisibleTo(j)
-        assert "Loading" not in j.step_text("Images")
+        assert j.folder_button.isVisibleTo(j)
+        assert "Uploaded:" in j.step_text("Images")
 
 
 class TestLongLinks:
@@ -992,11 +965,8 @@ class TestRowFitsNarrowColumn:
                                        'done_unchecked'])
     def test_every_state_fits_a_narrow_column_with_nothing_clipped(self, make_journey, mw, item, qtbot,
                                                                    state):
-        """Only the fixed parts set the minimum width: the text wraps instead of widening the window.
-
-        The fixed parts are the mockup's: the 26 px timeline, the card's 1 px border and 11 px
-        padding, the 118 px logo column, the two 10 px gaps and the row's buttons.
-        """
+        """The text wraps instead of widening the window: at the journey's own minimum width (set by the
+        widest step's buttons; a narrower window scrolls sideways) nothing in the row is clipped."""
         from PyQt6.QtWidgets import QAbstractButton
         mw.add_worker('k2s', current_db_id=item.db_id)
         url = "https://files.example/" + "a1b2c3d4e5" * 12
@@ -1009,9 +979,6 @@ class TestRowFitsNarrowColumn:
         qtbot.waitExposed(j)
         qtbot.wait(100)
         host = j.host_row('k2s')
-        actions = host.action_button.parentWidget()
-        fixed = 26 + 2 * (1 + 11) + 118 + 2 * 10 + actions.minimumSizeHint().width()
-        assert j.minimumSizeHint().width() <= max(fixed, 320)
         if j.minimumSizeHint().width() > j.width():
             j.resize(j.minimumSizeHint().width(), 700)
             qtbot.wait(50)
@@ -1055,7 +1022,7 @@ class TestJourneyFrame:
         j.resize(600, 900)
         j.show()
         qtbot.waitExposed(j)
-        cards = [f for f in j.findChildren(QFrame) if f.property('journeyRole') == 'stepCard']
+        cards = [f for f in j.findChildren(QFrame) if f.objectName() == 'journeyStepCard']
         assert len(cards) == 5
         tops = []
         for name in j.step_names():
@@ -1080,7 +1047,7 @@ class TestJourneyFrame:
         assert line.top() == tops[0] + 10
         assert line.bottom() + 1 == last.mapTo(j, QPoint(0, last.height())).y() + 8 - 10
 
-    def test_circle_kinds_match_mockup(self, qtbot, mw, checker, mockup):
+    def test_circle_states_match_the_mockup_data(self, qtbot, mw, checker, mockup):
         from src.gui.theme_manager import get_online_status_colors
         item, snapshot = mockup
         with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
@@ -1088,96 +1055,46 @@ class TestJourneyFrame:
             j = GalleryJourney(mw, item.path)
             qtbot.addWidget(j)
             j.refresh(item, snapshot)
-        kinds = [j.step_widget(n).circle_kind for n in j.step_names()]
-        assert kinds == ['done', 'done', 'attention', 'done', 'posted']
-        glyphs = [j.step_widget(n).circle.text() for n in j.step_names()]
-        assert glyphs == ["✓", "✓", "!", "✓", "✓"]
+        states = [j.step_widget(n).circle.kind for n in j.step_names()]
+        # The BBCode read hasn't returned (and finds nothing): its number. The mockup's post is stale.
+        assert states == ['done', 'done', 'attention', 'todo', 'attention']
+        glyphs = [j.step_widget(n).circle.glyph for n in j.step_names()]
+        assert glyphs == ["✓", "✓", "!", "4", "!"]
         colors = get_online_status_colors()
-        assert colors['online'].name() in j.step_widget("Images").circle.styleSheet()
-        assert colors['partial'].name() in j.step_widget("File hosts").circle.styleSheet()
+        assert j.step_widget("Images").circle.color().name() == colors['online'].name()
+        assert j.step_widget("File hosts").circle.color().name() == colors['partial'].name()
         j.shutdown()
 
-    @pytest.mark.parametrize("kind, number, glyph, token", [
-        ('todo', 3, "3", 'border.default'),
-        ('active', 2, "2", 'progress.uploading'),
-        ('posted', 5, "✓", 'accent.primary'),
-    ])
-    def test_circle_token_kinds(self, make_journey, kind, number, glyph, token):
-        from src.gui.theme_manager import get_color_token
-        step = make_journey().step_widget("Images")
-        step.set_circle(kind, number)
-        assert step.circle.text() == glyph
-        assert get_color_token(token).name() in step.circle.styleSheet()
-
-    def test_failed_circle_is_offline_red(self, make_journey):
-        from src.gui.theme_manager import get_online_status_colors
-        step = make_journey().step_widget("Images")
-        step.set_circle('failed', 1)
-        assert step.circle.text() == "!"
-        assert get_online_status_colors()['offline'].name() in step.circle.styleSheet()
-
-    def test_header_actions_sit_in_the_header(self, make_journey):
+    def test_buttons_sit_in_the_button_row(self, make_journey):
         from PyQt6.QtWidgets import QHBoxLayout
         j = make_journey()
         step = j.step_widget("Images")
-        assert isinstance(step.header_actions(), QHBoxLayout)
-        assert step.actions_host.isAncestorOf(j.folder_button)
-        assert step.actions_host.isAncestorOf(j.see_files_link)
+        assert isinstance(step.button_row, QHBoxLayout)
+        assert step.button_row.indexOf(j.folder_button) >= 0
 
 
-class TestImagesStepMockup:
-    def test_images_step_header_mockup(self, make_journey):
-        j = make_journey()
-        step = j.step_widget("Images")
-        assert step.title_label.text() == "Images"
-        assert step.summary.text() == "87 of 87 uploaded"
-        assert j.folder_button.text() == "📂"
-        assert j.folder_button.toolTip() == "Open folder"
-        assert j.folder_button.property('galleryStyle') == 'ic'
-        assert j.see_files_link.text() == "See files"
-        assert j.see_files_link.property('galleryStyle') == 'link'
-        assert labelled(step) == []  # nothing else when it's done
-        assert not j.images_bar.isVisibleTo(j)
-        assert not j.images_error.isVisibleTo(j)
-
-    def test_images_step_uploading(self, make_journey):
-        from src.utils.format_utils import format_binary_rate
-        it = make_item(status='uploading', uploaded_images=40, finished_time=None)
-        j = make_journey(it)
-        j.set_progress(41, 87, 6.1 * MIB)
-        step = j.step_widget("Images")
-        assert step.summary.text() == "41 of 87 uploaded · " + format_binary_rate(6.1 * 1024)
-        assert j.images_bar.isVisibleTo(j)
-        assert j.images_bar.value() == 47
-        assert j.images_bar.maximumHeight() == 5
-        assert step.circle_kind == 'active'
-
-    def test_images_step_uploading_without_a_speed(self, make_journey):
-        it = make_item(status='uploading', uploaded_images=40, finished_time=None)
-        j = make_journey(it)
-        j.set_progress(41, 87)
-        assert j.step_widget("Images").summary.text() == "41 of 87 uploaded"
-
+class TestImagesStepStates:
     def test_images_step_not_started(self, make_journey):
         j = make_journey(make_item(status='ready', uploaded_images=0))
-        assert j.step_widget("Images").summary.text() == "not started"
+        assert j.images_uploaded.text() == "0/87"
         start = j.step_button("Images", "Start")
-        assert start is not None and start.property('galleryStyle') == 'bPrimary'
-        assert j.step_widget("Images").circle_kind == 'todo'
-        assert j.step_widget("Images").circle.text() == "1"
+        assert start is not None and start.property('galleryStyle') is None  # the theme's own button
+        assert j.step_widget("Images").state == 'todo'
+        assert j.step_widget("Images").circle.glyph == "1"
 
-    @pytest.mark.parametrize("status, label", [('upload_failed', "Retry"), ('failed', "Retry"),
-                                               ('scan_failed', "Rescan")])
+    @pytest.mark.parametrize("status, label", [('upload_failed', "Retry Upload"), ('failed', "Retry Upload"),
+                                               ('scan_failed', "Rescan for New Images")])
     def test_images_step_failed(self, make_journey, status, label):
         it = make_item(status=status, uploaded_images=10, error_message="Connection reset by the server")
         j = make_journey(it)
         assert j.images_error.isVisibleTo(j)
-        assert j.images_error.value() == "Connection reset by the server"
-        assert j.images_error.property('statusColor') == 'offline'
-        button = j.step_button("Images", label)
-        assert button is not None and button.property('galleryStyle') == 'bPrimary'
+        assert j.images_error.value() == "Error: Connection reset by the server"
         assert labelled(j.step_widget("Images")) == [label]
-        assert j.step_widget("Images").circle_kind == 'failed'
+        assert j.step_widget("Images").state == 'failed'
+
+    def test_no_error_line_without_a_message(self, make_journey):
+        j = make_journey(make_item(status='upload_failed', uploaded_images=10, error_message=""))
+        assert not j.images_error.isVisibleTo(j)
 
 
 class TestImageHostRow:
@@ -1204,7 +1121,6 @@ class TestImageHostRow:
             ("↗", "Open gallery"), ("⧉", "Copy link"), ("⟳", "Check now")]
         assert row.labelled_buttons() == []
         assert not row.link_label.isVisibleTo(j)
-        assert j.step_widget("Image host").summary.text() == ""
         j.shutdown()
 
     def test_image_host_row_offline_and_unchecked(self, make_journey):
@@ -1229,7 +1145,7 @@ class TestImageHostRow:
     def test_image_host_circle_part_way(self, make_journey, status, kind):
         """Some images are up: in progress while uploading, not while the upload has stopped."""
         j = make_journey(make_item(status=status, uploaded_images=41, finished_time=None))
-        assert j.step_widget("Image host").circle_kind == kind
+        assert j.step_widget("Image host").state == kind
 
     def test_image_host_row_is_a_host_row(self, make_journey):
         """The Image host step reuses the file hosts' row: the same class, without the ⋯ menu."""
@@ -1256,7 +1172,7 @@ class TestHostRowLayout:
         assert (margins.top(), margins.bottom(), margins.left(), margins.right()) == (5, 5, 0, 0)
         assert row.logo_column.width() == 118
         assert row.progress_bar.isVisibleTo(j)
-        assert (row.progress_bar.width(), row.progress_bar.height()) == (230, 5)
+        assert type(row.progress_bar) is QProgressBar and row.progress_bar.width() == 230  # the theme's bar
 
     def test_host_row_text_never_wraps_per_word(self, make_journey, mw, qtbot):
         """The status and details wrap as one sentence across the text column, not a word a line.
@@ -1360,27 +1276,6 @@ class TestFixRound1:
                 text = f.read()
             assert (f'QTextEdit[journeyRole="status"] {{ color: $colors.{name}.text.secondary;' in text)
 
-    def test_bar_is_painted_with_round_ends(self, make_journey, mw, item, qtbot):
-        from PyQt6.QtGui import QColor, QImage
-        from src.gui.theme_manager import get_color_token
-        mw.add_worker('k2s', current_db_id=item.db_id)
-        j = make_journey(rows=[make_row('k2s', 'uploading', progress=(42, 100))])
-        j.resize(600, 900)
-        j.show()
-        qtbot.waitExposed(j)
-        bar = j.host_row('k2s').progress_bar
-        assert (bar.width(), bar.height()) == (230, 5) and bar.value() == 42
-        image = QImage(bar.size(), QImage.Format.Format_ARGB32)
-        image.fill(QColor('white'))
-        bar.render(image)
-        track, fill = get_color_token('border.light'), get_color_token('progress.uploading')
-        pixel = lambda x, y: image.pixelColor(x, y).name()  # noqa: E731
-        assert pixel(0, 0) not in (track.name(), fill.name())      # the left end is rounded
-        assert pixel(229, 0) not in (track.name(), fill.name())    # so is the right
-        assert pixel(50, 0) == fill.name() and pixel(200, 2) == track.name()
-        end = int(230 * 0.42)
-        assert pixel(end - 2, 2) == fill.name() and pixel(end + 1, 2) == track.name()  # a square leading edge
-
     def test_step_text_has_no_hidden_copies(self, make_journey):
         j = make_journey(rows=[make_row('filejoker', 'failed', error="Login captcha not answered",
                                         download_url='')])
@@ -1391,14 +1286,10 @@ class TestFixRound1:
         from src.gui.widgets.gallery_style import icon_button
         assert icon_button(glyph, "x").property('glyphNudge') == nudge
 
-    def test_image_host_arrow_is_nudged_but_not_the_forums(self, make_journey):
-        """The mockup sets the Image host's ↗ left of centre and 2 px up; the Forum's is centred across
-        and only 2 px up (Task 9 fix round 1: measured +15..+21 below the row line, Qt drew +17..+23)."""
-        j = make_journey(forum_posts=[dict(id=11, forum_fk=3, kind='thread', target_id='9', status='posted',
-                                           posted_url='https://forum.example/t/9', posted_ts=1_700_000_000,
-                                           last_error=None)])
+    def test_image_host_arrow_is_nudged(self, make_journey):
+        """The mockup sets the Image host's ↗ left of centre and 2 px up."""
+        j = make_journey()
         assert j.open_gallery_button.property('glyphNudge') == 'arrow'
-        assert j.forum_open_buttons()[0].property('glyphNudge') == 'arrowUp'
 
     def test_nudge_rules_exist_in_both_themes(self):
         for name in ('light.qss', 'dark.qss'):
@@ -1465,26 +1356,14 @@ def line_count(label):
 
 
 class TestFileHostsMockup:
-    def test_header_summary_mockup(self, qtbot, mw, checker, mockup, configured_hosts):
+    def test_send_link_sits_in_the_button_row(self, qtbot, mw, checker, mockup, configured_hosts):
         j = mockup_journey(qtbot, mw, checker, mockup)
-        assert j.step_widget("File hosts").summary.text() == (
-            "3 of 5 good · one archive, " + format_binary_size(int(398.1 * MIB), 1))
+        step = j.step_widget("File hosts")
+        assert not hasattr(step, 'summary')
         assert j.send_link.text() == "+ Send to another host"
         assert j.send_link.property('galleryStyle') == 'link'
-        assert j.step_widget("File hosts").actions_host.isAncestorOf(j.send_link)
+        assert step.button_row.indexOf(j.send_link) >= 0
         j.shutdown()
-
-    def test_header_summary_split_archive(self, make_journey):
-        size = 3 * 1024 * MIB
-        j = make_journey(rows=[make_row('rapidgator', 'online', file_size=size, part_count=3),
-                               make_row('k2s', 'failed', file_size=None)])
-        assert j.step_widget("File hosts").summary.text() == (
-            "1 of 2 good · 3 parts, " + format_binary_size(size, 1))
-
-    def test_header_summary_before_any_upload(self, make_journey):
-        j = make_journey(rows=[make_row('k2s', 'not_sent', sent_ts=None, checked_ts=None, download_url='',
-                                        file_size=None)])
-        assert j.step_widget("File hosts").summary.text() == "not sent yet"
 
     def test_row_texts_match_mockup(self, qtbot, mw, checker, mockup, configured_hosts):
         from src.utils.format_utils import format_binary_rate
@@ -1526,7 +1405,7 @@ class TestFileHostsMockup:
         assert go.status_label.value() == ("● Uploading 42% · 167.2 of 398.1 MiB · "
                                            + format_binary_rate(6.1 * 1024, 1)).replace(" ", " ")
         assert go.progress_bar.isVisibleTo(j) and go.progress_bar.value() == 42
-        assert (go.progress_bar.maximumWidth(), go.progress_bar.maximumHeight()) == (230, 5)
+        assert go.progress_bar.maximumWidth() == 230
         assert visible_tool_buttons(go, j) == [("✕", "Cancel this upload")]
         assert go.labelled_buttons() == []
 
@@ -1855,7 +1734,7 @@ class TestFileHostsCircle:
     def test_circle_counts_the_hosts_sent_to(self, make_journey, states, kind):
         rows = [make_row(f'host{i}', s, progress=(1, 2) if s == 'uploading' else None)
                 for i, s in enumerate(states)]
-        assert make_journey(rows=rows).step_widget("File hosts").circle_kind == kind
+        assert make_journey(rows=rows).step_widget("File hosts").state == kind
 
 
 class TestSwitchedOffTooltip:
@@ -1890,13 +1769,6 @@ FIVE_LINES = "\n".join([
 ])
 
 
-def header_widgets(step):
-    """The header's right-hand widgets, in order, that would show."""
-    layout = step.header_actions()
-    widgets = [layout.itemAt(i).widget() for i in range(layout.count())]
-    return [w for w in widgets if w is not None and not w.isHidden()]
-
-
 def theme_text(name):
     with open(os.path.join(THEMES, f'{name}.qss'), encoding='utf-8') as f:
         return f.read()
@@ -1909,28 +1781,7 @@ def forum_post(**kw):
     return values
 
 
-def step_body_top_gap(j):
-    """Pixels between the BBCode header's bottom and the box's top."""
-    from PyQt6.QtCore import QPoint
-    step = j.step_widget("BBCode")
-    header_bottom = step.actions_host.mapTo(step.card, QPoint(0, step.actions_host.height())).y()
-    return j.preview_label.mapTo(step.card, QPoint(0, 0)).y() - header_bottom
-
-
-class TestBBCodeMockup:
-    def test_bbcode_header_mockup(self, qtbot, mw, checker, mockup):
-        j = mockup_journey(qtbot, mw, checker, mockup)
-        step = j.step_widget("BBCode")
-        assert step.summary.text() == "built from the links above · template Default"
-        shown = header_widgets(step)
-        assert [w.text() for w in shown] == ["Copy", "↻", "⤢"]
-        assert shown[0] is j.bbcode_copy_button and shown[0].property('galleryStyle') == 'b'
-        assert [w.toolTip() for w in shown[1:]] == ["Regenerate", "Open full"]
-        assert [w.property('galleryStyle') for w in shown[1:]] == ['ic', 'ic']
-        # A header with buttons is the mockup's 24 px line box, as the Images header
-        assert step.actions_host.minimumHeight() == 24
-        j.shutdown()
-
+class TestBBCodePreview:
     def test_bbcode_box_three_lines_no_wrap(self, qtbot, mw, checker, item):
         from PyQt6.QtWidgets import QTextEdit
         with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
@@ -1946,89 +1797,30 @@ class TestBBCodeMockup:
         assert box.lineWrapMode() == QTextEdit.LineWrapMode.NoWrap
         assert box.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         assert box.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        assert box.property('journeyRole') == 'preview'
-        # Three lines of the mockup's 16 px (11 px x 1.45); the box clips the rest of each line
-        j.setStyleSheet('QTextEdit[journeyRole="preview"] { border: 1px solid #404040; padding: 4px 8px 8px; }')
+        assert box.property('plainLook') == 'false' and box.property('journeyRole') is None
         j.resize(400, 900)
         j.show()
         qtbot.waitExposed(j)
-        assert box.height() == 3 * 16 + 4 + 8 + 2 * 1  # the mockup's 62: 6 px above and below the lines
+        # As tall as its three lines (and the box's own border and padding), none of the other two
+        assert box.height() == int(box.document().size().height()) + (box.height() - box.contentsRect().height())
+        assert box.height() < 5 * box.fontMetrics().lineSpacing() + (box.height() - box.contentsRect().height())
         block = box.document().firstBlock()
         while block.isValid():
             assert block.layout().lineCount() == 1  # never wrapped
             block = block.next()
         assert box.minimumSizeHint().width() < 100  # a long line doesn't widen the window
-        assert step_body_top_gap(j) == 6  # the box's margin-top
         j.shutdown()
 
-    def test_bbcode_box_style_in_both_themes(self):
-        # Padding 6 x 8 in the mockup; Qt sets a fixed line's text at its foot, 2 px below where the
-        # browser centres it, so 2 px of the top padding go below the lines: the box and text land as the mockup's
+    def test_the_preview_has_no_rule_of_its_own_in_the_theme(self):
         for name in ('light', 'dark'):
-            assert (f'QTextEdit[journeyRole="preview"] {{ background-color: $colors.{name}.background.tertiary; '
-                    f'border: 1px solid $colors.{name}.border.light; border-radius: 4px; padding: 4px 8px 8px; '
-                    f'color: $colors.{name}.text.primary; font-family: Consolas; font-size: 8.25pt; }}'
-                    ) in theme_text(name)
-
-    def test_bbcode_header_boxes_are_the_mockups(self, qtbot, mw, checker, mockup):
-        """The mockup's .ic is 22 px plus a 1 px border each side (24 px). The header's glyphs are bold,
-        and bold ink sits 1 px left of the regular ink in its box, so the 22 px boxes go 1 px right of
-        centre: Copy | 4 | ↻ | 4 | ⤢, flush with the card's inner edge (measured, fix round 1)."""
-        j = mockup_journey(qtbot, mw, checker, mockup)
-        j.resize(666, 900)
-        j.show()
-        qtbot.waitExposed(j)
-        qtbot.wait(20)
-        copy, regen, full = j.bbcode_copy_button, j.regenerate_button, j.full_view_button
-        assert regen.geometry().left() - copy.geometry().right() - 1 == 4
-        assert full.geometry().left() - regen.geometry().right() - 1 == 4
-        host = j.step_widget("BBCode").actions_host
-        assert host.width() - full.geometry().right() - 1 == 0
-        assert copy.geometry().top() == 0  # the button at the top of the 24 px line box, as the host rows'
-        j.shutdown()
-
-    def test_bbcode_before_completion(self, make_journey):
-        it = make_item(status='uploading', finished_time=None)
-        j = make_journey(it)
-        step = j.step_widget("BBCode")
-        assert step.summary.text() == "made once the upload finishes"
-        assert not j.preview_label.isVisibleTo(step)
-        assert not step.body_host.isVisibleTo(step)  # no box, and no gap where it would be
-        assert header_widgets(step) == []
-        assert step.actions_host.minimumHeight() == 0  # a text-only header: 16 px, not 24
+            assert 'journeyRole="preview"' not in theme_text(name)
 
 
 class TestForumMockup:
-    def test_forum_row_mockup(self, qtbot, mw, checker, mockup):
-        from src.gui.theme_manager import get_color_token, get_online_status_colors
-        j = mockup_journey(qtbot, mw, checker, mockup)
-        step = j.step_widget("Forum")
-        rows = j.forum_rows()
-        assert len(rows) == 1
-        row = rows[0]
-        secondary = get_color_token('text.secondary').name()
-        partial = get_online_status_colors()['partial'].name()
-        assert row.text_label.text() == (
-            '<b>ExampleBoard › Galleries</b>'
-            f'<span style="color:{secondary}"> · posted 20 Nov 14:20</span>'
-            ' · '
-            f'<span style="color:{partial}">out of date</span>')
-        assert row.text_label.value() == "ExampleBoard › Galleries · posted 20 Nov 14:20 · out of date"
-        assert row.labelled_buttons() == ["Update post"]
-        assert row.update_button.property('galleryStyle') == 'b'
-        assert visible_tool_buttons(row, j) == [("↗", "Open the post")]
-        # The header: the title, no summary, and the link
-        assert step.summary.text() == ""
-        assert header_widgets(step) == [j.post_elsewhere_link]
-        assert j.post_elsewhere_link.text() == "+ Post somewhere else"
-        assert j.post_elsewhere_link.property('galleryStyle') == 'link'
-        # The host rows' line above
-        assert row.property('journeyRole') == 'postRow'
-        j.shutdown()
-
     def test_forum_row_actions(self, qtbot, mw, checker, mockup):
         j = mockup_journey(qtbot, mw, checker, mockup)
         row = j.forum_rows()[0]
+        assert row.status.text() == "Stale" and row.labelled_buttons() == ["Update Stale Post"]
         row.update_button.click()
         mw.update_forum_post_from_ui.assert_called_once_with(1)
         with patch.object(gallery_journey, 'QDesktopServices') as desktop:
@@ -2036,129 +1828,315 @@ class TestForumMockup:
         assert desktop.openUrl.call_args[0][0].toString() == 'https://forum.example.invalid/threads/1'
         j.shutdown()
 
-    def test_forum_row_divider_is_the_host_rows(self):
+    def test_the_step_and_row_rules_are_in_both_themes(self):
         for name in ('light', 'dark'):
-            assert ('QWidget#galleryJourney QFrame[journeyRole="hostRow"], '
-                    'QWidget#galleryJourney QFrame[journeyRole="postRow"] { background: transparent; '
-                    f'border: none; border-top: 1px solid $colors.{name}.border.light; }}') in theme_text(name)
-
-    def test_forum_row_layout(self, qtbot, mw, checker, mockup):
-        j = mockup_journey(qtbot, mw, checker, mockup)
-        j.resize(666, 900)
-        j.show()
-        qtbot.waitExposed(j)
-        qtbot.wait(20)
-        row = j.forum_rows()[0]
-        margins = row.layout().contentsMargins()
-        assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 5, 0, 5)
-        assert row.layout().spacing() == 10
-        assert row.actions.minimumHeight() == 24
-        # Update post | 3 | ↗ | 1: the 22 px ↗ centred in the mockup's 24 px .ic box
-        update, arrow = row.update_button.geometry(), row.open_button.geometry()
-        assert arrow.left() - update.right() - 1 == 3
-        assert row.actions.width() - arrow.right() - 1 == 1
-        assert update.top() == 0
-        j.shutdown()
-
-    def test_forum_row_with_only_post_has_no_icon_margin(self, make_journey):
-        j = make_journey(destinations=[{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9',
-                                        'kind': 'thread', 'target_name': 'Releases'}])
-        row = j.forum_rows()[0]
-        assert row.actions.layout().contentsMargins().right() == 0
-
-    def test_posted_post_has_no_update_and_no_out_of_date(self, make_journey):
-        j = make_journey(forum_posts=[forum_post()])
-        row = j.forum_rows()[0]
-        assert row.labelled_buttons() == []
-        assert "out of date" not in row.text_label.value()
-        assert visible_tool_buttons(row, j) == [("↗", "Open the post")]
-
-    def test_failed_post_says_failed_and_why(self, make_journey):
-        from src.gui.theme_manager import get_online_status_colors
-        j = make_journey(forum_posts=[forum_post(status='failed', posted_url=None, posted_ts=None,
-                                                 last_error="Login refused")])
-        row = j.forum_rows()[0]
-        offline = get_online_status_colors()['offline'].name()
-        assert f'<span style="color:{offline}">failed</span>' in row.text_label.text()
-        assert row.text_label.value().endswith(" · failed · Login refused")
-        assert visible_tool_buttons(row, j) == []
+            text = theme_text(name)
+            assert (f'QWidget#galleryJourney QFrame#journeyStepCard {{ border: 1px solid '
+                    f'$colors.{name}.border.light; }}') in text
+            assert (f'QWidget#galleryJourney QFrame#journeyRow {{ background: transparent; border: none; '
+                    f'border-top: 1px solid $colors.{name}.border.light; }}') in text
+            assert f'QFrame#journeyStepCard[focused="true"] {{ background-color: $colors.{name}.background.hover; }}' in text
 
     def test_forum_no_posts_row(self, make_journey, mw, item):
-        dest = [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
-                 'target_name': 'Releases'}]
-        j = make_journey(destinations=dest)
+        j = make_journey(destinations=_destinations())
         rows = j.forum_rows()
         assert len(rows) == 1
-        assert rows[0].text_label.value() == "Not posted · ExampleBoard › Releases"
-        assert rows[0].labelled_buttons() == ["Post"]
-        button = j.step_button("Forum", "Post")
-        assert button.property('galleryStyle') == 'b'
-        button.click()
+        assert rows[0].destination.value() == "ExampleBoard › Galleries"
+        assert rows[0].status.text() == "Not posted"
+        assert rows[0].labelled_buttons() == []
+        j.step_button("Forum", "Post to Forum…").click()
         mw.open_forum_composer.assert_called_once_with([item.db_id])
-        assert header_widgets(j.step_widget("Forum")) == []  # Post is the one way to post here
 
-    def test_forum_no_destination(self, make_journey):
-        j = make_journey()
-        assert j.forum_rows()[0].text_label.value() == (
-            "Not posted · no forum destination is set for this gallery's tab")
-
-    def test_forum_muted_text_follows_a_theme_switch(self, make_journey, qtbot):
-        j = make_journey(forum_posts=[forum_post()])
-        label = j.forum_rows()[0].text_label
-        for colour in ('#123456', '#654321'):  # one theme, then another: no refresh needed
-            j.setStyleSheet(f'QTextEdit[journeyRole="post"] {{ qproperty-mutedColor: {colour}; }}')
-            label.ensurePolished()
-            assert f'<span style="color:{colour}"> · posted ' in label.text()
-
-    def test_forum_muted_colour_rule_in_both_themes(self):
-        for name in ('light', 'dark'):
-            assert (f'QTextEdit[journeyRole="post"] {{ font-size: 8.5pt; '
-                    f'qproperty-mutedColor: $colors.{name}.text.secondary; }}') in theme_text(name)
-
-    def test_forum_status_colour_follows_at_the_next_refresh(self, make_journey, item):
+    def test_forum_error_colour_follows_at_the_next_refresh(self, make_journey, item):
         from PyQt6.QtGui import QColor
-        post = forum_post(status='stale')
+        post = forum_post(status='failed', last_error='HTTP 403')
         j = make_journey(forum_posts=[post])
         colours = {'online': QColor('#010101'), 'partial': QColor('#020202'), 'offline': QColor('#030303'),
                    'gray': QColor('#040404')}
         with patch.object(gallery_journey, 'get_online_status_colors', return_value=colours):
             j.refresh(item, make_snapshot(item, forum_posts=[post]))
-        assert '<span style="color:#020202">out of date</span>' in j.forum_rows()[0].text_label.text()
+        error = j.forum_rows()[0].error_text
+        assert '#030303' in error.styleSheet()
 
 
-class TestTask9FixRound1:
-    def test_header_buttons_are_bold_in_both_themes(self):
-        """Copy, ↻ and ⤢ sit in the mockup's bold h5 (theme-check's .b sets no weight), as the header links."""
-        for name in ('light', 'dark'):
-            assert ('QWidget#galleryJourney QWidget[journeyRole="headerActions"] QPushButton[galleryStyle="b"], '
-                    'QWidget#galleryJourney QWidget[journeyRole="headerActions"] QToolButton[galleryStyle="ic"] '
-                    '{ font-weight: bold; }') in theme_text(name)
+# ------------------------------------------------ the cleanup, task 6: the steps
 
-    def test_header_bold_outranks_the_buttons_normal_weight(self, make_journey, qtbot):
-        """The window's .b rule says font-weight: normal; the header's rule wins, and row buttons stay normal."""
-        from PyQt6.QtGui import QFont
-        j = make_journey(forum_posts=[forum_post(status='stale')])
-        j.setStyleSheet(
-            'QPushButton[galleryStyle="b"] { font-weight: normal; } '
-            'QToolButton[galleryStyle="ic"] { font-weight: normal; } '
-            'QWidget#galleryJourney QWidget[journeyRole="headerActions"] QPushButton[galleryStyle="b"], '
-            'QWidget#galleryJourney QWidget[journeyRole="headerActions"] QToolButton[galleryStyle="ic"] '
-            '{ font-weight: bold; }')
-        j.show()
-        qtbot.waitExposed(j)
+def _status_of(widget):
+    return widget.property('online-status')
+
+
+def _destinations():
+    return [{'forum_fk': 3, 'forum_name': 'ExampleBoard', 'target_id': '9', 'kind': 'thread',
+             'target_name': 'Galleries'}]
+
+
+class TestStepHeaderAndCircles:
+    def test_step_header_is_name_only(self, make_journey):
+        j = make_journey(rows=[make_row()], forum_posts=[forum_post()], destinations=_destinations())
+        for name in j.step_names():
+            step = j.step_widget(name)
+            assert not hasattr(step, 'summary')
+            assert step.header.count() == 1 and step.header.itemAt(0).widget() is step.title_label
+            assert step.title_label.text() == name
+            assert step.title_label.font().bold()
+
+    def test_circle_glyphs_and_colours(self, make_journey):
+        from src.gui.theme_manager import get_color_token, get_online_status_colors
+        from src.gui.widgets.gallery_widgets import StatusDot
+        step = make_journey().step_widget("Forum")
+        assert isinstance(step.circle, StatusDot)
+        colours = get_online_status_colors()
+        expected = {
+            gallery_journey.DONE: ("✓", colours['online']),
+            gallery_journey.FAILED: ("!", colours['offline']),
+            gallery_journey.ATTENTION: ("!", colours['partial']),
+            gallery_journey.ACTIVE: ("5", get_color_token('border.default')),
+            gallery_journey.TODO: ("5", get_color_token('border.default')),
+        }
+        for state, (glyph, colour) in expected.items():
+            step.set_state(state)
+            assert step.state == step.circle.kind == state
+            assert step.circle.glyph == glyph
+            assert step.circle.color().name() == colour.name(), state
+
+    def test_circle_colours_follow_theme_on_refresh(self, make_journey, item):
+        from src.gui.theme_manager import get_online_status_colors
+        j = make_journey()
+        step = j.step_widget("Images")
+        assert step.state == gallery_journey.DONE
+        for dark in (True, False):
+            with patch.object(gallery_journey.theme_manager, 'is_dark_mode', return_value=dark):
+                j.refresh(item, make_snapshot(item))
+            assert step.circle.color().name() == get_online_status_colors(dark)['online'].name()
+
+
+class TestImagesStepFields:
+    def test_images_failed(self, make_journey):
+        from src.gui.theme_manager import get_online_status_colors
+        it = make_item(status='upload_failed', total_images=111, uploaded_images=0,
+                       error_message='Connection reset')
+        j = make_journey(it)
+        step = j.step_widget("Images")
+        assert step.state == gallery_journey.FAILED
+        assert j.images_uploaded_label.text() == "Uploaded:"
+        assert j.images_uploaded.text() == "0/111"
+        assert j.images_error.isVisibleTo(j) and j.images_error.value() == "Error: Connection reset"
+        offline = get_online_status_colors()['offline']
+        assert offline.name() in j.images_error.styleSheet()
+        assert labelled(step) == ["Retry Upload"]
+        assert j.step_button("Images", "Start") is None
+
+    def test_images_uploading(self, make_journey):
+        from src.gui.table_row_manager import format_transfer_text
+        it = make_item(status='uploading', uploaded_images=41, finished_time=None)
+        it.current_kibps = 6246.0
+        j = make_journey(it)
+        step = j.step_widget("Images")
+        assert j.images_uploaded.text() == "41/87"
+        assert j.images_transfer_label.text() == "Transfer:"
+        assert j.images_transfer.text() == format_transfer_text(it) != ""
+        bar = j.images_bar
+        assert type(bar) is QProgressBar
+        assert bar.isVisibleTo(j) and bar.isTextVisible() and bar.value() == 47
+        assert step.state == gallery_journey.ACTIVE
+        j.set_progress(50, 87)
+        assert j.images_uploaded.text() == "50/87"
+        assert j.images_bar.value() == 57
+
+    def test_images_transfer_and_bar_only_while_uploading(self, make_journey):
+        j = make_journey()
+        assert not j.images_bar.isVisibleTo(j)
+        assert not j.images_transfer.isVisibleTo(j) and not j.images_transfer_label.isVisibleTo(j)
+        assert j.images_uploaded.text() == "87/87"
+
+    def test_images_buttons(self, make_journey):
+        j = make_journey(make_item(status='ready', uploaded_images=0))
+        assert labelled(j.step_widget("Images")) == ["Start"]
+        j2 = make_journey(make_item(status='scan_failed', uploaded_images=0))
+        assert labelled(j2.step_widget("Images")) == ["Rescan for New Images"]
+        for journey in (j, j2):
+            button = journey.folder_button
+            assert isinstance(button, QPushButton)
+            assert button.property('class') == 'icon-btn' and button.property('iconKey') == 'folder'
+            assert button.toolTip() == "Open Folder"
+            assert journey.step_widget("Images").button_row.indexOf(button) >= 0
+            assert journey.step_button("Images", "See files") is None
+            assert not hasattr(journey, 'see_files_link') and not hasattr(journey, 'show_files_requested')
+
+    def test_images_button_status_lines(self, make_journey, mw):
+        j = make_journey(make_item(status='upload_failed', uploaded_images=1))
+        j.step_button("Images", "Retry Upload").click()
+        mw.status.assert_called_with("Retry queued")
+        j = make_journey(make_item(status='scan_failed', uploaded_images=0))
+        j.step_button("Images", "Rescan for New Images").click()
+        mw.status.assert_called_with("Rescan started")
+        j = make_journey(make_item(status='ready', uploaded_images=0))
+        j.step_button("Images", "Start").click()
+        mw.status.assert_called_with("Upload started")
+
+    def test_a_refused_start_says_nothing(self, make_journey, mw):
+        j = make_journey(make_item(status='ready', uploaded_images=0))
+        j.set_start_guard(lambda: False)
+        j.step_button("Images", "Start").click()
+        mw.status.assert_not_called()
+
+
+class TestBBCodeStepLabelled:
+    def test_bbcode_buttons_labelled(self, make_journey, mw, item):
+        j = make_journey()
+        step = j.step_widget("BBCode")
+        assert labelled(step) == ["Copy BBCode", "Regenerate BBCode", "View BBCode"]
         for button in (j.bbcode_copy_button, j.regenerate_button, j.full_view_button):
-            assert button.font().weight() == QFont.Weight.Bold, button.text()
-        row = j.forum_rows()[0]
-        assert row.update_button.font().weight() == QFont.Weight.Normal
-        assert row.open_button.font().weight() == QFont.Weight.Normal
+            assert step.button_row.indexOf(button) >= 0
+        j.step_button("BBCode", "Copy BBCode").click()
+        mw.copy_bbcode_to_clipboard.assert_called_once_with(item.path)
+        mw.status.assert_called_with("BBCode copied")
+        j.step_button("BBCode", "Regenerate BBCode").click()
+        mw.regenerate_bbcode_for_gallery.assert_called_once_with(item.path)
+        mw.status.assert_called_with("Regenerating BBCode")
+        j.step_button("BBCode", "View BBCode").click()
+        mw.view_bbcode_files.assert_called_once_with(item.path)
 
-    def test_forum_arrow_up_rule_in_both_themes(self):
-        for name in ('light', 'dark'):
-            assert ('QDialog#galleryPropertiesWindow QToolButton[galleryStyle="ic"][glyphNudge="arrowUp"] '
-                    '{ padding: 0px 0px 4px 0px; }') in theme_text(name)
+    @pytest.mark.parametrize("text, state, glyph", [
+        ("[b]x[/b]", 'done', "✓"), ("", 'todo', "4")])
+    def test_bbcode_tick_when_text_resolves(self, qtbot, mw, checker, item, text, state, glyph):
+        with patch.object(gallery_journey, 'get_single_link_checker', return_value=checker), \
+                patch.object(gallery_journey, 'resolve_gallery_bbcode', return_value=(text, 'database')):
+            j = GalleryJourney(mw, item.path)
+            qtbot.addWidget(j)
+            j.refresh(item, make_snapshot(item))
+            assert j.step_state("BBCode") == gallery_journey.TODO  # the number, until the read returns
+            qtbot.waitUntil(lambda: bool(j.preview_label.value()), timeout=3000)
+            assert j.step_state("BBCode") == state
+            assert j.step_widget("BBCode").circle.glyph == glyph
+            j.shutdown()
 
-    def test_post_text_has_its_state_before_the_base_init(self):
-        """_render may run as soon as the widget exists: its colour and parts are set first."""
-        text = gallery_journey._PostText()
-        assert text.text() == "" and text.mutedColor.isValid()
-        text._render()  # no AttributeError
+    def test_bbcode_not_completed(self, make_journey):
+        j = make_journey(make_item(status='uploading', finished_time=None))
+        step = j.step_widget("BBCode")
+        assert step.state == gallery_journey.TODO
+        assert "Not made yet" in j.step_text("BBCode")
+        assert labelled(step) == []
+        assert not j.preview_label.isVisibleTo(j)
+
+    def test_preview_monospace_only_here(self, make_journey):
+        j = make_journey(rows=[make_row()], forum_posts=[forum_post()], destinations=_destinations())
+        j.show()
+        fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+        assert j.preview_label.font().family() == fixed
+        others = [w for w in j.findChildren(QWidget)
+                  if w is not j.preview_label and not j.preview_label.isAncestorOf(w)
+                  and w.font().family() == fixed]
+        assert others == []
+        assert j.preview_label.property('plainLook') == 'false'
+        assert gallery_journey._CodeText.__mro__[1] is gallery_journey.ValueText
+
+
+class TestForumColumns:
+    @staticmethod
+    def _all_states(make_journey):
+        posts = [
+            forum_post(id=1, status='posted'),
+            forum_post(id=2, status='stale', posted_url='https://forum.example/t/10'),
+            forum_post(id=3, status='failed', posted_url=None, last_error='HTTP 403'),
+            forum_post(id=4, status='queued', posted_url=None, posted_ts=None),
+            forum_post(id=5, status='posting', posted_url=None, posted_ts=None),
+        ]
+        return make_journey(forum_posts=posts, destinations=_destinations())
+
+    def test_forum_rows_columns(self, make_journey, mw):
+        from src.gui.table_row_manager import format_timestamp_for_display
+        j = self._all_states(make_journey)
+        assert j.forum_header() == ["Destination", "Status", "Posted", "Link"]
+        rows = j.forum_rows()
+        assert [r.status.text() for r in rows] == ["Posted", "Stale", "Failed", "Queued", "Posting"]
+        for row in rows:
+            assert row.destination.value() == "ExampleBoard › Galleries"
+        stamp = format_timestamp_for_display(1_700_000_000)
+        assert rows[0].posted.text() == stamp[0] and rows[0].posted.toolTip() == stamp[1]
+        assert rows[3].posted.text() == ""
+        assert rows[0].link.value() == 'https://forum.example/t/9'
+        assert rows[2].link.value() == ""
+        assert [_status_of(r.status) for r in rows] == ['online', 'partial', 'offline', None, None]
+        assert rows[2].error_text.value() == "Error: HTTP 403"
+        assert rows[2].error_text.isVisibleTo(j)
+        assert all(r.error_text is None or not r.error_text.isVisibleTo(j) for r in rows if r is not rows[2])
+        assert rows[1].labelled_buttons() == ["Update Stale Post"]
+        assert all(r.labelled_buttons() == [] for r in (rows[0], rows[2], rows[3], rows[4]))
+        rows[1].update_button.click()
+        mw.update_forum_post_from_ui.assert_called_once_with(2)
+        for row in (rows[0], rows[1]):
+            assert row.open_button.toolTip() == "Open Link"
+            assert row.open_button.property('iconKey') == 'open_in_new'
+        assert rows[2].open_button is None
+        assert j.step_state("Forum") == gallery_journey.FAILED
+
+    def test_forum_rows_are_column_rows(self, make_journey):
+        j = self._all_states(make_journey)
+        for row in j.forum_rows():
+            assert isinstance(row, gallery_journey._ColumnRow)
+            assert row.objectName() == 'journeyRow' and row.property('focused') == 'false'
+
+    def test_column_rows_line_up(self, qtbot):
+        a, b = gallery_journey._ColumnRow(), gallery_journey._ColumnRow()
+        assert gallery_journey.ROW_COLUMNS == {'name': 120, 'status': 100, 'sent': 105, 'checked': 105}
+        for row in (a, b):
+            qtbot.addWidget(row)
+            for column in ('name', 'status', 'sent', 'checked', 'link', 'actions'):
+                row.cell(column)
+            row.resize(700, 40)
+            row.show()
+        qtbot.wait(20)
+        for column, width in gallery_journey.ROW_COLUMNS.items():
+            assert a.cell(column).width() == width
+            assert a.cell(column).geometry().left() == b.cell(column).geometry().left()
+        assert a.cell('link').width() > 0
+
+    def test_forum_states(self, make_journey):
+        from src.gui.theme_manager import get_online_status_colors
+        done = make_journey(forum_posts=[forum_post(id=1), forum_post(id=2)], destinations=_destinations())
+        assert done.step_state("Forum") == gallery_journey.DONE
+        assert done.step_widget("Forum").circle.color().name() == get_online_status_colors()['online'].name()
+        stale = make_journey(forum_posts=[forum_post(id=1), forum_post(id=2, status='stale')])
+        assert stale.step_state("Forum") == gallery_journey.ATTENTION
+        none = make_journey(destinations=_destinations())
+        assert none.step_state("Forum") == gallery_journey.TODO
+        rows = none.forum_rows()
+        assert len(rows) == 1 and rows[0].status.text() == "Not posted"
+        assert rows[0].destination.value() == "ExampleBoard › Galleries"
+        active = make_journey(forum_posts=[forum_post(id=1), forum_post(id=2, status='queued')])
+        assert active.step_state("Forum") == gallery_journey.ACTIVE
+
+    def test_forum_no_destination(self, make_journey, mw, item):
+        j = make_journey()
+        assert "No destination set for this tab" in j.step_text("Forum")
+        button = j.step_button("Forum", "Post to Forum…")
+        assert button is not None and button.isEnabled()
+        button.click()
+        mw.open_forum_composer.assert_called_once_with([item.db_id])
+        before = make_journey(make_item(status='uploading', finished_time=None))
+        button = before.step_button("Forum", "Post to Forum…")
+        assert not button.isEnabled()
+        assert button.toolTip() == "Available once the upload has completed"
+
+    def test_post_to_forum_single_button(self, make_journey):
+        for kwargs in ({}, {'forum_posts': [forum_post()], 'destinations': _destinations()},
+                       {'forum_posts': [forum_post(status='stale')]}):
+            j = make_journey(**kwargs)
+            texts = [b.text() for b in j.step_widget("Forum").findChildren(QPushButton)]
+            assert texts.count("Post to Forum…") == 1
+            assert "Post" not in texts and "+ Post somewhere else" not in j.step_text("Forum")
+            assert j.step_widget("Forum").button_row.indexOf(j.post_to_forum_button) >= 0
+
+
+class TestWindowStillBuilds:
+    def test_window_still_builds(self, qtbot, mw, checker, mockup, configured_hosts):
+        j = mockup_journey(qtbot, mw, checker, mockup)
+        item, snapshot = mockup
+        j.refresh(item, snapshot)  # again: no error
+        assert j.host_ids()
+        for host_id in j.host_ids():
+            assert j.host_row(host_id).status_label.value().startswith("●")  # old-style rows until Task 7
+        assert j.send_link is not None
+        assert j.step_widget("File hosts").button_row.indexOf(j.send_link) >= 0
+        j.shutdown()

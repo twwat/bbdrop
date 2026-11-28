@@ -162,6 +162,15 @@ class TestStatusDot:
         grabbed = dot.grab().toImage()
         assert grabbed.pixelColor(4, 4).name() == colour.name()
 
+    def test_status_dot_keeps_its_glyph_kind_and_colour(self, qtbot):
+        dot = StatusDot(20)
+        qtbot.addWidget(dot)
+        assert dot.glyph == "" and dot.kind == "" and not dot.color().isValid()
+        dot.kind = 'done'
+        dot.set_glyph("✓")
+        dot.set_color(QColor('#206040'))
+        assert (dot.kind, dot.glyph, dot.color().name()) == ('done', "✓", '#206040')
+
     def test_set_color_repaints_in_the_new_colour(self, qtbot):
         dot = StatusDot(8)
         qtbot.addWidget(dot)

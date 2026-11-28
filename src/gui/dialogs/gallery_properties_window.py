@@ -208,7 +208,6 @@ class GalleryPropertiesWindow(QDialog):
         right_layout = QVBoxLayout(self.right_column)
         right_layout.setContentsMargins(0, 0, 0, 0)
         self.journey = GalleryJourney(self._mw, self.gallery_path)
-        self.journey.show_files_requested.connect(lambda: self.select_tab(TAB_FILES))
         self.journey.set_start_guard(self._settle_files_before_start)
         self.journey.set_scroll_area(self.body_scroll)
         self.journey.status_message.connect(self.show_status)
