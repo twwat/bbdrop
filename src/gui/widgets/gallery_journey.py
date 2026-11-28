@@ -14,17 +14,14 @@ BBCode preview on its own thread pool.
 ``run_fix`` is the one place an attention-bar fix becomes an action.
 """
 
-import html
 import os
 from typing import Callable, Dict, List, Optional
 
 from PyQt6.QtCore import QRect, Qt, QThreadPool, QTimer, QUrl, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import (
-    QColor, QDesktopServices, QFontDatabase, QPainter, QTextBlockFormat, QTextCursor,
-)
+from PyQt6.QtGui import QColor, QDesktopServices, QFontDatabase, QIcon, QPainter
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar,
-    QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from src.core.file_host_config import get_config_manager
@@ -32,23 +29,20 @@ from src.core.host_registry import get_display_name
 from src.gui.gallery_details.snapshot import (
     AttentionItem, GallerySnapshot, HostRow, IMAGE_NOT_CHECKED, IMAGE_OFFLINE,
     IMAGE_ONLINE, STATE_DONE_UNCHECKED, STATE_FAILED, STATE_NOT_SENT, STATE_OFFLINE,
-    STATE_ONLINE, STATE_PENDING, STATE_UPLOADING, image_online_states,
+    STATE_ONLINE, STATE_PENDING, STATE_UPLOADING, image_online_states, latest_image_upload_ts,
 )
 from src.gui.icon_manager import get_icon_manager
 from src.gui.single_link_check import (
     BUSY_TEXT, NO_IMX_LOGIN_TEXT, check_outcome_message, get_single_link_checker,
 )
 from src.gui.widgets.gallery_properties_panel import DASH
-from src.gui.widgets.gallery_style import (
-    GLYPH_NUDGE_PROPERTY, icon_button as glyph_button, link_label, styled_button,
-)
 from src.gui.widgets.gallery_widgets import StatusDot, ValueText, icon_button, repolish as _repolish
 from src.gui.table_row_manager import format_timestamp_for_display, format_transfer_text
 from src.gui import theme_manager
 from src.gui.theme_manager import get_color_token, get_online_status_colors
 from src.processing.tasks import BackgroundTask
 from src.utils.artifact_finder import resolve_gallery_bbcode
-from src.utils.format_utils import format_binary_rate, format_binary_size, format_day_time, format_time_ago
+from src.utils.format_utils import format_binary_rate, format_binary_size
 from src.utils.logger import log
 
 STEP_NAMES = ("Images", "Image host", "File hosts", "BBCode", "Forum")
@@ -72,15 +66,9 @@ CARD_GAP = 8           # .st margin-bottom
 CIRCLE_SIZE = 20
 # .n is left -26 px, top 8 px from the card's padding box, which starts inside its 1 px border
 CIRCLE_LEFT, CIRCLE_TOP = TIMELINE_INDENT + 1 - 26, 1 + 8
-LOGO_HEIGHT = 17
-LOGO_MAX_WIDTH = 110
-LOGO_COLUMN = 118
+HOST_ICON_SIZE = 16
 ROW_GAP = 10
 ROW_PADDING = 5
-ROW_LINE = 15            # the host row text's line box: Segoe UI 11.5 px at line-height normal
-ACTIONS_HEIGHT = 24      # buttons sit in a 24 px line box there (22 px .ic / .b on the text's baseline)
-BUTTON_GAP = 2           # the mockup's .b ends 4 px before the next .ic: 2 more than the icons' 2 px
-BAR_WIDTH, BAR_GAP = 230, 5
 FOCUS_MS = 1500
 BODY_GAP = 6             # between a step's title, its fields and its buttons
 FIELD_LABEL_WIDTH = 90   # the label column of a step's fields
@@ -91,10 +79,7 @@ _ACTIVE_STATUSES = ('uploading', 'queued', 'scanning', 'validating')
 _FAILED_STATUSES = ('failed', 'upload_failed', 'scan_failed')
 # Host states whose upload finished, so a link check makes sense
 _SENT_STATES = (STATE_ONLINE, STATE_OFFLINE, STATE_DONE_UNCHECKED)
-# Rows that show ⧉ beside ⋯ (the mockup's Online row; Sent is the same with no check yet).
-# An offline link is dead: its Copy link stays in the ⋯ menu.
-_COPY_STATES = (STATE_ONLINE, STATE_DONE_UNCHECKED)
-SEND_LINK_TEXT = "+ Send to another host"
+SEND_TO_HOST_TEXT = "Send to Another Host"   # the button reads this and ▾; the dialog is titled with it
 POST_TO_FORUM_TEXT = "Post to Forum…"
 POST_TO_FORUM_LOCKED_TIP = "Available once the upload has completed"
 NO_DESTINATION_TEXT = "No destination set for this tab"
@@ -149,9 +134,6 @@ def run_fix(main_window, item, snapshot_row_or_none: Optional[HostRow],
 
 # ------------------------------------------------------------------- helpers
 
-_STATUS_KEYS = ('online', 'partial', 'offline')
-
-
 class _Palette:
     """The theme's colours, read once per refresh: reading one asks the settings which theme is
     on, too slow for every row render and progress tick. A theme switch shows at the next refresh."""
@@ -164,15 +146,6 @@ class _Palette:
         return get_color_token(path, self.is_dark)
 
 
-def _bar() -> QProgressBar:
-    """The theme's progress bar (text off, 0 to 100), for the host rows until their rebuild."""
-    bar = QProgressBar()
-    bar.setRange(0, 100)
-    bar.setTextVisible(False)
-    bar.setMinimumWidth(1)  # its default minimum would widen a narrow column
-    return bar
-
-
 def _color_text(widget: QWidget, color: Optional[QColor]) -> None:
     """Colour a widget's text (or give the theme's own colour back with None).
 
@@ -181,6 +154,21 @@ def _color_text(widget: QWidget, color: Optional[QColor]) -> None:
     palette, so a theme switch shows at the next refresh.
     """
     widget.setStyleSheet(f"color: {color.name()};" if color is not None else "")
+
+
+def _paint_status(label: QLabel, health: Optional[str], palette: _Palette) -> None:
+    """A status word's colour: the app's ``online-status`` property (``online``, ``partial``,
+    ``offline``; None for the theme's own colour) and, from the palette, the colour itself (the app's
+    ``online-status`` rules aren't in the assembled theme). Call it again at each refresh."""
+    label.setProperty('online-status', health)
+    _color_text(label, palette.status[health] if health else None)
+
+
+def _show_time(label: QLabel, ts) -> None:
+    """A date in the app's format, with its seconds in the tooltip; blank when there is none."""
+    shown, tip = format_timestamp_for_display(ts)
+    label.setText(shown)
+    label.setToolTip(tip)
 
 
 def _error_line() -> ValueText:
@@ -224,54 +212,6 @@ def _field_value() -> QLabel:
     label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return label
-
-
-class _RowText(ValueText):
-    """A line of a host row: in the mockup's 15 px line box, wrapping anywhere, shrinking with its column."""
-
-    LINE = ROW_LINE
-
-    def __init__(self, role: str, parent=None):
-        super().__init__(parent)
-        self.setProperty('journeyRole', role)
-        self.setMinimumWidth(1)  # it wraps: a narrow column makes it taller, not the row wider
-        self.set_document_margin(0)
-
-    def set_value(self, text: str) -> None:
-        super().set_value(text)
-        self._apply_line_height()
-
-    def _apply_line_height(self) -> None:
-        # Fixed, as the browser's line box: Qt sets the text on the line's foot, so the shorter
-        # Segoe line moves up 1 px and the Consolas line down 2 px, where the mockup draws them
-        cursor = QTextCursor(self.document())
-        cursor.select(QTextCursor.SelectionType.Document)
-        block = QTextBlockFormat()
-        block.setLineHeight(self.LINE, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
-        cursor.mergeBlockFormat(block)
-        self._fit()
-
-
-class _SentenceText(_RowText):
-    """A host row's first line: the coloured status, then the details, wrapping as one sentence.
-
-    Rich text that wraps between words, and anywhere inside a word too long for the
-    line (an error can quote a URL). ``text()`` gives back the HTML it was given.
-    """
-
-    def __init__(self, role: str, parent=None):
-        super().__init__(role, parent)
-        self._html = ""
-
-    def text(self) -> str:
-        return self._html
-
-    def set_html(self, markup: str) -> None:
-        if markup != self._html:
-            self._html = markup
-            self.setHtml(markup)
-            self._value = self.toPlainText()  # value(): the plain sentence
-            self._apply_line_height()
 
 
 class _CodeText(ValueText):
@@ -376,11 +316,8 @@ class _PostRow(_ColumnRow):
         """The row's words. ``health`` is the status word's colour: 'online', 'partial', 'offline' or None."""
         self.destination.set_value(destination)
         self.status.setText(word)
-        self.status.setProperty('online-status', health)  # the app's name for it (labels.qss)
-        _color_text(self.status, palette.status[health] if health else None)
-        shown, tip = format_timestamp_for_display(posted_ts)
-        self.posted.setText(shown)
-        self.posted.setToolTip(tip)
+        _paint_status(self.status, health, palette)
+        _show_time(self.posted, posted_ts)
         self.link.set_value(url or "")
 
     def add_button(self, text: str) -> QPushButton:
@@ -413,104 +350,113 @@ def _header_row(*columns) -> _ColumnRow:
 
 # ----------------------------------------------------------------- host rows
 
-class _HostRow(QFrame):
-    """One host, as the mockup's .row: logo 118 | text | actions, 10 px apart, a line above.
+# A file host's status word and its colour (None: the theme's own); an uploading row adds its percentage
+_STATUS_WORDS = {
+    STATE_ONLINE: ("Online", 'online'),
+    STATE_OFFLINE: ("Offline", 'offline'),
+    STATE_FAILED: ("Failed", 'offline'),
+    STATE_UPLOADING: ("Uploading", 'partial'),
+    STATE_PENDING: ("Queued", None),
+    STATE_NOT_SENT: ("Not sent", None),
+    STATE_DONE_UNCHECKED: ("Sent", None),
+}
+CHECK_UNKNOWN_TIP = "The last check couldn't tell whether this link is online"
 
-    The text column holds the status and its details as one wrapping sentence, then the
-    link. A file host row has one labelled button and the ⋯ menu; the Image host step uses
-    the same row through ``set_image_host``, with ↗ ⧉ ⟳ and no menu.
+
+def _host_icon(host_id: str, image_host: bool) -> Optional[QIcon]:
+    """A host's small icon from the icon manager, or None when it has none (a file host with no
+    icon file gets the manager's ``action_view`` stand-in, which would only mislead)."""
+    icons = get_icon_manager()
+    if icons is None:
+        return None
+    if image_host:
+        icon = icons.get_image_host_icon(host_id)
+        return None if icon.isNull() else icon
+    icon = icons.get_file_host_icon(host_id)
+    return None if icon.cacheKey() == icons.get_icon('action_view').cacheKey() else icon
+
+
+class _HostRow(_ColumnRow):
+    """One host: Host | Status | Sent | Checked | Link, then the row's actions; an ``Error:`` line under it.
+
+    A file host's row shows the labelled button for its state (Upload, Retry, Reupload) or, while
+    it uploads, Cancel Upload; Copy Link whenever it has a link; and the More menu with the rest. The
+    Image host step uses the same row through ``set_image_host`` (Open Gallery Link, Copy Link, More).
+    An action is in the row or in its menu, never both.
     """
 
     action_requested = pyqtSignal(str, str)  # host_id, action
 
-    _MENU = (("Check now", 'check'), ("Reupload", 'upload'), ("Copy link", 'copy'),
-             ("Open link", 'open'), ("Show error", 'error'))
+    _MENU = (("Check Online Status", 'check'), ("Reupload", 'upload'), ("Open Link", 'open'))
+    _IMAGE_MENU = _MENU[:1]
 
-    def __init__(self, host_id: str, palette: _Palette, parent=None):
+    def __init__(self, host_id: str, palette: _Palette, image_host: bool = False, parent=None):
         super().__init__(parent)
         self.host_id = host_id
-        # The status colours: the journey's palette, set again at each refresh (not read at each render)
-        self.palette = palette
+        self.image_host = image_host
+        self.palette = palette  # the status colours: the journey's, set again at each refresh
         self.data: Optional[HostRow] = None
-        self._logo: Optional[QWidget] = None
-        self._logo_key = None
-        self._status = ("", 'secondary')  # (word, colour key)
-        self._parts: List[str] = []       # the details, joined by " · "
-        self._progress_text = ""
+        self.host_icon: Optional[QIcon] = None
         self._percent: Optional[int] = None  # while uploading with a known total
         self._live_progress = None  # (uploaded, total, speed) last reported live
-        self.setProperty('journeyRole', 'hostRow')
-        self.setProperty('hostState', STATE_NOT_SENT)
-        self.setProperty('focused', 'false')
 
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, ROW_PADDING, 0, ROW_PADDING)
-        row.setSpacing(ROW_GAP)
+        # Host: its icon (none when it has none) and its name
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(HOST_ICON_SIZE, HOST_ICON_SIZE)
+        self.icon_label.setVisible(False)
+        self.cell('name').layout().addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignTop)
+        self.name = ValueText()
+        self.name.set_document_margin(0)
+        self.name.setMinimumWidth(1)
+        self.add_to_cell('name', self.name)
 
-        self.logo_column = QWidget()
-        self.logo_column.setFixedWidth(LOGO_COLUMN)
-        self._logo_holder = QHBoxLayout(self.logo_column)
-        self._logo_holder.setContentsMargins(0, 0, 0, 0)
-        self._logo_holder.addStretch(1)
-        row.addWidget(self.logo_column)
+        # Status: the word, and the theme's bar under it while the host uploads
+        status_cell = QWidget()
+        column = QVBoxLayout(status_cell)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        self.status = QLabel()
+        column.addWidget(self.status)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setTextVisible(False)  # the percentage is in the status word
+        self.progress_bar.setMinimumWidth(1)  # its default minimum would widen the column
+        # The theme fills a bar's chunk only for one that has a status (progress.qss; custom_widgets sets it too)
+        self.progress_bar.setProperty('status', 'uploading')
+        self.progress_bar.setVisible(False)
+        column.addWidget(self.progress_bar)
+        self.add_to_cell('status', status_cell)
 
-        # The text, centred against the actions: the stretches share whatever height is left
-        text_column = QWidget()
-        lines = QVBoxLayout(text_column)
-        lines.setContentsMargins(0, 0, 0, 0)
-        lines.setSpacing(0)
-        lines.addStretch(1)
-        self.status_label = _SentenceText('status')
-        lines.addWidget(self.status_label)
-        self.link_label = _RowText('link')
-        lines.addWidget(self.link_label)
-        self._bar_box = QWidget()
-        bar_layout = QVBoxLayout(self._bar_box)
-        bar_layout.setContentsMargins(0, BAR_GAP, 0, 0)
-        self.progress_bar = _bar()
-        self.progress_bar.setMaximumWidth(BAR_WIDTH)
-        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        bar_layout.addWidget(self.progress_bar)
-        lines.addWidget(self._bar_box)
-        lines.addStretch(1)
-        row.addWidget(text_column, 1)
+        self.sent = QLabel()
+        self.add_to_cell('sent', self.sent)
+        self.checked = QLabel()
+        self.add_to_cell('checked', self.checked)
+        self.link = ValueText()
+        self.link.set_document_margin(0)
+        self.link.setMinimumWidth(1)
+        self.add_to_cell('link', self.link)
 
-        actions = QWidget()
-        buttons = QHBoxLayout(actions)
-        buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(2)  # .ic's margin-left
-        self.action_button = styled_button("", primary=True)
+        # Actions: the labelled button, then the icon buttons
+        self.action_button = QPushButton()
         self.action_button.clicked.connect(lambda: self._emit_action('upload'))
-        self.open_button = glyph_button("↗", "Open gallery")
-        self.open_button.setProperty(GLYPH_NUDGE_PROPERTY, 'arrow')  # the mockup's ↗ sits left of centre here
-        self.open_button.clicked.connect(lambda: self._emit_action('open'))
-        self.copy_button = glyph_button("⧉", "Copy link")
-        self.copy_button.clicked.connect(lambda: self._emit_action('copy'))
-        self.check_button = glyph_button("⟳", "Check now")
-        self.check_button.clicked.connect(lambda: self._emit_action('check'))
-        self.cancel_button = glyph_button("✕", "Cancel this upload")
+        self.cancel_button = icon_button('close', "Cancel Upload")
         self.cancel_button.clicked.connect(lambda: self._emit_action('cancel'))
-        self.more_button = glyph_button("⋯", "More")
-        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.open_button = icon_button('open_in_new', "Open Gallery Link")
+        self.open_button.clicked.connect(lambda: self._emit_action('open'))
+        self.copy_button = icon_button('copy', "Copy Link")
+        self.copy_button.clicked.connect(lambda: self._emit_action('copy'))
+        self.more_button = icon_button('more', "More")
+        self.more_button.clicked.connect(self._show_menu)
         self.menu = QMenu(self.more_button)
         self._actions = {}
-        for text, name in self._MENU:
+        for text, name in (self._IMAGE_MENU if image_host else self._MENU):
             act = self.menu.addAction(text)
             act.triggered.connect(lambda _=False, n=name: self._emit_action(n))
             self._actions[text] = act
-        self.more_button.setMenu(self.menu)
-        # The labelled button at the top of the 24 px line box, as the mockup's inline .b sits on its baseline
-        buttons.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignTop)
-        # Sized only while the button shows (a spacer takes no layout spacing of its own)
-        self._button_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
-        buttons.addItem(self._button_gap)
-        for button in (self.open_button, self.copy_button, self.check_button, self.cancel_button,
+        for button in (self.action_button, self.cancel_button, self.open_button, self.copy_button,
                        self.more_button):
-            buttons.addWidget(button)
-        self.open_button.hide()   # the Image host's own
-        self.check_button.hide()
-        actions.setMinimumHeight(ACTIONS_HEIGHT)
-        row.addWidget(actions, 0, Qt.AlignmentFlag.AlignVCenter)
+            button.setVisible(False)  # the first update shows what the host's state offers
+            self.add_to_cell('actions', button)
 
     # -- test and caller access
 
@@ -520,136 +466,101 @@ class _HostRow(QFrame):
     def button(self, text: str) -> Optional[QPushButton]:
         return self.action_button if self.action_button.text() == text else None
 
-    def labelled_buttons(self) -> List[str]:
-        return [b.text() for b in self.findChildren(QPushButton) if not b.isHidden()]
-
-    def progress_text(self) -> str:
-        return self._progress_text
-
     def _emit_action(self, name: str) -> None:
         self.action_requested.emit(self.host_id, name)
 
-    def set_focused(self, focused: bool) -> None:
-        self.setProperty('focused', 'true' if focused else 'false')
-        _repolish(self)
+    def _show_menu(self) -> None:
+        self.menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
 
     # -- state
 
-    def _set_logo(self, display_name: str, image_host: bool) -> None:
-        key = (self.host_id, image_host)
-        if self._logo_key == key:
-            return
-        if self._logo is not None:
-            self._logo.setParent(None)
-            self._logo.deleteLater()
-        icons = get_icon_manager()
-        logo = None
-        if icons is not None:
-            make = icons.make_image_host_logo_label if image_host else icons.make_file_host_logo_label
-            logo = make(self.host_id, LOGO_HEIGHT)
-        if logo is None:
-            logo = QLabel(display_name)
-            logo.setProperty('journeyRole', 'hostName')
-        else:
-            _fit_logo(logo)
-        logo.setToolTip(display_name)
-        self._logo = logo
-        self._logo_key = key
-        self._logo_holder.insertWidget(0, logo)
+    def _show_host(self, host_id: str, display_name: str) -> None:
+        """The host's icon (hidden when it has none) and name."""
+        self.host_id = host_id
+        self.host_icon = _host_icon(host_id, self.image_host)
+        if self.host_icon is not None:
+            self.icon_label.setPixmap(self.host_icon.pixmap(HOST_ICON_SIZE, HOST_ICON_SIZE))
+        self.icon_label.setVisible(self.host_icon is not None)
+        self.name.set_value(display_name)
 
-    def _render(self) -> None:
-        """The sentence: ``● word`` in its colour, then `` · details`` in text.secondary.
+    def _show_status(self, word: str, health: Optional[str], tip: str = "") -> None:
+        self.status.setText(word)
+        self.status.setToolTip(tip)
+        _paint_status(self.status, health, self.palette)
 
-        Only the online, partial and offline colours are written into the text (they exist only in
-        Python, and come from the journey's palette, so a theme switch reaches them at the next
-        refresh); the rest is the label's own colour, text.secondary from the theme QSS, so it
-        follows a theme switch at once.
-        """
-        word, key = self._status
-        parts = list(self._parts)
-        if self.data is not None and self.data.state == STATE_UPLOADING:
-            if self._percent is not None:
-                word = f"{word} {self._percent}%"  # "● Uploading 42%"
-            parts.append(self._progress_text)
-        details = "".join(f" · {part}" for part in parts if part)
-        status = f"● {html.escape(word)}"
-        if key in _STATUS_KEYS:
-            status = f'<span style="color:{self.palette.status[key].name()}">{status}</span>'
-        self.status_label.set_html(status + html.escape(details))
+    def _show_link(self, url: str, struck: bool) -> None:
+        self.link.set_value(url)
+        font = self.link.font()
+        font.setStrikeOut(struck)
+        self.link.setFont(font)
 
     def update_row(self, row: HostRow, *, running: bool, mine_uploading: bool, busy: bool,
                    switched_off: bool = False) -> None:
         self.data = row
         state = row.state
-        self._set_logo(row.display_name, image_host=False)
-        self.setProperty('hostState', state)
-        _repolish(self)
-        _repolish(self.link_label)  # its colour follows the row's state
+        self._show_host(row.host_id, row.display_name)
 
-        self._status = self._status_word(row)
-        self._parts = self._time_parts(row)
-        if state == STATE_FAILED and row.error:
-            self._parts.append(row.error)
-
-        label = _ROW_BUTTONS.get(state)
-        self.action_button.setVisible(label is not None)
-        self._set_button_gap(label is not None)
-        if label:
-            self.action_button.setText(label)
-
-        has_url = bool(row.download_url)
-        self.link_label.setVisible(has_url)
-        self.link_label.set_value(row.download_url)
-        font = self.link_label.font()
-        font.setStrikeOut(state == STATE_OFFLINE)
-        self.link_label.setFont(font)
-        self.copy_button.setVisible(has_url and state in _COPY_STATES)
+        # Sent and Checked: dates, or blank. A failed or unsent row was not sent; a sent row that no
+        # check has covered has no check date (but a check that couldn't tell does).
+        _show_time(self.sent, row.sent_ts if state in _SENT_STATES else None)
+        checked = state in (STATE_ONLINE, STATE_OFFLINE) or (state == STATE_DONE_UNCHECKED and row.check_unknown)
+        _show_time(self.checked, row.checked_ts if checked else None)
+        self._show_link(row.download_url, struck=state == STATE_OFFLINE)
 
         uploading = state == STATE_UPLOADING
-        self._bar_box.setVisible(uploading)
         if not uploading:
             self._live_progress = None
-            self._progress_text = ""
             self._percent = None
+            self.progress_bar.setToolTip("")
         elif self._live_progress is None:
             self._show_progress(*(row.progress or (0, 0)), None)
         # else: keep the live figures; a snapshot's bytes are older and carry no speed
-        self.cancel_button.setVisible(uploading)
+        self.progress_bar.setVisible(uploading)
+        self._show_state_word(state, row.check_unknown)
 
-        self._actions["Check now"].setVisible(state in _SENT_STATES)
+        self.set_error(row.error if state == STATE_FAILED else "", self.palette)
+        if self.error_text is not None:
+            self.error_text.setToolTip(
+                f"Failed at {format_timestamp_for_display(row.failed_ts)[1]}" if row.failed_ts else "")
+
+        label = _ROW_BUTTONS.get(state)
+        self.action_button.setVisible(label is not None)
+        if label:
+            self.action_button.setText(label)
+        self.cancel_button.setVisible(uploading)
+        has_url = bool(row.download_url)
+        self.copy_button.setVisible(has_url)
+        self._actions["Check Online Status"].setVisible(state in _SENT_STATES)
         self._actions["Reupload"].setVisible(state in (STATE_ONLINE, STATE_DONE_UNCHECKED))
-        self._actions["Copy link"].setVisible(has_url)
-        self._actions["Open link"].setVisible(has_url)
-        self._actions["Show error"].setVisible(bool(row.error))
+        self._actions["Open Link"].setVisible(has_url)
         self.more_button.setVisible(any(a.isVisible() for a in self._actions.values()))
-        self._render()
         self.apply_context(running, mine_uploading, busy, switched_off=switched_off)
 
-    def set_image_host(self, host_id: str, display_name: str, status: str, color_key: str,
-                       details: List[str], *, can_open: bool, can_check: bool) -> None:
-        """Show the gallery's image host: ``● <status>`` in ``color_key``, the details, and ↗ ⧉ ⟳.
+    def _show_state_word(self, state: str, check_unknown: bool) -> None:
+        word, health = _STATUS_WORDS.get(state, (state, None))
+        if state == STATE_UPLOADING and self._percent is not None:
+            word = f"{word} {self._percent}%"
+        tip = CHECK_UNKNOWN_TIP if state == STATE_DONE_UNCHECKED and check_unknown else ""
+        self._show_status(word, health, tip)
 
-        ↗ and ⧉ show when ``can_open`` (the gallery has a link), ⟳ when ``can_check``.
-        The row emits 'open', 'copy' and 'check'.
-        """
+    def set_image_host(self, host_id: str, display_name: str, word: str, health: Optional[str], *,
+                       sent_ts, checked_ts, url: str, can_check: bool) -> None:
+        """Show the gallery's image host: its status word, the dates and the gallery's link, with Open
+        Gallery Link and Copy Link when there is a link, and Check Online Status in More when it can run."""
         self.data = None
-        self.host_id = host_id
-        self._set_logo(display_name, image_host=True)
-        self._status = (status, color_key)
-        self._parts = list(details)
-        for widget in (self.link_label, self._bar_box, self.action_button, self.cancel_button,
-                       self.more_button):
-            widget.hide()
-        self._set_button_gap(False)
-        self.open_button.setVisible(can_open)
-        self.copy_button.setVisible(can_open)
-        self.check_button.setVisible(can_check)
-        self._render()
-
-    def _set_button_gap(self, shown: bool) -> None:
-        self._button_gap.changeSize(BUTTON_GAP if shown else 0, 0,
-                                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
-        self.action_button.parentWidget().layout().invalidate()
+        self._show_host(host_id, display_name)
+        self._show_status(word, health)
+        _show_time(self.sent, sent_ts)
+        _show_time(self.checked, checked_ts)
+        self._show_link(url, struck=False)
+        self.set_error("", self.palette)
+        self.progress_bar.setVisible(False)
+        self.action_button.setVisible(False)
+        self.cancel_button.setVisible(False)
+        self.open_button.setVisible(bool(url))
+        self.copy_button.setVisible(bool(url))
+        self._actions["Check Online Status"].setVisible(can_check)
+        self.more_button.setVisible(can_check)
 
     def apply_context(self, running: bool, mine_uploading: bool, busy: bool,
                       switched_off: bool = False) -> None:
@@ -665,95 +576,39 @@ class _HostRow(QFrame):
         if running:
             tip = ""
         elif switched_off:
-            tip = f"{name} is switched off: use “{SEND_LINK_TEXT}”"
+            tip = f"{name} is switched off: use “{SEND_TO_HOST_TEXT}”"
         else:
             tip = f"{name} isn't running"
         self.action_button.setToolTip(tip)
         can_cancel = running and mine_uploading
         self.cancel_button.setEnabled(can_cancel)
-        self.cancel_button.setToolTip(
-            "Cancel this upload" if can_cancel else f"{name} isn't uploading this gallery")
+        self.cancel_button.setToolTip("Cancel Upload" if can_cancel else f"{name} isn't uploading this gallery")
         self._actions["Reupload"].setEnabled(running)
-        check = self._actions["Check now"]
+        check = self._actions["Check Online Status"]
         check.setEnabled(not busy)
         check.setToolTip(BUSY_TOOLTIP if busy else "")
 
-    @staticmethod
-    def _status_word(row: HostRow):
-        """(word, colour key) for a file host's state."""
-        state = row.state
-        words = {
-            STATE_ONLINE: ("Online", 'online'),
-            STATE_OFFLINE: ("Offline", 'offline'),
-            STATE_FAILED: ("Failed", 'offline'),
-            STATE_UPLOADING: ("Uploading", 'partial'),
-            STATE_PENDING: ("Queued", 'secondary'),
-            STATE_NOT_SENT: ("Not sent", 'secondary'),
-            STATE_DONE_UNCHECKED: ("Sent", 'secondary'),  # the details say whether a check could tell
-        }
-        return words.get(state, (state, 'secondary'))
-
-    @staticmethod
-    def _time_parts(row: HostRow) -> List[str]:
-        """The details before the error or progress: absolute times as "20 Nov 14:09", checks as "2 h ago".
-
-        A failed row shows when the attempt failed, not when an earlier one was sent (the mockup's
-        "· 20 Nov 14:12 · <reason>").
-        """
-        state = row.state
-        if state == STATE_FAILED:
-            return [format_day_time(row.failed_ts)] if row.failed_ts else []
-        if state in (STATE_UPLOADING, STATE_PENDING, STATE_NOT_SENT):
-            return []  # the progress, or nothing: an earlier part's or upload's time would mislead
-        parts = []
-        if row.sent_ts:
-            parts.append(f"sent {format_day_time(row.sent_ts)}")
-        if state == STATE_ONLINE and row.checked_ts:
-            parts.append(f"checked {format_time_ago(row.checked_ts)}")
-        elif state == STATE_OFFLINE and row.checked_ts:
-            parts.append(f"found offline {format_day_time(row.checked_ts)}")
-        elif state == STATE_DONE_UNCHECKED and row.check_unknown and row.checked_ts:
-            parts.append(f"checked {format_time_ago(row.checked_ts)}, result unknown")
-        elif state == STATE_DONE_UNCHECKED:
-            parts.append("not checked yet")
-        return parts
+    def labelled_buttons(self) -> List[str]:
+        """The texts of the labelled buttons showing (the icon buttons have none)."""
+        return [b.text() for b in self.findChildren(QPushButton) if b.text() and not b.isHidden()]
 
     def set_progress(self, uploaded: int, total: int, speed_bps: float) -> None:
         if self.data is None or self.data.state != STATE_UPLOADING:
             return  # a late signal from an earlier upload must not colour the next one
         self._live_progress = (uploaded, total, speed_bps)
         self._show_progress(uploaded, total, speed_bps)
-        self._render()
+        self._show_state_word(STATE_UPLOADING, False)
 
     def _show_progress(self, uploaded: int, total: int, speed_bps: Optional[float]) -> None:
-        """The percent goes into the status word; the details read "167.2 of 398.1 MiB · 6.1 MiB/s"."""
+        """The share goes into the status word and the bar; the sizes and the speed into the bar's tooltip."""
         self._percent = max(0, min(100, round(uploaded * 100 / total))) if total else None
         self.progress_bar.setValue(self._percent or 0)
-        parts = [_sizes_of(uploaded, total)] if total else []
-        if speed_bps:
-            parts.append(format_binary_rate(speed_bps / 1024, 1))
-        self._progress_text = " · ".join(parts)
-
-
-def _sizes_of(done: int, total: int) -> str:
-    """"167.2 of 398.1 MiB": the unit once when both sizes share it, else "512.0 KiB of 2.0 GiB" (R4)."""
-    first, second = format_binary_size(done, 1), format_binary_size(total, 1)
-    number, _, unit = first.partition("\u00a0")
-    if unit and second.endswith("\u00a0" + unit):
-        first = number
-    return f"{first} of {second}"
-
-
-def _fit_logo(logo: QLabel) -> None:
-    """At most LOGO_MAX_WIDTH wide (the mockup's max-width: 110px, object-fit: contain)."""
-    pixmap = logo.pixmap()
-    if pixmap is not None and not pixmap.isNull():
-        if pixmap.deviceIndependentSize().width() > LOGO_MAX_WIDTH:
-            ratio = pixmap.devicePixelRatio()
-            logo.setPixmap(pixmap.scaled(
-                int(LOGO_MAX_WIDTH * ratio), int(LOGO_HEIGHT * ratio),
-                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-    logo.setMaximumWidth(LOGO_MAX_WIDTH)
+        tip = ""
+        if total:
+            tip = f"{format_binary_size(uploaded, 2)} of {format_binary_size(total, 2)}"
+            if speed_bps:
+                tip += f" at {format_binary_rate(speed_bps / 1024, 2)}"
+        self.progress_bar.setToolTip(tip)
 
 
 # --------------------------------------------------------------------- steps
@@ -978,25 +833,41 @@ class GalleryJourney(QWidget):
         for button in (self.start_button, self.retry_button, self.rescan_button, self.folder_button):
             step.add_button(button)
 
+    @staticmethod
+    def _host_header() -> _ColumnRow:
+        return _header_row(('name', "Host", 1), ('status', "Status", 1), ('sent', "Sent", 1),
+                           ('checked', "Checked", 1), ('link', "Link", 1))
+
     def _build_image_host_step(self, step: _Step) -> None:
-        # The file hosts' row, with the Image host's ↗ ⧉ ⟳ (set_image_host)
-        self.image_host_row = _HostRow('imx', self._palette)
+        # The host rows' columns, then the one row (set_image_host)
+        self._image_host_header = self._host_header()
+        step.body.addWidget(self._image_host_header)
+        self.image_host_row = _HostRow('imx', self._palette, image_host=True)
         self.image_host_row.action_requested.connect(self._on_image_host_action)
         step.body.addWidget(self.image_host_row)
         self.open_gallery_button = self.image_host_row.open_button
         self.copy_gallery_button = self.image_host_row.copy_button
-        self.image_check_button = self.image_host_row.check_button
 
     def _build_file_hosts_step(self, step: _Step) -> None:
-        # "+ Send to another host": the hosts switched off in Settings (every switched-on host has a row)
-        self.send_link = link_label(SEND_LINK_TEXT)
-        self.send_link.setToolTip("Switch on a host and upload this gallery to it")
-        self.send_link.linkActivated.connect(lambda _text: self._show_send_menu())
-        self.send_link.setVisible(False)
-        step.add_button(self.send_link)
+        # Fields above the rows: what was sent, when something was
+        grid = _fields_grid()
+        self.archive_size = _field_value()
+        self.archive_size_label = _add_field(grid, "Archive size:", self.archive_size)
+        self.parts = _field_value()
+        self.parts_label = _add_field(grid, "Parts:", self.parts)
+        step.body.addLayout(grid)
+        self._file_hosts_header = self._host_header()
+        step.body.addWidget(self._file_hosts_header)
         self._hosts_layout = QVBoxLayout()
         self._hosts_layout.setSpacing(0)  # each row draws its own line above
         step.body.addLayout(self._hosts_layout)
+
+        # The hosts switched off in Settings (every switched-on host has a row)
+        self.send_button = QPushButton(f"{SEND_TO_HOST_TEXT} ▾")
+        self.send_button.setToolTip("Switch on a host and upload this gallery to it")
+        self.send_button.clicked.connect(self._show_send_menu)
+        self.send_button.setVisible(False)
+        step.add_button(self.send_button)
 
     def _build_bbcode_step(self, step: _Step) -> None:
         self.bbcode_note = QLabel(BBCODE_NOT_MADE_TEXT)  # until the upload has completed
@@ -1049,7 +920,12 @@ class GalleryJourney(QWidget):
     def host_ids(self) -> List[str]:
         return list(self._rows)
 
-    def forum_open_buttons(self) -> List[QToolButton]:
+    def host_header(self, step_name: str = "File hosts") -> List[str]:
+        """A host step's column names, left to right."""
+        header = self._image_host_header if step_name == "Image host" else self._file_hosts_header
+        return [label.text() for label in header.findChildren(QLabel)]
+
+    def forum_open_buttons(self) -> List[QPushButton]:
         return list(self._forum_open_buttons)
 
     def forum_rows(self) -> List[_PostRow]:
@@ -1194,53 +1070,52 @@ class GalleryJourney(QWidget):
         step = self._steps["Image host"]
         host_id = item.image_host_id or 'imx'
         status = item.status
-        has_images = (item.uploaded_images or 0) > 0 or status == 'completed'
-        states = image_online_states(snapshot.images, snapshot.image_scan, item.finished_time)
-        counts = {k: sum(1 for s in states.values() if s == k)
-                  for k in (IMAGE_ONLINE, IMAGE_OFFLINE, IMAGE_NOT_CHECKED)}
+        total = item.total_images or 0
+        uploaded = item.uploaded_images or 0
+        scan_ts = None  # Checked: only once the scan covers some of the images
 
-        details = [f"gallery {item.gallery_id}"] if item.gallery_id else []
-        if not has_images:
-            word, key = "not uploaded yet", 'secondary'
-            state = ACTIVE if status in _ACTIVE_STATUSES else TODO
-        else:
-            n = len(states) or (item.uploaded_images or 0)
-            checked = counts[IMAGE_ONLINE] + counts[IMAGE_OFFLINE]
-            if checked == 0:
-                word, key = "not checked", 'secondary'
+        if status == 'completed':
+            states = image_online_states(snapshot.images, snapshot.image_scan, item.finished_time)
+            counts = {k: sum(1 for s in states.values() if s == k)
+                      for k in (IMAGE_ONLINE, IMAGE_OFFLINE, IMAGE_NOT_CHECKED)}
+            # Of the images the gallery has: one the snapshot doesn't list can't be called online
+            n = max(len(states), uploaded)
+            if counts[IMAGE_OFFLINE]:
+                word, health, state = f"{counts[IMAGE_OFFLINE]}/{n} offline", 'offline', ATTENTION
+            elif counts[IMAGE_ONLINE]:
+                every = counts[IMAGE_ONLINE] == n
+                word, health = f"{counts[IMAGE_ONLINE]}/{n} online", 'online' if every else 'partial'
+                state = DONE if every else TODO  # ✓ only when every image is online
             else:
-                if counts[IMAGE_OFFLINE]:
-                    word, key = f"{counts[IMAGE_OFFLINE]}/{n} offline", 'offline'
-                else:
-                    word, key = f"{counts[IMAGE_ONLINE]}/{n} online", 'online'
+                word, health, state = "Not checked", None, TODO
+            if counts[IMAGE_ONLINE] or counts[IMAGE_OFFLINE]:
                 scan_ts = (snapshot.image_scan or {}).get('checked_ts')
-                if scan_ts:
-                    details.append(f"checked {format_time_ago(scan_ts)}")
-                if counts[IMAGE_NOT_CHECKED]:
-                    details.append(f"{counts[IMAGE_NOT_CHECKED]} not checked")
-            if status == 'completed':
-                state = ATTENTION if counts[IMAGE_OFFLINE] else DONE
+        else:
+            health = None
+            state = ACTIVE if status in _ACTIVE_STATUSES else TODO
+            if total and (uploaded or status == 'uploading' or status in _FAILED_STATUSES):
+                word = f"{uploaded}/{total} uploaded"
             else:
-                # Still uploading, or stopped part way (failed, paused): not in progress then
-                state = ACTIVE if status in _ACTIVE_STATUSES else TODO
+                word = "Not uploaded"
         step.set_state(state)
+        has_images = uploaded > 0 or status == 'completed'
         self.image_host_row.set_image_host(
-            host_id, get_display_name(host_id), word, key, details,
-            can_open=status == 'completed' and bool(item.gallery_url), can_check=has_images)
+            host_id, get_display_name(host_id), word, health,
+            sent_ts=latest_image_upload_ts(snapshot.images), checked_ts=scan_ts,
+            url=item.gallery_url or "", can_check=has_images)
         self._apply_enablement()
 
     def _on_image_host_action(self, _host_id: str, action: str) -> None:
         if action == 'open':
             self._delegate('open_gallery_links_via_menu')
         elif action == 'copy':
-            self._copy_gallery_link()
+            self._copy_link(self._item.gallery_url if self._item is not None else "")
         elif action == 'check':
             self._check_images()
 
-    def _copy_gallery_link(self) -> None:
-        # The menu only has "Open Gallery Link"; copying is the same URL on the clipboard.
-        if self._item is not None:
-            QApplication.clipboard().setText(self._item.gallery_url)
+    def _copy_link(self, url: str) -> None:
+        QApplication.clipboard().setText(url)
+        self._show_status("Link copied")
 
     # ----------------------------------------------------------- File hosts
 
@@ -1277,15 +1152,28 @@ class GalleryJourney(QWidget):
             row.update_row(data, running=running, mine_uploading=mine, busy=busy,
                            switched_off=self._switched_off(data.host_id))
 
-        self.send_link.setVisible(_get_manager(self._mw) is not None and bool(self.send_to_another_host_hosts()))
+        self.send_button.setVisible(_get_manager(self._mw) is not None and bool(self.send_to_another_host_hosts()))
 
-        # A host never sent to doesn't hold the step back: every enabled host has a row (as "good of sent")
-        states = {r.state for r in rows} - {STATE_NOT_SENT}
-        if states & {STATE_OFFLINE, STATE_FAILED}:
+        # What was sent: the largest archive and the most parts any host got; nothing to say before a send
+        sent = [r for r in rows if r.state != STATE_NOT_SENT]
+        sizes = [r.file_size for r in sent if r.file_size is not None]
+        self.archive_size.setText(format_binary_size(max(sizes), 2) if sizes else "")
+        self.parts.setText(str(max(r.part_count for r in sent)) if sent else "")
+        for widget in (self.archive_size_label, self.archive_size):
+            widget.setVisible(bool(sizes))
+        for widget in (self.parts_label, self.parts):
+            widget.setVisible(bool(sent))
+
+        # ✓ only when every host that was sent to has been checked online; a host never sent to
+        # doesn't hold the step back (every enabled host has a row)
+        states = {r.state for r in sent}
+        if STATE_FAILED in states:
+            state = FAILED
+        elif STATE_OFFLINE in states:
             state = ATTENTION
         elif states & {STATE_UPLOADING, STATE_PENDING}:
             state = ACTIVE
-        elif states and states <= {STATE_ONLINE, STATE_DONE_UNCHECKED}:
+        elif states == {STATE_ONLINE}:
             state = DONE
         else:
             state = TODO
@@ -1325,7 +1213,7 @@ class GalleryJourney(QWidget):
     def _show_send_menu(self) -> None:
         if self._item is None:
             return
-        link = self.send_link
+        link = self.send_button
         menu = self.send_menu()
         menu.exec(link.mapToGlobal(link.rect().bottomLeft()))
         menu.deleteLater()  # a new one each time: the switched-off hosts may have changed
@@ -1338,7 +1226,7 @@ class GalleryJourney(QWidget):
             return
         name = get_display_name(host_id)
         answer = QMessageBox.question(
-            self, "Send to another host", f"Switch on {name} and upload this gallery to it?",
+            self, SEND_TO_HOST_TEXT, f"Switch on {name} and upload this gallery to it?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer == QMessageBox.StandardButton.Yes:
             self._mw.file_host_controller.send_after_spinup(item.path, host_id)
@@ -1353,8 +1241,8 @@ class GalleryJourney(QWidget):
             # quiet: the row flips to Pending, so the modal "Upload Queued" box adds nothing here
             queued = self._mw.file_host_controller._queue_file_host_upload(
                 item.path, host_id, data.display_name, quiet=True)
-            self._show_status(f"Queued upload to {data.display_name}." if queued
-                              else f"Couldn't queue an upload to {data.display_name}.")
+            self._show_status(f"Queued upload to {data.display_name}" if queued
+                              else f"Couldn't queue an upload to {data.display_name}")
         elif action == 'cancel':
             worker = _get_worker(self._mw, host_id)
             if worker is not None and worker.current_db_id == item.db_id:
@@ -1362,19 +1250,11 @@ class GalleryJourney(QWidget):
         elif action == 'check':
             self._check('file', host_id, data.display_name)
         elif action == 'copy':
-            QApplication.clipboard().setText(data.download_url)
+            self._copy_link(data.download_url)
         elif action == 'open':
-            first = data.download_url.split("\n")[0].strip()
+            first = data.download_url.splitlines()[0].strip() if data.download_url else ""
             if first:
                 QDesktopServices.openUrl(QUrl(first))
-        elif action == 'error':
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle(f"{data.display_name} upload error")
-            box.setText(data.error)
-            box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            box.open()
 
     # ---------------------------------------------------------- link checks
 
@@ -1436,13 +1316,9 @@ class GalleryJourney(QWidget):
 
         host_id = item.image_host_id or 'imx'
         can = self._checker.can_check_image(host_id)
-        self.image_check_button.setEnabled(can and not busy)
-        if busy:
-            self.image_check_button.setToolTip(BUSY_TOOLTIP)
-        elif not can:
-            self.image_check_button.setToolTip(NO_IMX_LOGIN_TOOLTIP)
-        else:
-            self.image_check_button.setToolTip("Check now")
+        check = self.image_host_row.action("Check Online Status")
+        check.setEnabled(can and not busy)
+        check.setToolTip(BUSY_TOOLTIP if busy else "" if can else NO_IMX_LOGIN_TOOLTIP)
 
     # --------------------------------------------------------------- BBCode
 

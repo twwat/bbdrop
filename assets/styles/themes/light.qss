@@ -307,7 +307,7 @@ QWidget#galleryAttentionBar[severity="failure"] { border-bottom: 1px solid $colo
 
 /* Gallery Properties window: Overview right column, the journey. The timeline's line is painted by the
    journey in lineColor; the circles and the status words take their colours from Python, and the text is
-   the theme's own size (the headings are bold from Python). The host rows' own rules follow. */
+   the theme's own size (the headings are bold from Python). */
 QWidget#galleryJourney { qproperty-lineColor: $colors.light.border.light; }
 /* The steps: a bordered card (no radius; the hover background while it is the one a link points at), and the rows of a step's table: a divider above each, none above the header row */
 QWidget#galleryJourney QFrame#journeyStepCard { border: 1px solid $colors.light.border.light; }
@@ -315,12 +315,6 @@ QWidget#galleryJourney QFrame#journeyStepCard[focused="true"] { background-color
 QWidget#galleryJourney QFrame#journeyRow { background: transparent; border: none; border-top: 1px solid $colors.light.border.light; }
 QWidget#galleryJourney QFrame#journeyRow[rowHeader="true"] { border-top: none; }
 QWidget#galleryJourney QFrame#journeyRow[focused="true"] { background-color: $colors.light.background.hover; }
-QWidget#galleryJourney QTextEdit[journeyRole] { background: transparent; border: none; padding: 0px; color: $colors.light.text.primary; }
-QWidget#galleryJourney QTextEdit[journeyRole="status"] { color: $colors.light.text.secondary; font-size: 8.5pt; }
-QWidget#galleryJourney QTextEdit[journeyRole="link"] { color: $colors.light.accent.primary; font-family: Consolas; font-size: 8.25pt; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][hostState="offline"] QTextEdit[journeyRole="link"] { color: $colors.light.text.muted; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"] { background: transparent; border: none; border-top: 1px solid $colors.light.border.light; }
-QWidget#galleryJourney QFrame[journeyRole="hostRow"][focused="true"] { background-color: $colors.light.background.hover; }
 
 /* Gallery Properties window: Files tab (layout-v3.html's Files tab, in the theme's colours). The toolbar strip
    (--code, a border.light line under it), the list (rows on table.background, border.light dividers, table.header

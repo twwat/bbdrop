@@ -99,6 +99,50 @@ class TestFileHostLogoLabel:
                 f'image-position: left; }}' in qss)
         assert (project_root / "assets" / "hosts" / "logo" / f"filejoker-{theme}.png").exists()
 
+    def test_the_themed_label_has_a_size_but_draws_only_through_the_assets_search_path(
+            self, icon_manager, app_stylesheet, project_root, qtbot, tmp_path):
+        """Why FileJoker's logo could draw nothing (gallery window cleanup, task 7).
+
+        The label has no pixmap (the theme's ``image:`` rule draws it), but it isn't 0 x 0: the
+        icon manager gives it the logo's width at the asked height as its minimum size. What it
+        draws comes only from the ``assets:`` search path that BBDropGUI registers at start-up: in a
+        process without it the same label is an empty box of that size.
+        """
+        from PyQt6.QtCore import QDir
+        from PyQt6.QtWidgets import QHBoxLayout, QWidget
+        logo = project_root / "assets" / "hosts" / "logo" / "filejoker-light.png"
+        for name in ("without.png", "with.png"):  # Qt remembers an image by its URL, so one file for each run
+            (tmp_path / name).write_bytes(logo.read_bytes())
+        saved = QDir.searchPaths("assets")
+
+        def ink(search_paths, image):
+            QDir.setSearchPaths("assets", search_paths)
+            app_stylesheet(f'QLabel[hostLogo="filejoker"] {{ image: url(assets:{image}); image-position: left; }}')
+            label = icon_manager.make_file_host_logo_label("filejoker", 17)
+            box = QWidget()
+            qtbot.addWidget(box)
+            box.resize(200, 40)
+            row = QHBoxLayout(box)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(label)
+            row.addStretch(1)
+            box.show()
+            qtbot.waitExposed(box)
+            picture = box.grab().toImage()
+            background = picture.pixelColor(150, 20)
+            drawn = sum(1 for x in range(label.width()) for y in range(label.height())
+                        if picture.pixelColor(x, y) != background)
+            return (label.width(), label.height()), drawn
+
+        try:
+            _, without_path = ink([], "without.png")
+            size, with_path = ink([str(tmp_path)], "with.png")
+        finally:
+            QDir.setSearchPaths("assets", saved)
+
+        assert size == (71, 17)  # 419 x 100 at 17 px tall: not 0 x 0
+        assert with_path > 0
+        assert without_path == 0
 
 @pytest.mark.unit
 class TestScaleLogoToHeight:

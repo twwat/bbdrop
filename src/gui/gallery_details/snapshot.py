@@ -35,8 +35,6 @@ IMAGE_ONLINE = 'online'
 IMAGE_OFFLINE = 'offline'
 IMAGE_NOT_CHECKED = 'not_checked'
 
-_NOT_GOOD_STATES = (STATE_OFFLINE, STATE_FAILED, STATE_NOT_SENT)
-
 _GALLERY_FAILED_LABELS = {
     'upload_failed': 'Retry Upload',
     'failed': 'Retry Upload',
@@ -276,16 +274,6 @@ def build_host_rows(
         ))
     rows.sort(key=lambda r: r.host_id.lower())
     return rows
-
-
-def good_host_count(rows: List[HostRow]) -> int:
-    """File hosts that are neither offline, failed nor unsent."""
-    return sum(1 for r in rows if r.state not in _NOT_GOOD_STATES)
-
-
-def sent_host_count(rows: List[HostRow]) -> int:
-    """File hosts the gallery has been sent to, or is being sent to."""
-    return sum(1 for r in rows if r.state != STATE_NOT_SENT)
 
 
 def latest_image_upload_ts(images: List[Tuple[str, Dict[str, Any]]]) -> Optional[int]:

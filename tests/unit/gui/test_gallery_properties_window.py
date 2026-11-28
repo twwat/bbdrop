@@ -1107,6 +1107,35 @@ class TestWindow:
         assert [window.journey.step_widget(n).title for n in window.journey.step_names()] == [
             "Images", "Image host", "File hosts", "BBCode", "Forum"]
 
+    def test_row_actions_inside_card_at_default_size(self, qtbot, env, tmp_path):
+        """At the window's default size every host row's last action sits inside its card, and the body
+        doesn't scroll sideways, though one row's link and another's error are 300 characters with no spaces."""
+        import dataclasses
+        from tests.visual.gallery_window_mockup_data import make_mockup_folder, mockup_snapshot
+        rows = list(mockup_snapshot(make_mockup_folder(str(tmp_path / 'mockup')), now=1_800_000_000).host_rows)
+        rows[0] = dataclasses.replace(rows[0], download_url="https://x.example/" + "a" * 300)
+        rows[2] = dataclasses.replace(rows[2], error="e" * 300)
+        for host_id in ('rapidgator', 'keep2share', 'filejoker', 'gofile', 'filedot'):
+            env.mw.add_worker(host_id)
+        item = env.add_gallery(rows=rows)
+        window = open_gallery_properties(env.mw, item.path)
+        env.wait_loaded(window)
+        window.resize(*window_module.DEFAULT_SIZE)
+        window.show()
+        qtbot.waitExposed(window)
+        QApplication.processEvents()
+        qtbot.wait(100)
+        card = window.journey.step_widget("File hosts").card
+        assert window.journey.host_ids() == [r.host_id for r in rows]
+        for host_id in window.journey.host_ids():
+            row = window.journey.host_row(host_id)
+            buttons = [b for b in row.findChildren(QPushButton) if b.isVisibleTo(row)]
+            assert buttons, host_id
+            last = max(buttons, key=lambda b: b.mapTo(card, b.rect().topLeft()).x())
+            rect = QRect(last.mapTo(card, last.rect().topLeft()), last.size())
+            assert card.contentsRect().contains(rect), (host_id, rect, card.contentsRect())
+        assert window.body_scroll.horizontalScrollBar().maximum() == 0
+
     @pytest.mark.parametrize("status", ['uploading', 'queued'])
     def test_files_locked_while_uploading(self, env, status):
         item = env.add_gallery(status=status, files=1)

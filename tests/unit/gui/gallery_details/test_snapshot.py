@@ -7,8 +7,8 @@ import pytest
 
 from src.gui.gallery_details.snapshot import (
     AttentionItem, GallerySnapshot, HostRow, SourceListing,
-    attention_items, build_host_rows, good_host_count, image_online_states,
-    latest_image_upload_ts, list_source, load_gallery_snapshot, sent_host_count,
+    attention_items, build_host_rows, image_online_states,
+    latest_image_upload_ts, list_source, load_gallery_snapshot,
 )
 from tests.visual.gallery_window_mockup_data import (
     make_mockup_folder, mockup_item, mockup_snapshot,
@@ -185,21 +185,11 @@ def test_failed_split_archive_pairs_the_reason_with_its_own_time():
 
 
 @pytest.mark.unit
-def test_good_count_matches_mockup(mockup_folder):
-    snap = mockup_snapshot(mockup_folder, now=1_800_000_000)
-    assert good_host_count(snap.host_rows) == 3
-    assert sent_host_count(snap.host_rows) == 5
-
-
-@pytest.mark.unit
-def test_host_counts_by_state():
-    def row(state):
-        return HostRow('h', 'H', state, None, None, '', '', None, None)
-    rows = [row(s) for s in ('online', 'offline', 'failed', 'not_sent', 'pending',
-                             'uploading', 'done_unchecked')]
-    assert good_host_count(rows) == 4      # online, pending, uploading, done_unchecked
-    assert sent_host_count(rows) == 6      # all but not_sent
-    assert good_host_count([]) == sent_host_count([]) == 0
+def test_there_is_no_good_host_count():
+    """The File hosts step is done only when every sent host is checked online (the journey's rule), so
+    the snapshot no longer counts hosts as "good" or "sent"."""
+    from src.gui.gallery_details import snapshot
+    assert not hasattr(snapshot, 'good_host_count') and not hasattr(snapshot, 'sent_host_count')
 
 
 @pytest.mark.unit
