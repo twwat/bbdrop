@@ -115,9 +115,9 @@ class TestFamilyBatchEnqueue:
         assert result["fileboom"] > 0
 
     def test_primary_insertion_failure_falls_back_to_plain_pending(self, store, monkeypatch):
-        """When primary add_file_host_upload returns None, all members get plain pending
+        """When primary queue_file_host_upload returns None, all members get plain pending
         rather than orphaned blocked rows with None blocked_by_upload_id."""
-        original = store.add_file_host_upload
+        original = store.queue_file_host_upload
         call_count = {"n": 0}
 
         def fail_first_call(*args, **kwargs):
@@ -126,7 +126,7 @@ class TestFamilyBatchEnqueue:
                 return None  # Simulate primary insertion failure
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(store, "add_file_host_upload", fail_first_call)
+        monkeypatch.setattr(store, "queue_file_host_upload", fail_first_call)
 
         path = _np("/tmp/gx")
         queue_file_host_uploads_for_gallery(
@@ -215,7 +215,7 @@ class TestPerHostHashCopySwitch:
             assert (row["status"], row["blocked_by_upload_id"]) == ("pending", None)
 
     def test_source_insert_failure_falls_back_to_plain_pending(self, store, monkeypatch):
-        original = store.add_file_host_upload
+        original = store.queue_file_host_upload
         calls = {"n": 0}
 
         def fail_first_call(*args, **kwargs):
@@ -224,7 +224,7 @@ class TestPerHostHashCopySwitch:
                 return None
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(store, "add_file_host_upload", fail_first_call)
+        monkeypatch.setattr(store, "queue_file_host_upload", fail_first_call)
         path = _np("/tmp/s6")
         queue_file_host_uploads_for_gallery(
             store, path, ["keep2share", "fileboom", "tezfiles"],

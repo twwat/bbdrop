@@ -86,7 +86,7 @@ def queue_file_host_uploads_for_gallery(
     result: dict = {}
 
     def _add(host_id, status="pending", blocked_by=None):
-        upload_id = store.add_file_host_upload(
+        upload_id = store.queue_file_host_upload(
             gallery_path=gallery_path,
             host_name=host_id,
             status=status,

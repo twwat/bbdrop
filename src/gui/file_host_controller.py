@@ -189,7 +189,7 @@ class FileHostController(QObject):
         # Manual single-host queue: no family designation needed. If this host is
         # in a backend family, the worker's pre-upload family-mirror path will
         # dedup via sibling md5s automatically (see src/processing/file_host_workers.py).
-        upload_id = self._main_window.queue_manager.store.add_file_host_upload(
+        upload_id = self._main_window.queue_manager.store.queue_file_host_upload(
             gallery_path=gallery_path,
             host_name=host_name,
             status='pending'

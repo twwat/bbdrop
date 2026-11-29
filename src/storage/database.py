@@ -97,6 +97,13 @@ class _ConnectionContext:
 
 _SCHEMA_VERSION = 20  # Bump this when adding new migrations
 
+# The result columns a reupload keeps in file_host_upload_previous
+_PREVIOUS_COLUMNS = (
+    "zip_path, started_ts, finished_ts, uploaded_bytes, total_bytes, download_url, "
+    "file_id, file_name, error_message, raw_response, retry_count, created_ts, "
+    "md5_hash, file_size, deduped"
+)
+
 # The galleries status CHECK, shared by the CREATE below and the CHECK fix
 GALLERIES_STATUS_CHECK = (
     "CHECK (status IN ('validating','scanning','ready','queued','uploading','paused',"
@@ -222,6 +229,32 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS file_host_uploads_status_idx ON file_host_uploads(status);
         CREATE INDEX IF NOT EXISTS file_host_uploads_host_idx ON file_host_uploads(host_name);
         CREATE INDEX IF NOT EXISTS file_host_uploads_host_status_idx ON file_host_uploads(host_name, status);
+
+        -- A host's completed upload, kept while a reupload runs so a failed or
+        -- cancelled reupload can put the working links back. One set of rows
+        -- per (gallery, host), one row per part.
+        CREATE TABLE IF NOT EXISTS file_host_upload_previous (
+            gallery_fk INTEGER NOT NULL REFERENCES galleries(id) ON DELETE CASCADE,
+            host_name TEXT NOT NULL,
+            part_number INTEGER NOT NULL DEFAULT 0,
+            zip_path TEXT,
+            started_ts INTEGER,
+            finished_ts INTEGER,
+            uploaded_bytes INTEGER,
+            total_bytes INTEGER,
+            download_url TEXT,
+            file_id TEXT,
+            file_name TEXT,
+            error_message TEXT,
+            raw_response TEXT,
+            retry_count INTEGER,
+            created_ts INTEGER,
+            md5_hash TEXT,
+            file_size INTEGER,
+            deduped INTEGER,
+            superseded_ts INTEGER NOT NULL,
+            PRIMARY KEY (gallery_fk, host_name, part_number)
+        );
         """
     )
     # Check stored schema version — skip migrations if already current
@@ -2236,54 +2269,142 @@ class QueueStore:
         Returns:
             Upload ID if created, None if failed
         """
-        # Compute source size from the path if not provided by the caller.
-        # This is the size of what will actually be uploaded (file or folder),
-        # used for the queue bytes display before the upload starts.
         if source_bytes == 0:
-            try:
-                p = os.path.normpath(gallery_path)
-                if os.path.isfile(p):
-                    source_bytes = os.path.getsize(p)
-                elif os.path.isdir(p):
-                    source_bytes = sum(
-                        os.path.getsize(os.path.join(p, f))
-                        for f in os.listdir(p)
-                        if os.path.isfile(os.path.join(p, f))
-                    )
-            except OSError:
-                pass
+            source_bytes = self._source_bytes(gallery_path)
 
         with _ConnectionContext(self.db_path) as conn:
             _ensure_schema(conn)
+            return self._insert_file_host_upload(
+                conn, gallery_path, host_name, status, part_number,
+                blocked_by_upload_id, dedup_only, source_bytes)
 
-            # Normalize path to prevent duplicate records
-            gallery_path = os.path.normpath(gallery_path)
-            
-            # Get gallery name with fallback for edge cases
-            gallery_name = os.path.basename(gallery_path.rstrip('/\\')) or os.path.basename(os.path.dirname(gallery_path)) or 'Unknown Gallery'
+    def queue_file_host_upload(
+        self,
+        gallery_path: str,
+        host_name: str,
+        status: str = 'pending',
+        part_number: int = 0,
+        blocked_by_upload_id: Optional[int] = None,
+        dedup_only: int = 0,
+        source_bytes: int = 0,
+    ) -> Optional[int]:
+        """Start a host's upload over: same parameters as add_file_host_upload.
 
-            # The gallery's row (created if missing, existing data untouched)
+        If the host's rows for this gallery are all completed, they are kept in
+        file_host_upload_previous until the new upload ends: a failed or
+        cancelled upload puts them back (see update_file_host_upload), a
+        completed one drops them. Rows of an older upload's extra parts are
+        removed so old and new parts never mix.
+
+        The worker's mid-upload rows (new parts, family mirrors) use
+        add_file_host_upload, which leaves the saved set alone.
+        """
+        if source_bytes == 0:
+            source_bytes = self._source_bytes(gallery_path)
+
+        with _ConnectionContext(self.db_path) as conn:
+            _ensure_schema(conn)
+            norm_path = os.path.normpath(gallery_path)
             try:
-                gallery_id = self._ensure_gallery_row(conn, gallery_path, gallery_name)
-            except RuntimeError:
-                log(f"Gallery SELECT failed after INSERT for path: {gallery_path}", level="critical", category="database")
-                return None
-
-            try:
-                cursor = conn.execute(
-                    """
-                    INSERT OR REPLACE INTO file_host_uploads
-                    (gallery_fk, host_name, status, part_number,
-                     blocked_by_upload_id, dedup_only, total_bytes, created_ts)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'))
-                    """,
-                    (gallery_id, host_name, status, part_number,
-                     blocked_by_upload_id, dedup_only, source_bytes)
-                )
-                return cursor.lastrowid
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT id FROM galleries WHERE path = ?", (norm_path,)
+                ).fetchone()
+                if row:
+                    gallery_fk = row[0]
+                    statuses = [r[0] for r in conn.execute(
+                        "SELECT status FROM file_host_uploads "
+                        "WHERE gallery_fk = ? AND host_name = ?",
+                        (gallery_fk, host_name),
+                    ).fetchall()]
+                    if statuses and all(s == 'completed' for s in statuses):
+                        conn.execute(
+                            "DELETE FROM file_host_upload_previous "
+                            "WHERE gallery_fk = ? AND host_name = ?",
+                            (gallery_fk, host_name),
+                        )
+                        conn.execute(
+                            f"""
+                            INSERT INTO file_host_upload_previous
+                                (gallery_fk, host_name, part_number, {_PREVIOUS_COLUMNS},
+                                 superseded_ts)
+                            SELECT gallery_fk, host_name, COALESCE(part_number, 0),
+                                   {_PREVIOUS_COLUMNS}, strftime('%s', 'now')
+                            FROM file_host_uploads
+                            WHERE gallery_fk = ? AND host_name = ?
+                            """,
+                            (gallery_fk, host_name),
+                        )
+                    conn.execute(
+                        "DELETE FROM file_host_uploads "
+                        "WHERE gallery_fk = ? AND host_name = ? AND part_number > 0",
+                        (gallery_fk, host_name),
+                    )
+                upload_id = self._insert_file_host_upload(
+                    conn, gallery_path, host_name, status, part_number,
+                    blocked_by_upload_id, dedup_only, source_bytes)
+                if upload_id is None:
+                    conn.execute("ROLLBACK")
+                    return None
+                conn.execute("COMMIT")
+                return upload_id
             except Exception as e:
-                log(f"Error adding file host upload: {e}", level="error", category="database")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                log(f"Error queuing file host upload: {e}", level="error", category="database")
                 return None
+
+    @staticmethod
+    def _source_bytes(gallery_path: str) -> int:
+        """Size of what will be uploaded (file or folder), for the queue display."""
+        try:
+            p = os.path.normpath(gallery_path)
+            if os.path.isfile(p):
+                return os.path.getsize(p)
+            if os.path.isdir(p):
+                return sum(
+                    os.path.getsize(os.path.join(p, f))
+                    for f in os.listdir(p)
+                    if os.path.isfile(os.path.join(p, f))
+                )
+        except OSError:
+            pass
+        return 0
+
+    def _insert_file_host_upload(
+        self, conn: sqlite3.Connection, gallery_path: str, host_name: str,
+        status: str, part_number: int, blocked_by_upload_id: Optional[int],
+        dedup_only: int, source_bytes: int,
+    ) -> Optional[int]:
+        """Insert (or replace) one upload row on an open connection."""
+        # Normalize path to prevent duplicate records
+        gallery_path = os.path.normpath(gallery_path)
+
+        # Get gallery name with fallback for edge cases
+        gallery_name = os.path.basename(gallery_path.rstrip('/\\')) or os.path.basename(os.path.dirname(gallery_path)) or 'Unknown Gallery'
+
+        # The gallery's row (created if missing, existing data untouched)
+        try:
+            gallery_id = self._ensure_gallery_row(conn, gallery_path, gallery_name)
+        except RuntimeError:
+            log(f"Gallery SELECT failed after INSERT for path: {gallery_path}", level="critical", category="database")
+            return None
+
+        try:
+            cursor = conn.execute(
+                """
+                INSERT OR REPLACE INTO file_host_uploads
+                (gallery_fk, host_name, status, part_number,
+                 blocked_by_upload_id, dedup_only, total_bytes, created_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'))
+                """,
+                (gallery_id, host_name, status, part_number,
+                 blocked_by_upload_id, dedup_only, source_bytes)
+            )
+            return cursor.lastrowid
+        except Exception as e:
+            log(f"Error adding file host upload: {e}", level="error", category="database")
+            return None
 
     def get_file_host_uploads(self, gallery_path: str) -> List[Dict[str, Any]]:
         """Get all file host uploads for a gallery.
@@ -2518,14 +2639,76 @@ class QueueStore:
             values.append(upload_id)
 
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 cursor = conn.execute(
                     f"UPDATE file_host_uploads SET {', '.join(updates)} WHERE id = ?",
                     values
                 )
-                return cursor.rowcount > 0
+                updated = cursor.rowcount > 0
+                if updated and kwargs.get('status') in ('completed', 'failed', 'cancelled'):
+                    self._settle_previous_upload(conn, upload_id, kwargs['status'])
+                conn.execute("COMMIT")
+                return updated
             except Exception as e:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 log(f"Error updating file host upload: {e}", level="error", category="database")
                 return False
+
+    @staticmethod
+    def _settle_previous_upload(conn: sqlite3.Connection, upload_id: int, status: str) -> None:
+        """End of a reupload: drop the saved previous upload, or put it back.
+
+        Runs when part 0 of an upload reaches a final status. A completed
+        upload's new links replace the saved set. A failed or cancelled one
+        restores the saved rows as completed, with their old links and times;
+        part 0 keeps the new attempt's error, prefixed "Reupload failed: ".
+        """
+        row = conn.execute(
+            "SELECT gallery_fk, host_name, COALESCE(part_number, 0), error_message "
+            "FROM file_host_uploads WHERE id = ?", (upload_id,)
+        ).fetchone()
+        if not row or row[2] != 0:
+            return
+        gallery_fk, host_name, _, new_error = row
+        key = (gallery_fk, host_name)
+
+        if status == 'completed':
+            conn.execute(
+                "DELETE FROM file_host_upload_previous WHERE gallery_fk = ? AND host_name = ?",
+                key)
+            return
+
+        columns = [c.strip() for c in _PREVIOUS_COLUMNS.split(',')]
+        saved = conn.execute(
+            f"SELECT part_number, {_PREVIOUS_COLUMNS} FROM file_host_upload_previous "
+            "WHERE gallery_fk = ? AND host_name = ? ORDER BY part_number", key
+        ).fetchall()
+        if not saved:
+            return
+
+        reason = f"Reupload failed: {new_error}" if new_error else "Reupload failed"
+        conn.execute(
+            "DELETE FROM file_host_uploads "
+            "WHERE gallery_fk = ? AND host_name = ? AND part_number > 0", key)
+        for saved_row in saved:
+            part_number, data = saved_row[0], dict(zip(columns, saved_row[1:]))
+            if part_number == 0:
+                data['error_message'] = reason
+                assignments = ', '.join(f"{c} = ?" for c in columns)
+                conn.execute(
+                    f"UPDATE file_host_uploads SET status = 'completed', {assignments}, "
+                    "blocked_by_upload_id = NULL, dedup_only = 0 WHERE id = ?",
+                    [data[c] for c in columns] + [upload_id])
+            else:
+                conn.execute(
+                    f"INSERT INTO file_host_uploads "
+                    f"(gallery_fk, host_name, status, part_number, {_PREVIOUS_COLUMNS}) "
+                    f"VALUES (?, ?, 'completed', ?, {', '.join('?' * len(columns))})",
+                    [gallery_fk, host_name, part_number] + [data[c] for c in columns])
+        conn.execute(
+            "DELETE FROM file_host_upload_previous WHERE gallery_fk = ? AND host_name = ?",
+            key)
 
     def delete_file_host_upload(self, upload_id: int) -> bool:
         """Delete a file host upload record.
@@ -2540,6 +2723,14 @@ class QueueStore:
             _ensure_schema(conn)
 
             try:
+                # Deleting part 0 removes the host's upload: its saved previous
+                # links go too, so a later failed upload can't bring them back.
+                conn.execute(
+                    "DELETE FROM file_host_upload_previous WHERE (gallery_fk, host_name) IN "
+                    "(SELECT gallery_fk, host_name FROM file_host_uploads "
+                    " WHERE id = ? AND COALESCE(part_number, 0) = 0)",
+                    (upload_id,)
+                )
                 cursor = conn.execute(
                     "DELETE FROM file_host_uploads WHERE id = ?",
                     (upload_id,)
