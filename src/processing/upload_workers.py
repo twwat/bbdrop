@@ -314,6 +314,23 @@ class UploadWorker(QThread):
         polling_thread.start()
 
         try:
+            # Take the gallery only if it is still queued: Pause All may have reset it
+            # to Ready after get_next_item. A resumed gallery is already "uploading".
+            # Done before any host / login checks so a reset gallery is never failed by them.
+            if not self.queue_manager.update_item_status(item.path, "uploading", only_if="queued"):
+                current = self.queue_manager.get_item(item.path)
+                if current is None:
+                    skip_note = "skipped \u2014 removed from the queue before it started"
+                elif getattr(current, 'status', None) != "uploading":
+                    status_text = str(getattr(current, 'status', '')).replace('_', ' ').capitalize()
+                    skip_note = f"skipped \u2014 set back to {status_text} before it started"
+                else:
+                    skip_note = None
+                if skip_note:
+                    log(entry(WARN, item_ref(item), who="Queue", note=skip_note),
+                        category="uploads", level="info")
+                    return
+
             # Determine which host to use for this item
             host_id = getattr(item, 'image_host_id', None)
             if not host_id:
@@ -378,16 +395,6 @@ class UploadWorker(QThread):
 
             # Create per-gallery counter for running average
             self.current_gallery_counter = AtomicCounter()
-
-            # Take the gallery only if it is still queued: Pause All may have reset it
-            # to Ready after get_next_item. A resumed gallery is already "uploading".
-            if not self.queue_manager.update_item_status(item.path, "uploading", only_if="queued"):
-                current = self.queue_manager.get_item(item.path)
-                if getattr(current, 'status', None) != "uploading":
-                    log(entry(WARN, item_ref(item), who="Queue",
-                              note="skipped — set back to Ready before it started"),
-                        category="uploads", level="info")
-                    return
 
             log(entry(START, item_ref(item), who=self._host_display(host_id), details=[
                     ("Images", item.total_images or None),

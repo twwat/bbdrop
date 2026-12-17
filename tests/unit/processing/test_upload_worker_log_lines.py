@@ -107,7 +107,7 @@ def test_worker_skips_gallery_reset_to_ready():
     worker.gallery_failed.emit.assert_not_called()
     qm.mark_upload_failed.assert_not_called()
     firsts = [split_entry(one_line(c.args[0]))[0] for c in mock_log.call_args_list]
-    assert "Queue: ↑ #7 G — skipped — set back to Ready before it started" in firsts \
+    assert "Queue: ⚠ #7 G — skipped — set back to Ready before it started" in firsts \
         or any("skipped — set back to Ready before it started" in f and f.startswith("Queue:") for f in firsts)
     assert not any("↑" in f and f.startswith("IMX.to") for f in firsts)
 
@@ -119,3 +119,30 @@ def test_worker_resumes_gallery_already_uploading():
     assert any(f.startswith("IMX.to: ↑") for f in firsts)
     assert not any("skipped" in f for f in firsts)
     worker.gallery_started.emit.assert_called()
+
+
+def _skipped_lines(worker, item):
+    return [first for _, (first, _) in _upload(worker, item) if first.startswith("Queue:")]
+
+
+def test_skip_says_the_real_status():
+    worker, item, qm = _skip_setup("paused")
+    assert _skipped_lines(worker, item) == ["Queue: ⚠ #7 G — skipped — set back to Paused before it started"]
+
+
+def test_skip_says_removed_when_item_is_gone():
+    worker, item, qm = _skip_setup("ready")
+    qm.get_item.return_value = None
+    assert _skipped_lines(worker, item) == ["Queue: ⚠ #7 G — skipped — removed from the queue before it started"]
+
+
+def test_reset_gallery_is_not_failed_by_credential_check():
+    worker, item, qm = _skip_setup("ready")
+    worker.uploader._has_credentials = False
+    cfg = Mock(requires_auth=True)
+    cfg.name = "IMX.to"
+    with patch('src.core.image_host_config.get_image_host_config_manager') as mgr:
+        mgr.return_value.get_host.return_value = cfg
+        _upload(worker, item)
+    qm.mark_upload_failed.assert_not_called()
+    worker.gallery_failed.emit.assert_not_called()
