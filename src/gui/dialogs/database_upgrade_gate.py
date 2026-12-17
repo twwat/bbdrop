@@ -18,11 +18,17 @@ from src.storage.db_upgrade import UpgradeError, upgrade_galleries_autoincrement
 from src.utils.logger import log
 
 
+def _has_migration_problem(problems: List[str]) -> bool:
+    """A migration step's problem (its text starts with "Migration"): its other steps may have run."""
+    return any(p.startswith("Migration") for p in problems)
+
+
 def _warn_upgrade_failed(problems: List[str], backup_path: Optional[Path]) -> None:
     box = QMessageBox()
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle("BBDrop – database upgrade")
-    text = (f"Database upgrade didn't complete: {'; '.join(problems)}. Nothing was changed. "
+    unchanged = "" if _has_migration_problem(problems) else " Nothing was changed."
+    text = (f"Database upgrade didn't complete: {'; '.join(problems)}.{unchanged} "
             "BBDrop works as before and will try again next time it starts.")
     if backup_path:
         text += f"\nBackup: {backup_path}"
@@ -56,8 +62,9 @@ def run_database_upgrade_gate(db_path: Optional[str] = None,
     if not problems:
         return
 
+    unchanged = "" if _has_migration_problem(problems) else " (database unchanged)"
     for problem in problems:
-        log(f"Database upgrade didn't complete (database unchanged): {problem}",
+        log(f"Database upgrade didn't complete{unchanged}: {problem}",
             level="error", category="database")
     if splash is not None:
         splash.hide()

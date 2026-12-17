@@ -153,10 +153,9 @@ class TestGetTabDefaultTemplate:
         assert store.get_tab_default_template(None) is None
 
     def test_missing_column_returns_none(self, store):
-        """A migration that fails is never retried: _run_migrations swallows
-        every exception but _ensure_schema writes schema_version=20 anyway
-        (database.py:211-215). So the read path must tolerate the column being
-        absent and degrade to today's behaviour rather than raising."""
+        """A failed migration keeps the old schema_version and runs again at the
+        next start, but until then the column can be absent. So the read path
+        must tolerate it and degrade to today's behaviour rather than raising."""
         with sqlite3.connect(store.db_path) as c:
             c.execute("ALTER TABLE tabs RENAME TO tabs_old")
             c.execute(

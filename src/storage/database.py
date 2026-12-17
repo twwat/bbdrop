@@ -264,11 +264,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 
     _upgrade_problems[_problem_key(db_path)] = []
     if stored_version < _SCHEMA_VERSION:
-        _run_migrations(conn)
-        conn.execute(
-            "INSERT OR REPLACE INTO settings(key, value_text) VALUES('schema_version', ?)",
-            (str(_SCHEMA_VERSION),)
-        )
+        failed = _run_migrations(conn)
+        if failed:
+            # The old version stays, so the next start runs the migrations again.
+            _upgrade_problems[_problem_key(db_path)].extend(failed)
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value_text) VALUES('schema_version', ?)",
+                (str(_SCHEMA_VERSION),)
+            )
 
     # Decided by the table's own definition, not the stored version, so a
     # failure is retried at the next start without re-running any migration.
@@ -324,8 +328,143 @@ def get_upgrade_problems(db_path: str) -> List[str]:
     return list(_upgrade_problems.get(_problem_key(db_path), []))
 
 
-def _run_migrations(conn: sqlite3.Connection) -> None:
-    """Run database migrations to add new columns/features."""
+def _in_transaction(conn: sqlite3.Connection, steps: list, foreign_keys_off: bool = False) -> None:
+    """Run ``steps`` (SQL texts, or callables taking the connection) all-or-nothing.
+
+    ``conn`` must be autocommit (as ``_connect`` gives). Statements run one by
+    one inside BEGIN IMMEDIATE ... COMMIT (executescript manages transactions
+    itself); any error rolls everything back and is raised. ``PRAGMA
+    foreign_keys`` is set outside the transaction, where it takes effect.
+    """
+    from src.storage.db_upgrade import _rollback
+    # A connection that isn't autocommit (tests) would open its own transaction
+    # before each INSERT; switch that off for the duration.
+    saved_isolation = conn.isolation_level
+    if conn.in_transaction:
+        conn.commit()
+    conn.isolation_level = None
+    if foreign_keys_off:
+        conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for step in steps:
+                if callable(step):
+                    step(conn)
+                else:
+                    conn.execute(step)
+            conn.execute("COMMIT")
+        except BaseException:
+            _rollback(conn)
+            raise
+    finally:
+        if foreign_keys_off:
+            try:
+                conn.execute("PRAGMA foreign_keys=ON")
+            except sqlite3.Error:
+                pass
+        conn.isolation_level = saved_isolation
+
+
+def _count(conn: sqlite3.Connection, table: str, where: str = "") -> int:
+    return conn.execute(f"SELECT COUNT(*) FROM {table} {where}").fetchone()[0]
+
+
+def _migration_14_fh_rebuild(conn: sqlite3.Connection) -> Optional[str]:
+    """Widen file_host_uploads' status CHECK to include 'blocked' (all-or-nothing).
+
+    Returns a problem text, or None. Never touches an existing file_host_uploads_old.
+    """
+    fh_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='file_host_uploads'"
+    ).fetchone()
+    if not fh_sql_row or "'blocked'" in (fh_sql_row[0] or ''):
+        return None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_host_uploads_old'").fetchone():
+        return "file_host_uploads_old already exists; left as it is"
+    cols = ("id, gallery_fk, host_name, status, zip_path, started_ts, finished_ts, "
+            "uploaded_bytes, total_bytes, download_url, file_id, file_name, "
+            "error_message, raw_response, retry_count, created_ts, part_number, "
+            "md5_hash, file_size, deduped, blocked_by_upload_id, dedup_only")
+
+    def check_copy(c):
+        old, new = _count(c, "file_host_uploads_old"), _count(c, "file_host_uploads")
+        if old != new:
+            raise sqlite3.DatabaseError(f"the copied uploads don't match the originals ({old} -> {new})")
+
+    _in_transaction(conn, [
+        "ALTER TABLE file_host_uploads RENAME TO file_host_uploads_old",
+        """CREATE TABLE file_host_uploads (
+            id INTEGER PRIMARY KEY,
+            gallery_fk INTEGER NOT NULL REFERENCES galleries(id) ON DELETE CASCADE,
+            host_name TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending','uploading','completed','failed','cancelled','blocked')),
+            zip_path TEXT,
+            started_ts INTEGER,
+            finished_ts INTEGER,
+            uploaded_bytes INTEGER DEFAULT 0,
+            total_bytes INTEGER DEFAULT 0,
+            download_url TEXT,
+            file_id TEXT,
+            file_name TEXT,
+            error_message TEXT,
+            raw_response TEXT,
+            retry_count INTEGER DEFAULT 0,
+            created_ts INTEGER DEFAULT (strftime('%s', 'now')),
+            part_number INTEGER DEFAULT 0,
+            md5_hash TEXT,
+            file_size INTEGER,
+            deduped INTEGER DEFAULT 0,
+            blocked_by_upload_id INTEGER,
+            dedup_only INTEGER DEFAULT 0,
+            UNIQUE(gallery_fk, host_name, part_number)
+        )""",
+        f"INSERT INTO file_host_uploads ({cols}) SELECT {cols} FROM file_host_uploads_old",
+        check_copy,
+        "DROP TABLE file_host_uploads_old",
+        "CREATE INDEX IF NOT EXISTS file_host_uploads_gallery_idx ON file_host_uploads(gallery_fk)",
+        "CREATE INDEX IF NOT EXISTS file_host_uploads_status_idx ON file_host_uploads(status)",
+        "CREATE INDEX IF NOT EXISTS file_host_uploads_host_idx ON file_host_uploads(host_name)",
+        "CREATE INDEX IF NOT EXISTS file_host_uploads_host_status_idx ON file_host_uploads(host_name, status)",
+    ], foreign_keys_off=True)
+    log("Migration 14: rebuilt file_host_uploads with widened status CHECK",
+        level="info", category="database")
+    return None
+
+
+_TAB_DEST_COLUMNS = """
+    id INTEGER PRIMARY KEY,
+    tab_id INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+    forum_fk INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('subforum','thread')),
+    body_template_name TEXT,
+    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    UNIQUE(tab_id, forum_fk, target_id)"""
+
+_GALLERY_DEST_COLUMNS = """
+    id INTEGER PRIMARY KEY,
+    gallery_fk INTEGER NOT NULL REFERENCES galleries(id) ON DELETE CASCADE,
+    forum_fk INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('subforum','thread')),
+    body_template_name TEXT,
+    action TEXT NOT NULL DEFAULT 'add'
+        CHECK(action IN ('add','replace','remove')),
+    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    UNIQUE(gallery_fk, forum_fk, target_id)"""
+
+
+def _run_migrations(conn: sqlite3.Connection) -> List[str]:
+    """Run database migrations to add new columns/features.
+
+    Returns one text per failed step: "Migration <n>: <error>" for a step with
+    its own handler, "Migrations: <error>" from the outer catch. An empty list
+    means everything is done. Every statement is safe to run again.
+    """
+    failed: List[str] = []
     try:
         # Fetch column lists ONCE for each table (avoid repeated PRAGMA calls)
         gallery_columns = {col[1] for col in conn.execute("PRAGMA table_info(galleries)").fetchall()}
@@ -341,44 +480,39 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         if 'tab_name' not in gallery_columns:
             conn.execute("ALTER TABLE galleries ADD COLUMN tab_name TEXT DEFAULT 'Main'")
             gallery_columns.add('tab_name')
-            conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_idx ON galleries(tab_name)")
-            conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_status_idx ON galleries(tab_name, status)")
-            log("Added tab_name column and indexes", level="info", category="database")
+            log("Added tab_name column", level="info", category="database")
+        # Indexes always, outside the column check: a retry finishes them.
+        conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_idx ON galleries(tab_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_status_idx ON galleries(tab_name, status)")
 
         # Migration 3: Move unnamed galleries from config file to database
         _migrate_unnamed_galleries_to_db(conn)
 
         # Migration 4: Replace tab_name with tab_id for referential integrity
-        if 'tab_name' in gallery_columns and 'tab_id' not in gallery_columns:
-            # Add tab_id column
+        if 'tab_id' not in gallery_columns:
             conn.execute("ALTER TABLE galleries ADD COLUMN tab_id INTEGER")
             gallery_columns.add('tab_id')
 
-            # Get all tab names and their IDs
-            cursor = conn.execute("SELECT id, name FROM tabs")
-            tab_name_to_id = {name: id for id, name in cursor.fetchall()}
-
-            # Update tab_id based on existing tab_name
+        if 'tab_name' in gallery_columns:
+            # Backfill only rows without a tab_id, so a retry (or a second
+            # run) never moves a gallery the user has since moved.
+            tab_name_to_id = {name: id for id, name in conn.execute("SELECT id, name FROM tabs").fetchall()}
             for tab_name, tab_id in tab_name_to_id.items():
                 conn.execute(
-                    "UPDATE galleries SET tab_id = ? WHERE tab_name = ?",
+                    "UPDATE galleries SET tab_id = ? WHERE tab_id IS NULL AND tab_name = ?",
                     (tab_id, tab_name)
                 )
-
-            # Set default tab_id for any galleries without a valid tab assignment
+            # Default tab_id for any galleries without a valid tab assignment
             main_tab_id = tab_name_to_id.get('Main', 1)  # Fallback to ID 1 if Main not found
             conn.execute(
                 "UPDATE galleries SET tab_id = ? WHERE tab_id IS NULL",
                 (main_tab_id,)
             )
 
-            # Add indexes for tab_id
-            conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_id_idx ON galleries(tab_id)")
-            conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_id_status_idx ON galleries(tab_id, status)")
-
-            # Note: We keep tab_name column for now for backwards compatibility
-            # but tab_id becomes the primary reference
-            log("Migrated to tab_id-based references", level="info", category="database")
+        conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_id_idx ON galleries(tab_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_id_status_idx ON galleries(tab_id, status)")
+        # Note: We keep tab_name column for backwards compatibility;
+        # tab_id is the primary reference.
 
         # Migration 4: Initialize default tabs
         _initialize_default_tabs(conn)
@@ -471,6 +605,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # Migration: Add part_number column to file_host_uploads for split archives
         if 'part_number' not in fh_columns:
             conn.execute("ALTER TABLE file_host_uploads ADD COLUMN part_number INTEGER DEFAULT 0")
+            fh_columns.add('part_number')
+            log("Added part_number column", level="info", category="database")
+        if 'part_number' in fh_columns:
             # Drop old unique constraint and create new one with part_number
             # SQLite doesn't support DROP CONSTRAINT, so we recreate via index
             # The UNIQUE constraint in CREATE TABLE can't be altered, but INSERT OR REPLACE
@@ -481,14 +618,13 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                 "CREATE UNIQUE INDEX IF NOT EXISTS file_host_uploads_gallery_host_part_idx "
                 "ON file_host_uploads(gallery_fk, host_name, part_number)"
             )
-            log("Added part_number column and gallery_host_part index", level="info", category="database")
 
-        # Migration: Add md5_hash, file_size, deduped columns to file_host_uploads
-        if 'md5_hash' not in fh_columns:
-            conn.execute("ALTER TABLE file_host_uploads ADD COLUMN md5_hash TEXT")
-            conn.execute("ALTER TABLE file_host_uploads ADD COLUMN file_size INTEGER")
-            conn.execute("ALTER TABLE file_host_uploads ADD COLUMN deduped INTEGER DEFAULT 0")
-            log("Added md5_hash, file_size, deduped columns to file_host_uploads", level="info", category="database")
+        # Migration: Add md5_hash, file_size, deduped columns to file_host_uploads (one check each)
+        for fh_col, fh_def in (('md5_hash', 'TEXT'), ('file_size', 'INTEGER'), ('deduped', 'INTEGER DEFAULT 0')):
+            if fh_col not in fh_columns:
+                conn.execute(f"ALTER TABLE file_host_uploads ADD COLUMN {fh_col} {fh_def}")
+                fh_columns.add(fh_col)
+                log(f"Added {fh_col} column to file_host_uploads", level="info", category="database")
 
         # Migration 12 (galleries status CHECK) moved to _fix_galleries_check(): a
         # backed-up, checked rebuild, decided by the table's own definition.
@@ -533,68 +669,17 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                 level="info", category="database")
 
         # Rebuild the table to widen the status CHECK constraint to include 'blocked'.
-        # One-shot: we detect whether the current table definition already mentions 'blocked'
-        # and skip the rebuild if so.
+        # All-or-nothing; decided by the table's own definition.
         try:
-            fh_sql_row = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='file_host_uploads'"
-            ).fetchone()
-            if fh_sql_row and "'blocked'" not in (fh_sql_row[0] or ''):
-                conn.executescript("""
-                    DROP TABLE IF EXISTS file_host_uploads_old;
-
-                    ALTER TABLE file_host_uploads RENAME TO file_host_uploads_old;
-
-                    CREATE TABLE file_host_uploads (
-                        id INTEGER PRIMARY KEY,
-                        gallery_fk INTEGER NOT NULL REFERENCES galleries(id) ON DELETE CASCADE,
-                        host_name TEXT NOT NULL,
-                        status TEXT NOT NULL CHECK (status IN ('pending','uploading','completed','failed','cancelled','blocked')),
-                        zip_path TEXT,
-                        started_ts INTEGER,
-                        finished_ts INTEGER,
-                        uploaded_bytes INTEGER DEFAULT 0,
-                        total_bytes INTEGER DEFAULT 0,
-                        download_url TEXT,
-                        file_id TEXT,
-                        file_name TEXT,
-                        error_message TEXT,
-                        raw_response TEXT,
-                        retry_count INTEGER DEFAULT 0,
-                        created_ts INTEGER DEFAULT (strftime('%s', 'now')),
-                        part_number INTEGER DEFAULT 0,
-                        md5_hash TEXT,
-                        file_size INTEGER,
-                        deduped INTEGER DEFAULT 0,
-                        blocked_by_upload_id INTEGER,
-                        dedup_only INTEGER DEFAULT 0,
-                        UNIQUE(gallery_fk, host_name, part_number)
-                    );
-
-                    INSERT INTO file_host_uploads
-                        (id, gallery_fk, host_name, status, zip_path, started_ts, finished_ts,
-                         uploaded_bytes, total_bytes, download_url, file_id, file_name,
-                         error_message, raw_response, retry_count, created_ts, part_number,
-                         md5_hash, file_size, deduped, blocked_by_upload_id, dedup_only)
-                    SELECT
-                        id, gallery_fk, host_name, status, zip_path, started_ts, finished_ts,
-                        uploaded_bytes, total_bytes, download_url, file_id, file_name,
-                        error_message, raw_response, retry_count, created_ts, part_number,
-                        md5_hash, file_size, deduped, blocked_by_upload_id, dedup_only
-                    FROM file_host_uploads_old;
-
-                    DROP TABLE file_host_uploads_old;
-
-                    CREATE INDEX IF NOT EXISTS file_host_uploads_gallery_idx ON file_host_uploads(gallery_fk);
-                    CREATE INDEX IF NOT EXISTS file_host_uploads_status_idx ON file_host_uploads(status);
-                    CREATE INDEX IF NOT EXISTS file_host_uploads_host_idx ON file_host_uploads(host_name);
-                    CREATE INDEX IF NOT EXISTS file_host_uploads_host_status_idx ON file_host_uploads(host_name, status);
-                """)
-                log("Migration 14: rebuilt file_host_uploads with widened status CHECK",
-                    level="info", category="database")
+            problem = _migration_14_fh_rebuild(conn)
+            if problem:
+                log(f"Migration 14 (file_host_uploads CHECK rebuild): {problem}",
+                    level="warning", category="database")
+                failed.append(f"Migration 14: {problem}")
         except Exception as e:
             log(f"Migration 14 (file_host_uploads CHECK rebuild) failed: {e}",
                 level="warning", category="database")
+            failed.append(f"Migration 14: {e}")
 
         # Migration to version 15: forum-posting subsystem (spec
         # docs/superpowers/specs/2026-04-20-forum-posting-design.md §2 / §14).
@@ -704,80 +789,50 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # (single-row) replaced by gallery_posting_destinations (list with
         # add/replace/remove action). Old tables kept for history; new code
         # only reads/writes the new tables.
-        existing_tables = {
-            r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
-        if "tab_posting_destinations" not in existing_tables:
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS tab_posting_destinations (
-                    id INTEGER PRIMARY KEY,
-                    tab_id INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
-                    forum_fk INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
-                    target_id TEXT NOT NULL,
-                    kind TEXT NOT NULL CHECK(kind IN ('subforum','thread')),
-                    body_template_name TEXT,
-                    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                    updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                    UNIQUE(tab_id, forum_fk, target_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS tab_posting_settings (
-                    tab_id INTEGER PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
-                    trigger_mode TEXT NOT NULL DEFAULT 'manual'
-                        CHECK(trigger_mode IN ('manual','auto_on_upload','none')),
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                    updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
-                );
-
-                CREATE TABLE IF NOT EXISTS gallery_posting_destinations (
-                    id INTEGER PRIMARY KEY,
-                    gallery_fk INTEGER NOT NULL REFERENCES galleries(id) ON DELETE CASCADE,
-                    forum_fk INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
-                    target_id TEXT NOT NULL,
-                    kind TEXT NOT NULL CHECK(kind IN ('subforum','thread')),
-                    body_template_name TEXT,
-                    action TEXT NOT NULL DEFAULT 'add'
-                        CHECK(action IN ('add','replace','remove')),
-                    created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                    updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                    UNIQUE(gallery_fk, forum_fk, target_id)
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_tab_posting_dests_tab
-                    ON tab_posting_destinations(tab_id);
-                CREATE INDEX IF NOT EXISTS idx_gallery_posting_dests_gallery
-                    ON gallery_posting_destinations(gallery_fk);
-            """)
-
-            # Migrate existing tab_posting_config rows → new tables
-            conn.execute("""
-                INSERT OR IGNORE INTO tab_posting_destinations
-                    (tab_id, forum_fk, target_id, kind, body_template_name)
-                SELECT tab_id, forum_fk, target_id, kind, body_template_name
-                FROM tab_posting_config
-            """)
-            conn.execute("""
-                INSERT OR IGNORE INTO tab_posting_settings
-                    (tab_id, trigger_mode, enabled)
-                SELECT tab_id, trigger_mode, enabled
-                FROM tab_posting_config
-            """)
-
-            # Migrate existing gallery_posting_override rows → new table.
-            # Old overrides become 'add' actions (safest assumption).
-            conn.execute("""
-                INSERT OR IGNORE INTO gallery_posting_destinations
-                    (gallery_fk, forum_fk, target_id, kind, body_template_name, action)
-                SELECT gallery_fk, forum_fk, target_id, kind, body_template_name, 'add'
-                FROM gallery_posting_override
-                WHERE forum_fk IS NOT NULL AND target_id IS NOT NULL
-            """)
-            conn.commit()
-            log("Migration 17: multi-destination posting tables created",
-                level="info", category="database")
+        try:
+            existing_tables = {
+                r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if "tab_posting_destinations" not in existing_tables:
+                # One transaction: tables and the copy of the old rows succeed
+                # together, so a retry never finds tables without their copy.
+                _in_transaction(conn, [
+                    f"CREATE TABLE IF NOT EXISTS tab_posting_destinations ({_TAB_DEST_COLUMNS})",
+                    """CREATE TABLE IF NOT EXISTS tab_posting_settings (
+                        tab_id INTEGER PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
+                        trigger_mode TEXT NOT NULL DEFAULT 'manual'
+                            CHECK(trigger_mode IN ('manual','auto_on_upload','none')),
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                        updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+                    )""",
+                    f"CREATE TABLE IF NOT EXISTS gallery_posting_destinations ({_GALLERY_DEST_COLUMNS})",
+                    "CREATE INDEX IF NOT EXISTS idx_tab_posting_dests_tab ON tab_posting_destinations(tab_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_gallery_posting_dests_gallery "
+                    "ON gallery_posting_destinations(gallery_fk)",
+                    # Migrate existing tab_posting_config rows -> new tables
+                    """INSERT OR IGNORE INTO tab_posting_destinations
+                        (tab_id, forum_fk, target_id, kind, body_template_name)
+                        SELECT tab_id, forum_fk, target_id, kind, body_template_name
+                        FROM tab_posting_config""",
+                    """INSERT OR IGNORE INTO tab_posting_settings
+                        (tab_id, trigger_mode, enabled)
+                        SELECT tab_id, trigger_mode, enabled
+                        FROM tab_posting_config""",
+                    # Old overrides become 'add' actions (safest assumption).
+                    """INSERT OR IGNORE INTO gallery_posting_destinations
+                        (gallery_fk, forum_fk, target_id, kind, body_template_name, action)
+                        SELECT gallery_fk, forum_fk, target_id, kind, body_template_name, 'add'
+                        FROM gallery_posting_override
+                        WHERE forum_fk IS NOT NULL AND target_id IS NOT NULL""",
+                ])
+                log("Migration 17: multi-destination posting tables created",
+                    level="info", category="database")
+        except Exception as e:
+            log(f"Migration 17 failed: {e}", level="warning", category="database")
+            failed.append(f"Migration 17: {e}")
 
         # Migration 18: fix kind CHECK constraint on tab_posting_destinations
         # and gallery_posting_destinations. Migration 17 copied the old
@@ -792,59 +847,41 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                 "WHERE type='table' AND name='tab_posting_destinations'"
             ).fetchone()
             if tab_check and "'reply'" in tab_check[0]:
-                conn.executescript("""
-                    PRAGMA foreign_keys = OFF;
+                def check_kept(table):
+                    def check(c):
+                        kept = _count(c, table, "WHERE kind IN ('subforum','thread')")
+                        copied = _count(c, table + "_new")
+                        if kept != copied:
+                            raise sqlite3.DatabaseError(
+                                f"the copied {table} rows don't match the originals ({kept} -> {copied})")
+                    return check
 
-                    CREATE TABLE tab_posting_destinations_new (
-                        id INTEGER PRIMARY KEY,
-                        tab_id INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
-                        forum_fk INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
-                        target_id TEXT NOT NULL,
-                        kind TEXT NOT NULL CHECK(kind IN ('subforum','thread')),
-                        body_template_name TEXT,
-                        created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                        updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                        UNIQUE(tab_id, forum_fk, target_id)
-                    );
-                    INSERT INTO tab_posting_destinations_new
-                        SELECT * FROM tab_posting_destinations
-                        WHERE kind IN ('subforum','thread');
-                    DROP TABLE tab_posting_destinations;
-                    ALTER TABLE tab_posting_destinations_new
-                        RENAME TO tab_posting_destinations;
-
-                    CREATE TABLE gallery_posting_destinations_new (
-                        id INTEGER PRIMARY KEY,
-                        gallery_fk INTEGER NOT NULL REFERENCES galleries(id) ON DELETE CASCADE,
-                        forum_fk INTEGER NOT NULL REFERENCES forums(id) ON DELETE CASCADE,
-                        target_id TEXT NOT NULL,
-                        kind TEXT NOT NULL CHECK(kind IN ('subforum','thread')),
-                        body_template_name TEXT,
-                        action TEXT NOT NULL DEFAULT 'add'
-                            CHECK(action IN ('add','replace','remove')),
-                        created_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                        updated_ts INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-                        UNIQUE(gallery_fk, forum_fk, target_id)
-                    );
-                    INSERT INTO gallery_posting_destinations_new
-                        SELECT * FROM gallery_posting_destinations
-                        WHERE kind IN ('subforum','thread');
-                    DROP TABLE gallery_posting_destinations;
-                    ALTER TABLE gallery_posting_destinations_new
-                        RENAME TO gallery_posting_destinations;
-
-                    CREATE INDEX IF NOT EXISTS idx_tab_posting_dests_tab
-                        ON tab_posting_destinations(tab_id);
-                    CREATE INDEX IF NOT EXISTS idx_gallery_posting_dests_gallery
-                        ON gallery_posting_destinations(gallery_fk);
-
-                    PRAGMA foreign_keys = ON;
-                """)
-                conn.commit()
+                # One transaction for both tables; a leftover _new table from an
+                # older half-run only holds copies, so it's dropped first.
+                _in_transaction(conn, [
+                    "DROP TABLE IF EXISTS tab_posting_destinations_new",
+                    f"CREATE TABLE tab_posting_destinations_new ({_TAB_DEST_COLUMNS})",
+                    "INSERT INTO tab_posting_destinations_new "
+                    "SELECT * FROM tab_posting_destinations WHERE kind IN ('subforum','thread')",
+                    check_kept("tab_posting_destinations"),
+                    "DROP TABLE tab_posting_destinations",
+                    "ALTER TABLE tab_posting_destinations_new RENAME TO tab_posting_destinations",
+                    "DROP TABLE IF EXISTS gallery_posting_destinations_new",
+                    f"CREATE TABLE gallery_posting_destinations_new ({_GALLERY_DEST_COLUMNS})",
+                    "INSERT INTO gallery_posting_destinations_new "
+                    "SELECT * FROM gallery_posting_destinations WHERE kind IN ('subforum','thread')",
+                    check_kept("gallery_posting_destinations"),
+                    "DROP TABLE gallery_posting_destinations",
+                    "ALTER TABLE gallery_posting_destinations_new RENAME TO gallery_posting_destinations",
+                    "CREATE INDEX IF NOT EXISTS idx_tab_posting_dests_tab ON tab_posting_destinations(tab_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_gallery_posting_dests_gallery "
+                    "ON gallery_posting_destinations(gallery_fk)",
+                ], foreign_keys_off=True)
                 log("Migration 18: rebuilt posting destination tables with correct kind CHECK",
                     level="info", category="database")
         except Exception as e:
             log(f"Migration 18 failed: {e}", level="warning", category="database")
+            failed.append(f"Migration 18: {e}")
 
         # Migration to version 19: rendered BBCode is now persisted in the
         # database alongside the on-disk .txt artifact. Adds the bbcode column
@@ -880,6 +917,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             conn.commit()
         except Exception as e:
             log(f"Migration 19 failed: {e}", level="warning", category="database")
+            failed.append(f"Migration 19: {e}")
 
         # Migration 20: per-tab default BBCode template.
         # NULL means "None (Current selection)" — fall through to whatever the
@@ -895,10 +933,13 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             conn.commit()
         except Exception as e:
             log(f"Migration 20 failed: {e}", level="warning", category="database")
+            failed.append(f"Migration 20: {e}")
 
     except Exception as e:
         log(f"Warning: Migration failed: {e}", level="warning", category="database")
-        # Continue anyway - the app should still work
+        # Continue anyway - the app should still work; the version stays old
+        failed.append(f"Migrations: {e}")
+    return failed
 
 
 def _initialize_default_tabs(conn: sqlite3.Connection) -> None:

@@ -46,7 +46,7 @@ class TestDatabaseUpgradeGate:
 
     def test_check_fix_problem_replaces_the_skipped_message(self, monkeypatch):
         monkeypatch.setattr(gate, "upgrade_galleries_autoincrement",
-                            _raise(UpgradeError("skipped: the earlier galleries-table fix didn't complete")))
+                            _raise(UpgradeError("skipped: an earlier database upgrade step didn't complete")))
         monkeypatch.setattr(gate, "get_upgrade_problems", lambda p: ["disk full"])
         seen = []
         run_database_upgrade_gate("x.db", warn=lambda p, b: seen.append(p))
@@ -84,3 +84,32 @@ class TestDatabaseUpgradeGate:
         assert "try again next time" in text and "b.db" in text
         assert len(box.buttons()) == 1
         assert box.standardButton(box.buttons()[0]) == QMessageBox.StandardButton.Ok
+
+
+@pytest.mark.unit
+class TestMigrationProblemWording:
+
+    def test_migration_problem_warning_does_not_say_nothing_changed(self, qtbot, monkeypatch):
+        boxes = []
+        monkeypatch.setattr(QMessageBox, "exec", lambda self: boxes.append(self) or 0)
+        gate._warn_upgrade_failed(["Migration 20: database is locked"], None)
+        text = boxes[0].text()
+        assert "Nothing was changed" not in text
+        assert text == ("Database upgrade didn't complete: Migration 20: database is locked. "
+                        "BBDrop works as before and will try again next time it starts.")
+
+    def test_migration_problem_log_line_does_not_say_unchanged(self, monkeypatch):
+        lines = []
+        monkeypatch.setattr(gate, "upgrade_galleries_autoincrement", lambda p: None)
+        monkeypatch.setattr(gate, "get_upgrade_problems", lambda p: ["Migration 20: database is locked"])
+        monkeypatch.setattr(gate, "log", lambda msg, **k: lines.append(msg))
+        run_database_upgrade_gate("x.db", warn=lambda p, b: None)
+        assert lines and all("(database unchanged)" not in m for m in lines)
+
+    def test_galleries_problem_log_line_keeps_unchanged(self, monkeypatch):
+        lines = []
+        monkeypatch.setattr(gate, "upgrade_galleries_autoincrement", lambda p: None)
+        monkeypatch.setattr(gate, "get_upgrade_problems", lambda p: ["disk full"])
+        monkeypatch.setattr(gate, "log", lambda msg, **k: lines.append(msg))
+        run_database_upgrade_gate("x.db", warn=lambda p, b: None)
+        assert any("(database unchanged)" in m for m in lines)

@@ -165,7 +165,7 @@ def upgrade_galleries_autoincrement(db_path: str) -> Optional[Path]:
         _ensure_schema(conn)
         key = conn.execute("PRAGMA database_list").fetchone()[2]
         if get_upgrade_problems(key):
-            raise UpgradeError("skipped: the earlier galleries-table fix didn't complete")
+            raise UpgradeError("skipped: an earlier database upgrade step didn't complete")
         if galleries_has_autoincrement(conn):
             return None
 
