@@ -343,9 +343,9 @@ def _in_transaction(conn: sqlite3.Connection, steps: list, foreign_keys_off: boo
     if conn.in_transaction:
         conn.commit()
     conn.isolation_level = None
-    if foreign_keys_off:
-        conn.execute("PRAGMA foreign_keys=OFF")
     try:
+        if foreign_keys_off:
+            conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute("BEGIN IMMEDIATE")
         try:
             for step in steps:
@@ -363,7 +363,13 @@ def _in_transaction(conn: sqlite3.Connection, steps: list, foreign_keys_off: boo
                 conn.execute("PRAGMA foreign_keys=ON")
             except sqlite3.Error:
                 pass
-        conn.isolation_level = saved_isolation
+        if conn.in_transaction:
+            # The ROLLBACK failed. Restoring isolation_level now could commit
+            # the half-done work, so leave the connection as it is and say so.
+            raise sqlite3.OperationalError(
+                "rollback failed; the transaction is still open and was not committed")
+        if conn.isolation_level != saved_isolation:
+            conn.isolation_level = saved_isolation
 
 
 def _count(conn: sqlite3.Connection, table: str, where: str = "") -> int:
