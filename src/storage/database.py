@@ -264,7 +264,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 
     _upgrade_problems[_problem_key(db_path)] = []
     if stored_version < _SCHEMA_VERSION:
-        failed = _run_migrations(conn)
+        failed = _run_migrations(conn, stored_version=stored_version)
         if failed:
             # The old version stays, so the next start runs the migrations again.
             _upgrade_problems[_problem_key(db_path)].extend(failed)
@@ -457,12 +457,14 @@ _GALLERY_DEST_COLUMNS = """
     UNIQUE(gallery_fk, forum_fk, target_id)"""
 
 
-def _run_migrations(conn: sqlite3.Connection) -> List[str]:
+def _run_migrations(conn: sqlite3.Connection, stored_version: Optional[int] = None) -> List[str]:
     """Run database migrations to add new columns/features.
 
     Returns one text per failed step: "Migration <n>: <error>" for a step with
     its own handler, "Migrations: <error>" from the outer catch. An empty list
     means everything is done. Every statement is safe to run again.
+    ``stored_version`` is the schema version stored before this run; None means
+    unknown (ensure_migrations_complete), which skips the one-time INI import.
     """
     failed: List[str] = []
     try:
@@ -486,7 +488,10 @@ def _run_migrations(conn: sqlite3.Connection) -> List[str]:
         conn.execute("CREATE INDEX IF NOT EXISTS galleries_tab_status_idx ON galleries(tab_name, status)")
 
         # Migration 3: Move unnamed galleries from config file to database
-        _migrate_unnamed_galleries_to_db(conn)
+        # Only for a database from before schema versioning (stored version 0),
+        # and only once: a re-run would revive stale renames.
+        if stored_version == 0:
+            _migrate_unnamed_galleries_to_db(conn)
 
         # Migration 4: Replace tab_name with tab_id for referential integrity
         if 'tab_id' not in gallery_columns:
@@ -899,7 +904,8 @@ def _run_migrations(conn: sqlite3.Connection) -> List[str]:
             # Assign a generated gallery_id to any row that's missing one.
             # Existing rows with a real id (image-host uploads) are untouched.
             cur = conn.execute(
-                "SELECT id FROM galleries WHERE gallery_id IS NULL OR gallery_id = ''"
+                "SELECT id FROM galleries WHERE status = 'completed' "
+                "AND (gallery_id IS NULL OR gallery_id = '')"
             )
             empty_id_rows = [r[0] for r in cur.fetchall()]
             if empty_id_rows:
@@ -972,17 +978,27 @@ def _initialize_default_tabs(conn: sqlite3.Connection) -> None:
         # Continue anyway - not critical for app function
 
 
+def _mark_unnamed_imported(conn: sqlite3.Connection) -> None:
+    conn.execute("INSERT OR REPLACE INTO settings(key, value_text) VALUES('unnamed_galleries_imported', '1')")
+
+
 def _migrate_unnamed_galleries_to_db(conn: sqlite3.Connection) -> None:
-    """Migrate unnamed galleries from config file to database (one-time migration)."""
+    """Migrate unnamed galleries from config file to database (one-time migration).
+
+    Runs once: the ``unnamed_galleries_imported`` setting is set when it
+    finishes without error, including "nothing to import".
+    """
     try:
+        if conn.execute("SELECT 1 FROM settings WHERE key = 'unnamed_galleries_imported'").fetchone():
+            return
         # Check if we've already migrated
         cursor = conn.execute("SELECT COUNT(*) FROM unnamed_galleries")
         existing_count = cursor.fetchone()[0]
-        
+
         if existing_count > 0:
-            # Already migrated
+            _mark_unnamed_imported(conn)
             return
-            
+
         # Try to read from config file
         import configparser
         import os
@@ -992,16 +1008,19 @@ def _migrate_unnamed_galleries_to_db(conn: sqlite3.Connection) -> None:
         config_file = get_config_path()
         
         if not os.path.exists(config_file):
+            _mark_unnamed_imported(conn)
             return  # No config file, nothing to migrate
             
         config = configparser.ConfigParser()
         config.read(config_file, encoding='utf-8')
         
         if 'UNNAMED_GALLERIES' not in config:
+            _mark_unnamed_imported(conn)
             return  # No unnamed galleries section
             
         unnamed_galleries = dict(config['UNNAMED_GALLERIES'])
         if not unnamed_galleries:
+            _mark_unnamed_imported(conn)
             return  # Empty section
             
         log(f"Migrating {len(unnamed_galleries)} unnamed galleries from config file to database...", level="info", category="database")
@@ -1014,6 +1033,7 @@ def _migrate_unnamed_galleries_to_db(conn: sqlite3.Connection) -> None:
             )
 
         log(f"+ Migrated {len(unnamed_galleries)} unnamed galleries to database", level="info", category="database")
+        _mark_unnamed_imported(conn)
 
         # Optional: Remove from config file after successful migration
         # (Commented out for safety - users can manually clean up)
