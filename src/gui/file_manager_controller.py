@@ -27,6 +27,7 @@ from src.core.file_host_config import get_config_manager
 from src.core.host_registry import get_display_name
 from src.network.file_manager.factory import SESSION_HOSTS, get_supported_hosts, is_host_supported
 from src.processing.file_manager_worker import FileManagerWorker
+from src.utils.log_entry import entry
 from src.utils.logger import log
 
 if TYPE_CHECKING:
@@ -121,6 +122,7 @@ class FileManagerController(QObject):
 
         # Pending operation tracking
         self._pending_ops: Dict[str, str] = {}  # op_id -> action name
+        self._pending_op_hosts: Dict[str, Optional[str]] = {}  # op_id -> submitting host
         self._pending_folder_parents: Dict[str, Tuple[str, str]] = {}  # op_id -> (host_id, parent_id)
         self._pending_file_folders: Dict[str, Tuple[str, str, int]] = {}   # op_id -> (host_id, folder_id, page)
         # op_id -> FileInfo of the file whose Properties dialog should
@@ -559,6 +561,7 @@ class FileManagerController(QObject):
         """
         op_id = str(uuid.uuid4())[:8]
         self._pending_ops[op_id] = action
+        self._pending_op_hosts[op_id] = self._current_host
         if file_folder is not None:
             self._pending_file_folders[op_id] = file_folder
         if folder_parent is not None:
@@ -949,6 +952,7 @@ class FileManagerController(QObject):
 
     def _on_operation_complete(self, op_id: str, result):
         action = self._pending_ops.pop(op_id, "")
+        op_host = self._pending_op_hosts.pop(op_id, self._current_host)
 
         if isinstance(result, OperationResult):
             if result.success:
@@ -986,10 +990,16 @@ class FileManagerController(QObject):
                 self._dialog.show_status(status)
             else:
                 failed_count = len(result.failed)
-                self._dialog.show_status(
-                    f"{len(result.succeeded)} succeeded, {failed_count} failed",
-                    error=True,
-                )
+                total = len(result.succeeded) + failed_count
+                status = f"{len(result.succeeded)} succeeded, {failed_count} failed"
+                if result.failed:
+                    status += f" \u2014 {result.failed[0][1]}"
+                self._dialog.show_status(status, error=True)
+                log(entry("\u2717", f"{failed_count} of {total} not done",
+                          note=action,
+                          details=[(item_id, reason) for item_id, reason in result.failed],
+                          who=get_display_name(op_host) if op_host else None),
+                    level="warning", category="file_manager")
             # Refresh after batch mutations
             self.refresh()
 
@@ -999,6 +1009,7 @@ class FileManagerController(QObject):
 
     def _on_error(self, op_id: str, message: str):
         action = self._pending_ops.pop(op_id, "unknown")
+        self._pending_op_hosts.pop(op_id, None)
         folder_request = self._pending_folder_parents.pop(op_id, None)
         self._pending_file_folders.pop(op_id, None)
         log(f"File manager error [{action}]: {message}",
