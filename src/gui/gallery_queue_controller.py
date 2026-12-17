@@ -650,15 +650,14 @@ class GalleryQueueController(QObject):
         """
         mw = self._main_window
         items = mw._get_current_tab_items()
-        reset_count = 0
+        queued_paths = [item.path for item in items if item.status == "queued"]
         reset_paths = []
 
-        with QMutexLocker(mw.queue_manager.mutex):
-            for item in items:
-                if item.status == "queued" and item.path in mw.queue_manager.items:
-                    mw.queue_manager.items[item.path].status = "ready"
-                    reset_count += 1
-                    reset_paths.append(item.path)
+        with mw.queue_manager.batch_updates():
+            for path in queued_paths:
+                if mw.queue_manager.update_item_status(path, "ready", only_if="queued"):
+                    reset_paths.append(path)
+        reset_count = len(reset_paths)
 
         if reset_count > 0:
             log(f"Reset {reset_count} queued item(s) to Ready",

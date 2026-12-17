@@ -1652,3 +1652,39 @@ class TestAddItemsBatch:
         before = queue_manager._status_counts.get(QUEUE_STATE_READY, 0)
         queue_manager.remove_items([a])
         assert queue_manager._status_counts.get(QUEUE_STATE_READY, 0) == before - 1
+
+
+@pytest.mark.unit
+class TestUpdateItemStatusOnlyIf:
+    def _add(self, qm, status):
+        from src.storage.queue_manager import _normalize_path
+        path = _normalize_path('/test/only_if')
+        qm.items[path] = GalleryQueueItem(path=path, status=status)
+        qm._status_counts[status] = 1
+        return path
+
+    def test_update_item_status_only_if_matches_changes(self, queue_manager):
+        path = self._add(queue_manager, "queued")
+        with patch.object(queue_manager, '_schedule_debounced_save'):
+            assert queue_manager.update_item_status(path, "ready", only_if="queued") is True
+        assert queue_manager.items[path].status == "ready"
+        assert queue_manager._status_counts["ready"] == 1
+        assert queue_manager._status_counts["queued"] == 0
+
+    def test_update_item_status_only_if_mismatch_leaves_it(self, queue_manager):
+        path = self._add(queue_manager, "uploading")
+        with patch.object(queue_manager, '_schedule_debounced_save') as save:
+            assert queue_manager.update_item_status(path, "ready", only_if="queued") is False
+        assert queue_manager.items[path].status == "uploading"
+        assert queue_manager._status_counts["uploading"] == 1
+        assert queue_manager._status_counts.get("ready", 0) == 0
+        save.assert_not_called()
+
+    def test_update_item_status_without_only_if_unchanged(self, queue_manager):
+        path = self._add(queue_manager, "uploading")
+        with patch.object(queue_manager, '_schedule_debounced_save'):
+            assert queue_manager.update_item_status(path, "ready") is True
+        assert queue_manager.items[path].status == "ready"
+
+    def test_update_item_status_missing_path_returns_false(self, queue_manager):
+        assert queue_manager.update_item_status('/nope/missing', "ready") is False

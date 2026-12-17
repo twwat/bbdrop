@@ -220,7 +220,7 @@ class TestUploadWorkerProcessing:
             worker.upload_gallery(mock_item)
 
         # Verify status was updated to uploading
-        mock_queue_manager.update_item_status.assert_any_call(mock_item.path, "uploading")
+        mock_queue_manager.update_item_status.assert_any_call(mock_item.path, "uploading", only_if="queued")
         # Verify _process_upload_results was called with the results
         mock_process.assert_called_once_with(mock_item, upload_results)
 

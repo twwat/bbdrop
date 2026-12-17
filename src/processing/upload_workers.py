@@ -15,7 +15,7 @@ from PyQt6.QtCore import QThread, pyqtSignal, QMutex, QSettings
 from src.utils.templates import save_gallery_artifacts
 from src.network.image_host_factory import create_image_host_client
 from src.utils.logger import log
-from src.utils.log_entry import FAIL, START, entry, item_ref, short_reason
+from src.utils.log_entry import FAIL, START, WARN, entry, item_ref, short_reason
 from src.core.host_registry import get_display_name
 from src.core.constants import QUEUE_STATE_UPLOAD_FAILED
 from src.utils.file_sort import explorer_sort
@@ -379,13 +379,21 @@ class UploadWorker(QThread):
             # Create per-gallery counter for running average
             self.current_gallery_counter = AtomicCounter()
 
+            # Take the gallery only if it is still queued: Pause All may have reset it
+            # to Ready after get_next_item. A resumed gallery is already "uploading".
+            if not self.queue_manager.update_item_status(item.path, "uploading", only_if="queued"):
+                current = self.queue_manager.get_item(item.path)
+                if getattr(current, 'status', None) != "uploading":
+                    log(entry(WARN, item_ref(item), who="Queue",
+                              note="skipped — set back to Ready before it started"),
+                        category="uploads", level="info")
+                    return
+
             log(entry(START, item_ref(item), who=self._host_display(host_id), details=[
                     ("Images", item.total_images or None),
                     ("Size", format_binary_size(item.total_size, precision=2) if item.total_size else None)]),
                 category="uploads", level="info")
 
-            # Update status to uploading
-            self.queue_manager.update_item_status(item.path, "uploading")
             item.start_time = time.time()
 
             # Execute "started" hook in background

@@ -79,3 +79,43 @@ def test_failed_video_gallery_logs_one_line():
     with patch('src.processing.upload_workers.log') as mock_log:
         worker._process_upload_results(item, {})
     assert not any("✗" in c.args[0] for c in mock_log.call_args_list)
+
+
+def _skip_setup(current_status):
+    worker = _worker()
+    item = GalleryQueueItem(path="/tmp/G", name="G", db_id=7, image_host_id="imx", status="queued")
+    qm = worker.queue_manager
+    qm.update_item_status.return_value = False
+    qm.get_item.return_value = Mock(status=current_status)
+    worker.upload_started = MagicMock() if hasattr(worker, "upload_started") else None
+    return worker, item, qm
+
+
+def test_worker_skips_gallery_reset_to_ready():
+    worker, item, qm = _skip_setup("ready")
+    with patch('src.processing.upload_workers.log') as mock_log, \
+            patch('src.processing.upload_workers.is_image_host_enabled', return_value=True), \
+            patch('src.processing.upload_workers.execute_gallery_hooks', return_value={}), \
+            patch('src.processing.upload_workers.get_image_host_setting', return_value=1), \
+            patch.object(worker, '_run_upload_engine') as engine, \
+            patch.object(worker, '_process_upload_results') as results:
+        worker.upload_gallery(item)
+    qm.update_item_status.assert_called_once_with("/tmp/G", "uploading", only_if="queued")
+    engine.assert_not_called()
+    results.assert_not_called()
+    worker.gallery_started.emit.assert_not_called()
+    worker.gallery_failed.emit.assert_not_called()
+    qm.mark_upload_failed.assert_not_called()
+    firsts = [split_entry(one_line(c.args[0]))[0] for c in mock_log.call_args_list]
+    assert "Queue: ↑ #7 G — skipped — set back to Ready before it started" in firsts \
+        or any("skipped — set back to Ready before it started" in f and f.startswith("Queue:") for f in firsts)
+    assert not any("↑" in f and f.startswith("IMX.to") for f in firsts)
+
+
+def test_worker_resumes_gallery_already_uploading():
+    worker, item, qm = _skip_setup("uploading")
+    lines = _upload(worker, item)
+    firsts = [first for _, (first, _) in lines]
+    assert any(f.startswith("IMX.to: ↑") for f in firsts)
+    assert not any("skipped" in f for f in firsts)
+    worker.gallery_started.emit.assert_called()

@@ -1735,11 +1735,19 @@ class QueueManager(QObject):
                 return True
         return False
 
-    def update_item_status(self, path: str, status: str):
-        """Update item status"""
+    def update_item_status(self, path: str, status: str,
+                           only_if: Optional[str] = None) -> bool:
+        """Update item status.
+
+        With only_if, the status changes only when the current status equals
+        it (checked under the same lock as the write). Returns True when the
+        status was written, False when the path is missing or only_if differs.
+        """
         path = _normalize_path(path)
         with QMutexLocker(self.mutex):
             if path in self.items:
+                if only_if is not None and self.items[path].status != only_if:
+                    return False
                 old_status = self.items[path].status
                 self.items[path].status = status
 
@@ -1773,7 +1781,9 @@ class QueueManager(QObject):
                 if old_status != status:
                     # Emit signal asynchronously to avoid timer conflicts
                     self._call_on_main(lambda: self.status_changed.emit(path, old_status, status))
-    
+                return True
+        return False
+
     def remove_item(self, path: str) -> bool:
         """Remove item from queue"""
         return bool(self.remove_items([path]))
