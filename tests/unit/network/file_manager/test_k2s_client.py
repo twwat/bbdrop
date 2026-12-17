@@ -95,3 +95,106 @@ def test_parse_file_info_metadata_is_independent_copy():
     fi = K2SFileManagerClient._parse_file_info(raw)
     fi.metadata["extended_info"]["k"] = 999
     assert raw["extended_info"]["k"] == 1, "metadata must deep-copy nested dicts"
+
+
+# ---------------------------------------------------------------------------
+# Batch results: only what the host confirmed
+# ---------------------------------------------------------------------------
+
+def _client_with_api(answers):
+    """Client whose _api_call answers from a dict keyed on endpoint.
+
+    A value that is an Exception instance is raised instead of returned.
+    """
+    client = K2SFileManagerClient("keep2share", _fake_fhc())
+
+    def fake_api(endpoint, body=None):
+        answer = answers[endpoint]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client._api_call = fake_api
+    return client
+
+
+def _info(fid, storage_object="available", available=True):
+    return {
+        "id": fid,
+        "is_available": available,
+        "extended_info": {"storage_object": storage_object},
+    }
+
+
+def test_k2s_delete_all_confirmed():
+    client = _client_with_api({"deleteFiles": {"deleted": 2}})
+    result = client.delete(["a", "b"])
+    assert result.succeeded == ["a", "b"]
+    assert result.failed == []
+
+
+def test_k2s_delete_partial_reads_back():
+    client = _client_with_api({
+        "deleteFiles": {"deleted": 1},
+        "getFilesInfo": {"files": [_info("b")]},
+    })
+    result = client.delete(["a", "b"])
+    assert result.succeeded == ["a"]
+    assert result.failed == [("b", "Keep2Share didn't delete it")]
+
+
+@pytest.mark.parametrize("state", ["removed", "deleted"])
+def test_k2s_delete_partial_counts_removed_as_gone(state):
+    client = _client_with_api({
+        "deleteFiles": {"deleted": 1},
+        "getFilesInfo": {"files": [_info("b", storage_object=state)]},
+    })
+    result = client.delete(["a", "b"])
+    assert result.succeeded == ["a", "b"]
+    assert result.failed == []
+
+
+def test_k2s_delete_partial_omitted_id_counts_as_gone():
+    client = _client_with_api({
+        "deleteFiles": {"deleted": 1},
+        "getFilesInfo": {"files": []},
+    })
+    result = client.delete(["a", "b"])
+    assert result.succeeded == ["a", "b"]
+    assert result.failed == []
+
+
+def test_k2s_delete_partial_readback_error_fails_all():
+    client = _client_with_api({
+        "deleteFiles": {"deleted": 1},
+        "getFilesInfo": RuntimeError("boom"),
+    })
+    result = client.delete(["a", "b"])
+    reason = "Keep2Share deleted 1 of 2; couldn't check which: boom"
+    assert result.succeeded == []
+    assert result.failed == [("a", reason), ("b", reason)]
+
+
+def test_k2s_batch_move_unlisted_ids_fail():
+    client = _client_with_api({
+        "updateFiles": {"files": [{"id": "a", "status": "success"}]},
+    })
+    result = client.move(["a", "b"], "dest")
+    assert result.succeeded == ["a"]
+    assert result.failed == [("b", "Keep2Share didn't confirm it")]
+
+
+def test_k2s_batch_move_no_results_fails_all():
+    client = _client_with_api({"updateFiles": {}})
+    result = client.move(["a", "b"], "dest")
+    assert result.succeeded == []
+    assert result.failed == [("a", "Keep2Share didn't confirm it"),
+                             ("b", "Keep2Share didn't confirm it")]
+
+
+def test_k2s_batch_change_access_no_results_fails_all():
+    client = _client_with_api({"updateFiles": {}})
+    result = client.change_access(["a", "b"], "public")
+    assert result.succeeded == []
+    assert result.failed == [("a", "Keep2Share didn't confirm it"),
+                             ("b", "Keep2Share didn't confirm it")]

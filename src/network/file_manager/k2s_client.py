@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import json
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from src.network.file_manager.client import (
     BatchResult,
@@ -21,6 +21,7 @@ from src.network.file_manager.client import (
     OperationResult,
     RemoteJobStatus,
 )
+from src.core.host_registry import get_display_name
 from src.utils.logger import log
 
 if TYPE_CHECKING:
@@ -259,6 +260,29 @@ class K2SFileManagerClient(FileManagerClient):
         self._api_call("updateFile", {"id": item_id, "new_name": new_name})
         return OperationResult(success=True, message="Renamed")
 
+    def _batch_update_result(self, data: dict, item_ids: List[str]) -> BatchResult:
+        """Turn an updateFiles answer into a BatchResult.
+
+        Only ids the host listed count; unlisted ids fail as unconfirmed.
+        """
+        succeeded: List[str] = []
+        failed: List[Tuple[str, str]] = []
+        seen = set()
+        for result in data.get("files", []):
+            fid = result.get("id", "")
+            seen.add(fid)
+            if result.get("status") == "success":
+                succeeded.append(fid)
+            else:
+                errors = result.get("errors", ["Unknown error"])
+                failed.append((fid, str(errors[0]) if errors else "Unknown error"))
+
+        host = get_display_name(self.host_id)
+        for fid in item_ids:
+            if fid not in seen:
+                failed.append((fid, f"{host} didn't confirm it"))
+        return BatchResult(succeeded=succeeded, failed=failed)
+
     def move(self, item_ids: List[str], dest_folder_id: str) -> BatchResult:
         if len(item_ids) == 1:
             self._api_call("updateFile", {
@@ -273,29 +297,31 @@ class K2SFileManagerClient(FileManagerClient):
             "new_parent": dest_folder_id,
         })
 
-        succeeded = []
-        failed = []
-        for result in data.get("files", []):
-            fid = result.get("id", "")
-            if result.get("status") == "success":
-                succeeded.append(fid)
-            else:
-                errors = result.get("errors", ["Unknown error"])
-                failed.append((fid, str(errors[0]) if errors else "Unknown error"))
-
-        # If API doesn't return per-file results, assume all succeeded
-        if not succeeded and not failed:
-            succeeded = list(item_ids)
-
-        return BatchResult(succeeded=succeeded, failed=failed)
+        return self._batch_update_result(data, item_ids)
 
     def delete(self, item_ids: List[str]) -> BatchResult:
         data = self._api_call("deleteFiles", {"ids": item_ids})
         deleted = data.get("deleted", 0)
         if deleted == len(item_ids):
             return BatchResult(succeeded=list(item_ids))
-        # Can't tell which failed — report all as succeeded if any deleted
-        return BatchResult(succeeded=list(item_ids))
+
+        # deleteFiles gives only a count; read back to learn which ids are still there.
+        host = get_display_name(self.host_id)
+        try:
+            infos = self.get_info(item_ids)
+        except Exception as e:
+            reason = f"{host} deleted {deleted} of {len(item_ids)}; couldn't check which: {e}"
+            return BatchResult(succeeded=[], failed=[(i, reason) for i in item_ids])
+
+        still_there = set()
+        for fi in infos:
+            storage = ((fi.metadata or {}).get("extended_info") or {}).get("storage_object")
+            if fi.is_available and storage not in ("removed", "deleted"):
+                still_there.add(fi.id)
+        return BatchResult(
+            succeeded=[i for i in item_ids if i not in still_there],
+            failed=[(i, f"{host} didn't delete it") for i in item_ids if i in still_there],
+        )
 
     def get_info(self, item_ids: List[str]) -> List[FileInfo]:
         data = self._api_call("getFilesInfo", {
@@ -324,20 +350,7 @@ class K2SFileManagerClient(FileManagerClient):
             "new_access": access,
         })
 
-        succeeded = []
-        failed = []
-        for result in data.get("files", []):
-            fid = result.get("id", "")
-            if result.get("status") == "success":
-                succeeded.append(fid)
-            else:
-                errors = result.get("errors", ["Unknown error"])
-                failed.append((fid, str(errors[0]) if errors else "Unknown error"))
-
-        if not succeeded and not failed:
-            succeeded = list(item_ids)
-
-        return BatchResult(succeeded=succeeded, failed=failed)
+        return self._batch_update_result(data, item_ids)
 
     def get_download_link(self, file_id: str) -> str:
         info = self.get_info([file_id])
