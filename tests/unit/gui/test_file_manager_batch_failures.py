@@ -69,3 +69,24 @@ def test_host_record_is_dropped_after_completion_and_error(qtbot):
          patch("src.gui.file_manager_controller.QMessageBox"):
         c._on_error(op_id, "boom")
     assert c._pending_op_hosts == {}
+
+
+def _submitted(action):
+    c = _make_controller()
+    c._current_host = "keep2share"
+    c._submit(action, {})
+    return c, next(iter(c._pending_ops))
+
+
+def test_host_record_is_dropped_by_every_load_handler(qtbot):
+    from src.network.file_manager.client import FileListResult, FolderListResult
+    for action, call in [
+        ("list_files", lambda c, o: c._on_files_loaded(o, FileListResult(files=[], total=0, page=1, per_page=50))),
+        ("list_folders", lambda c, o: c._on_folders_loaded(o, FolderListResult(folders=[]))),
+        ("get_file_info", lambda c, o: c._on_file_info_loaded(o, [])),
+        ("get_account_info", lambda c, o: c._on_account_info(o, {})),
+    ]:
+        c, op_id = _submitted(action)
+        call(c, op_id)
+        assert c._pending_op_hosts == {}, action
+

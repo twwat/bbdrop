@@ -27,7 +27,7 @@ from src.core.file_host_config import get_config_manager
 from src.core.host_registry import get_display_name
 from src.network.file_manager.factory import SESSION_HOSTS, get_supported_hosts, is_host_supported
 from src.processing.file_manager_worker import FileManagerWorker
-from src.utils.log_entry import entry
+from src.utils.log_entry import FAIL, entry
 from src.utils.logger import log
 
 if TYPE_CHECKING:
@@ -204,6 +204,7 @@ class FileManagerController(QObject):
             self._breadcrumb = [("/", "/")]
             self._in_trash = False
             self._pending_ops.clear()
+            self._pending_op_hosts.clear()
             self._pending_folder_parents.clear()
             self._pending_file_folders.clear()
             self._pending_read_props.clear()
@@ -235,6 +236,7 @@ class FileManagerController(QObject):
         caps, error = self._probe_host(host_id)
 
         self._pending_ops.clear()
+        self._pending_op_hosts.clear()
         self._pending_folder_parents.clear()
         self._pending_file_folders.clear()
         self._pending_read_props.clear()
@@ -884,6 +886,7 @@ class FileManagerController(QObject):
 
     def _on_files_loaded(self, op_id: str, result: FileListResult):
         self._pending_ops.pop(op_id, None)
+        self._pending_op_hosts.pop(op_id, None)
         request = self._pending_file_folders.pop(op_id, None)
 
         # Always cache the response under the host/folder/page it was
@@ -929,6 +932,7 @@ class FileManagerController(QObject):
 
     def _on_folders_loaded(self, op_id: str, result: FolderListResult):
         self._pending_ops.pop(op_id, None)
+        self._pending_op_hosts.pop(op_id, None)
         request = self._pending_folder_parents.pop(op_id, None)
 
         if not request:
@@ -947,6 +951,7 @@ class FileManagerController(QObject):
 
     def _on_file_info_loaded(self, op_id: str, files: list):
         self._pending_ops.pop(op_id, None)
+        self._pending_op_hosts.pop(op_id, None)
         if files:
             self.show_file_details(files)
 
@@ -995,7 +1000,7 @@ class FileManagerController(QObject):
                 if result.failed:
                     status += f" \u2014 {result.failed[0][1]}"
                 self._dialog.show_status(status, error=True)
-                log(entry("\u2717", f"{failed_count} of {total} not done",
+                log(entry(FAIL, f"{failed_count} of {total} not done",
                           note=action,
                           details=[(item_id, reason) for item_id, reason in result.failed],
                           who=get_display_name(op_host) if op_host else None),
@@ -1005,6 +1010,7 @@ class FileManagerController(QObject):
 
     def _on_account_info(self, op_id: str, info: dict):
         self._pending_ops.pop(op_id, None)
+        self._pending_op_hosts.pop(op_id, None)
         self._dialog.update_account_info(info)
 
     def _on_error(self, op_id: str, message: str):
