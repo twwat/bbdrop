@@ -4,7 +4,7 @@ All notable changes to BBDrop will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased] ([full changelog](https://github.com/twwat/bbdrop/compare/v0.9.11...HEAD))
+## [0.9.12] - 2026-12-17 ([full changelog](https://github.com/twwat/bbdrop/compare/v0.9.11...v0.9.12))
 
 ### Added
 - **FileJoker file host**: Uploads, account storage read from your My Files page (50 GB on a free account), file manager and link scan
@@ -997,6 +997,7 @@ v0.7.1: Statistics dialog, IMX status scanner performance, comprehensive tests
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| 0.9.12 | 2026-12-17 | FileJoker, 1fichier and Gofile hosts, per-host K2S hash copies, Gallery Properties window, log redesign |
 | 0.9.11 | 2026-11-06 | Add galleries back to the IMX rename list, IMX rename security-token fix |
 | 0.9.10 | 2026-11-03 | Editable Discord messages, IMX galleries named at creation, connection limits |
 | 0.9.9  | 2026-10-14 | Forum posting, Forums settings tab, Discord notifications |
