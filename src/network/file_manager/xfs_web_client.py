@@ -115,6 +115,10 @@ class XFSWebFileManagerBase(FileManagerClient):
     # Token source in page HTML — subclasses that use tokens override this.
     _TOKEN_RE: re.Pattern = re.compile(r"$.")
     _HIDDEN_TOKEN_INPUT_RE: re.Pattern = re.compile(r"$.")
+    # A literal present on every file-list page of the panel (an empty folder
+    # included) and absent from its login page. A read-back page without it is
+    # not a listing, so it cannot show that anything was deleted or moved.
+    _LIST_PAGE_MARKER: str = ""
 
     # ---- Construction -----------------------------------------------------
 
@@ -133,13 +137,16 @@ class XFSWebFileManagerBase(FileManagerClient):
         self._known_folder_ids: Set[str] = set()
         self._last_folder_id: str = ""
         self._last_list_fld_id: str = "0"
+        self._last_get_status: int = 0
+        self._last_page_html: str = ""
 
     # ---- HTTP plumbing ----------------------------------------------------
 
     def _web_get(self, url: str) -> str:
-        _status, _headers, body = self._http.request(
+        status, _headers, body = self._http.request(
             "GET", url, timeout=self.timeout
         )
+        self._last_get_status = status
         return body.decode("utf-8", errors="replace")
 
     def _web_post(
@@ -207,6 +214,7 @@ class XFSWebFileManagerBase(FileManagerClient):
 
     def _scrape_page(self, folder_id: str, page: int, per_page: Optional[int] = None) -> Tuple[list, list]:
         page_html = self._web_get(self._folder_url(folder_id, page, per_page=per_page))
+        self._last_page_html = page_html
 
         if self.USES_CSRF_TOKEN:
             token_match = self._TOKEN_RE.search(page_html)
@@ -452,9 +460,15 @@ class XFSWebFileManagerBase(FileManagerClient):
 
         return OperationResult(success=True, message="Renamed")
 
-    def move(self, item_ids: List[str], dest_folder_id: str) -> BatchResult:
+    def move(
+        self,
+        item_ids: List[str],
+        dest_folder_id: str,
+        folder_id: Optional[str] = None,
+    ) -> BatchResult:
         return self._action_panel_bulk(
             item_ids, dest_folder_id, action_fields=self._MOVE_ACTION,
+            folder_id=folder_id,
         )
 
     def copy(self, item_ids: List[str], dest_folder_id: str) -> BatchResult:
@@ -468,7 +482,17 @@ class XFSWebFileManagerBase(FileManagerClient):
         dest_folder_id: str,
         *,
         action_fields: tuple,
+        folder_id: Optional[str] = None,
     ) -> BatchResult:
+        if folder_id is not None:
+            # A fresh client knows no folder: scrape the one the user is in so
+            # the numeric ids, token and source folder come from it.
+            try:
+                self._scrape_page(folder_id, 1)
+            except Exception as e:
+                return BatchResult(
+                    succeeded=[], failed=[(c, str(e)) for c in item_ids],
+                )
         self._ensure_token()
         if self.USES_CSRF_TOKEN and not self._action_token:
             return BatchResult(
@@ -517,15 +541,63 @@ class XFSWebFileManagerBase(FileManagerClient):
                 failed=[(c, "CSRF token rotated") for c in item_ids],
             )
 
+        # Taken now: reading the folder back resets the numeric-id map.
         resolved_codes = [
             c for c in item_ids if c in self._file_code_to_numeric
         ]
-        return BatchResult(
-            succeeded=resolved_codes,
-            failed=[(c, "no numeric id for file_code") for c in missing],
-        )
+        failed = [(c, "no numeric id for file_code") for c in missing]
 
-    def delete(self, item_ids: List[str]) -> BatchResult:
+        # Only a move is checked; a moved-into-the-same-folder item legitimately
+        # stays listed.
+        if (action_fields != self._MOVE_ACTION or not resolved_codes
+                or dest_fld == self._last_list_fld_id):
+            return BatchResult(succeeded=resolved_codes, failed=failed)
+
+        from src.core.host_registry import get_display_name
+        source = self._last_folder_id or "/"
+        try:
+            listed_files, _listed_folders = self._still_listed(source)
+        except Exception as e:
+            return BatchResult(
+                succeeded=[],
+                failed=[(c, f"moved, but couldn't check: {e}") for c in resolved_codes]
+                + failed,
+            )
+        host = get_display_name(self.HOST_ID)
+        succeeded = [c for c in resolved_codes if c not in listed_files]
+        failed = [
+            (c, f"still listed in this folder on {host} after move")
+            for c in resolved_codes if c in listed_files
+        ] + failed
+        return BatchResult(succeeded=succeeded, failed=failed)
+
+    def _still_listed(self, folder_id: str) -> Tuple[Set[str], Set[str]]:
+        """(file codes, folder ids) on page 1 of ``folder_id``, read now.
+
+        Raises when the page is not a file listing, so a signed-out or error
+        page can never read as "everything is gone".
+        """
+        folders, files = self._scrape_page(folder_id, 1)
+        status = self._last_get_status
+        if status != 200:
+            raise RuntimeError(f"HTTP {status}")
+        if self._LIST_PAGE_MARKER not in self._last_page_html:
+            raise RuntimeError("the folder page didn't load (signed out?)")
+        return {f.id for f in files}, {f.id for f in folders}
+
+    def delete(
+        self, item_ids: List[str], folder_id: Optional[str] = None
+    ) -> BatchResult:
+        folder = folder_id if folder_id is not None else (self._last_folder_id or "/")
+        if folder_id is not None:
+            # Primes the token, numeric ids and the file/folder split from the
+            # folder the user is in (a fresh client has scraped nothing).
+            try:
+                self._scrape_page(folder, 1)
+            except Exception as e:
+                return BatchResult(
+                    succeeded=[], failed=[(i, str(e)) for i in item_ids],
+                )
         self._ensure_token()
         if self.USES_CSRF_TOKEN and not self._action_token:
             return BatchResult(
@@ -533,12 +605,14 @@ class XFSWebFileManagerBase(FileManagerClient):
                 failed=[(i, "failed to prime action token") for i in item_ids],
             )
 
+        # Taken now: reading the folder back resets _known_folder_ids.
+        folder_item_ids = {i for i in item_ids if i in self._known_folder_ids}
         succeeded: list = []
         failed: list = []
 
         for item_id in item_ids:
             try:
-                if item_id in self._known_folder_ids:
+                if item_id in folder_item_ids:
                     url = self._delete_folder_url(item_id)
                 else:
                     url = self._delete_file_url(item_id)
@@ -551,7 +625,27 @@ class XFSWebFileManagerBase(FileManagerClient):
             except Exception as e:
                 failed.append((item_id, str(e)))
 
-        return BatchResult(succeeded=succeeded, failed=failed)
+        if not succeeded:
+            return BatchResult(succeeded=succeeded, failed=failed)
+
+        from src.core.host_registry import get_display_name
+        try:
+            listed_files, listed_folders = self._still_listed(folder)
+        except Exception as e:
+            return BatchResult(
+                succeeded=[],
+                failed=failed
+                + [(i, f"deleted, but couldn't check: {e}") for i in succeeded],
+            )
+        host = get_display_name(self.HOST_ID)
+        confirmed: list = []
+        for item_id in succeeded:
+            listed = listed_folders if item_id in folder_item_ids else listed_files
+            if item_id in listed:
+                failed.append((item_id, f"still listed on {host} after delete"))
+            else:
+                confirmed.append(item_id)
+        return BatchResult(succeeded=confirmed, failed=failed)
 
     # ---- Flag toggles (POST / GET shape is subclass-specific) -------------
 

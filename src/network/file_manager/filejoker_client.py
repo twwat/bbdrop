@@ -52,6 +52,10 @@ class FilejokerFileManagerClient(XFSWebFileManagerBase):
     USES_CSRF_TOKEN = False
     PER_PAGE_MAX = 1000  # the panel's largest "files per page" choice
 
+    # The files page's selection script, present with no file rows (empty
+    # account fixture) and absent from the login page.
+    _LIST_PAGE_MARKER = 'input[name="file_id"]'
+
     _ACTION_OP = "files"
     _MOVE_ACTION = (("op_spec", "move"), ("move_copy_action", "1"))
 

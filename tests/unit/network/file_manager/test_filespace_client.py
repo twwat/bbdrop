@@ -207,8 +207,9 @@ def test_filespace_rename_folder_posts_fld_edit():
 def test_filespace_delete_file_sends_del_code_get():
     """delete on a file_code issues GET to /?op=my_files&del_code=X."""
     html = _load_my_files()
-    fake = FakeFileHostClient({
-        "https://filespace.com/?op=my_files&fld_id=0": html,
+    # the folder page: before the delete (list_files), then the read-back, empty
+    fake = SeqFake({
+        "https://filespace.com/?op=my_files&fld_id=0&page=": [html, _EMPTY_LIST],
         "https://filespace.com/?op=my_files&del_code=": b"ok",
     })
     client = FilespaceFileManagerClient(fake)
@@ -228,8 +229,8 @@ def test_filespace_delete_file_sends_del_code_get():
 def test_filespace_delete_folder_sends_del_folder_get():
     """delete on a known folder id issues GET to /?op=my_files&fld_id=0&del_folder=X."""
     html = _load_my_files()
-    fake = FakeFileHostClient({
-        "https://filespace.com/?op=my_files&fld_id=0": html,
+    fake = SeqFake({
+        "https://filespace.com/?op=my_files&fld_id=0&page=": [html, _EMPTY_LIST],
         "https://filespace.com/?op=my_files&fld_id=0&del_folder=": b"ok",
     })
     client = FilespaceFileManagerClient(fake)
@@ -250,8 +251,9 @@ def test_filespace_delete_folder_sends_del_folder_get():
 def test_filespace_move_posts_numeric_ids_and_to_folder_move():
     """move POSTs action form with repeated file_id= and to_folder_move."""
     html = _load_my_files()
-    fake = FakeFileHostClient({
-        "https://filespace.com/?op=my_files": html,
+    # list_files, then the source folder read back with both files gone
+    fake = SeqFake({
+        "https://filespace.com/?op=my_files": [html, _EMPTY_LIST],
         "https://filespace.com/": b"<html>ok</html>",
     })
     client = FilespaceFileManagerClient(fake)
@@ -419,3 +421,203 @@ def test_filespace_update_file_properties_multi_is_diff_only():
         assert "file_password=secret" in body
         # file_name is stripped in multi-file mode
         assert "file_name=" not in body
+
+
+# ---------------------------------------------------------------------------
+# delete / move read-back, in the user's folder, with a fresh client
+# (production builds a new client per operation: nothing is scraped yet)
+# ---------------------------------------------------------------------------
+
+class SeqFake:
+    """Per-prefix answers popped in order (the last one repeats); an answer is
+    bytes or (status, bytes) or an Exception to raise. Unmatched URLs: 404."""
+
+    def __init__(self, responses):
+        self.responses = {k: (list(v) if isinstance(v, list) else [v])
+                          for k, v in responses.items()}
+        self.calls: List[Tuple[str, str, Dict]] = []
+
+    def request(self, method, url, *, headers=None, body=None, follow_redirects=True,
+                count_bandwidth=True, timeout=60):
+        self.calls.append((method, url, {"headers": headers, "body": body, "timeout": timeout}))
+        for prefix, queue in self.responses.items():
+            if url.startswith(prefix):
+                answer = queue.pop(0) if len(queue) > 1 else queue[0]
+                if isinstance(answer, Exception):
+                    raise answer
+                if isinstance(answer, tuple):
+                    return answer[0], {}, answer[1]
+                return 200, {}, answer
+        return 404, {}, b""
+
+
+_EMPTY_LIST = b'<html><form><input type="hidden" name="op" value="my_files"></form></html>'
+_LOGIN_PAGE = b'<html><form><input type="hidden" name="op" value="login"></form></html>'
+_PAGE123 = "https://filespace.com/?op=my_files&fld_id=123&page="
+_PAGE0 = "https://filespace.com/?op=my_files&fld_id=0&page="
+_DEL_FILE = "https://filespace.com/?op=my_files&del_code="
+_DEL_FOLDER = "https://filespace.com/?op=my_files&fld_id=0&del_folder="
+_CODE_A, _CODE_B = "3zm41fbivvgp", "i7off4ja4vio"
+
+
+def _page_gets(fake, prefix):
+    return [c for c in fake.calls if c[0] == "GET" and c[1].startswith(prefix)]
+
+
+def test_delete_in_subfolder_scrapes_that_folder_before_and_after():
+    page = _load_my_files()
+    fake = SeqFake({_PAGE123: [page, _EMPTY_LIST], _DEL_FILE: b"ok"})
+    client = FilespaceFileManagerClient(fake)
+
+    result = client.delete([_CODE_A], folder_id="123")
+
+    assert result.succeeded == [_CODE_A]
+    assert not _page_gets(fake, _PAGE0)
+    urls = [c[1] for c in fake.calls]
+    assert [u.startswith(_PAGE123) for u in urls] == [True, False, True]
+    assert f"del_code={_CODE_A}" in urls[1]
+
+
+def test_delete_reports_items_still_listed_as_failed():
+    page = _load_my_files()
+    fake = SeqFake({_PAGE123: [page, page], _DEL_FILE: b"ok"})
+    client = FilespaceFileManagerClient(fake)
+
+    result = client.delete([_CODE_A, _CODE_B], folder_id="123")
+
+    assert result.succeeded == []
+    assert result.failed == [
+        (_CODE_A, "still listed on Filespace after delete"),
+        (_CODE_B, "still listed on Filespace after delete"),
+    ]
+
+
+def test_delete_partly_gone_splits_the_result():
+    page = _load_my_files()
+    after = page.replace(_CODE_A.encode(), b"zzzzzzzzzzzz")  # row for A no longer matches A
+    fake = SeqFake({_PAGE123: [page, after], _DEL_FILE: b"ok"})
+
+    result = FilespaceFileManagerClient(fake).delete([_CODE_A, _CODE_B], folder_id="123")
+
+    assert result.succeeded == [_CODE_A]
+    assert result.failed == [(_CODE_B, "still listed on Filespace after delete")]
+
+
+def test_delete_all_gone_succeeds():
+    fake = SeqFake({_PAGE123: [_load_my_files(), _EMPTY_LIST], _DEL_FILE: b"ok"})
+
+    result = FilespaceFileManagerClient(fake).delete([_CODE_A, _CODE_B], folder_id="123")
+
+    assert result.succeeded == [_CODE_A, _CODE_B]
+    assert result.failed == []
+
+
+def test_delete_folder_uses_del_folder_with_fresh_client():
+    page = _load_my_files()
+    after = page.replace(b"fld_id=33018", b"fld_id=99999")
+    fake = SeqFake({_PAGE0: [page, after], _DEL_FOLDER: b"ok"})
+
+    result = FilespaceFileManagerClient(fake).delete(["33018"], folder_id="/")
+
+    assert result.succeeded == ["33018"]
+    assert any("del_folder=33018" in c[1] for c in fake.calls)
+    assert not any("del_code=33018" in c[1] for c in fake.calls)
+
+
+def test_delete_folder_still_listed_fails():
+    page = _load_my_files()
+    fake = SeqFake({_PAGE0: [page, page], _DEL_FOLDER: b"ok"})
+
+    result = FilespaceFileManagerClient(fake).delete(["33018"], folder_id="/")
+
+    assert result.succeeded == []
+    assert result.failed == [("33018", "still listed on Filespace after delete")]
+
+
+def test_delete_readback_signed_out_page_fails_unchecked():
+    fake = SeqFake({_PAGE123: [_load_my_files(), _LOGIN_PAGE], _DEL_FILE: b"ok"})
+
+    result = FilespaceFileManagerClient(fake).delete([_CODE_A, _CODE_B], folder_id="123")
+
+    reason = "deleted, but couldn't check: the folder page didn't load (signed out?)"
+    assert result.succeeded == []
+    assert result.failed == [(_CODE_A, reason), (_CODE_B, reason)]
+
+
+def test_delete_readback_http_error_fails_unchecked():
+    fake = SeqFake({_PAGE123: [_load_my_files(), (503, _EMPTY_LIST)], _DEL_FILE: b"ok"})
+
+    result = FilespaceFileManagerClient(fake).delete([_CODE_A], folder_id="123")
+
+    assert result.succeeded == []
+    assert result.failed == [(_CODE_A, "deleted, but couldn't check: HTTP 503")]
+
+
+def test_delete_own_failure_kept_and_not_doubled():
+    fake = SeqFake({
+        _PAGE123: [_load_my_files(), _LOGIN_PAGE],
+        f"{_DEL_FILE}{_CODE_A}": RuntimeError("net down"),
+        _DEL_FILE: b"ok",
+    })
+
+    result = FilespaceFileManagerClient(fake).delete([_CODE_A, _CODE_B], folder_id="123")
+
+    assert result.succeeded == []
+    assert result.failed == [
+        (_CODE_A, "net down"),
+        (_CODE_B, "deleted, but couldn't check: the folder page didn't load (signed out?)"),
+    ]
+
+
+def test_delete_without_folder_id_still_reads_back_the_last_folder():
+    page = _load_my_files()
+    fake = SeqFake({_PAGE0: [page, page], _DEL_FILE: b"ok"})
+    client = FilespaceFileManagerClient(fake)
+    client.list_files("/")
+
+    result = client.delete([_CODE_A])
+
+    assert result.failed == [(_CODE_A, "still listed on Filespace after delete")]
+
+
+def test_move_reports_items_still_in_source_as_failed():
+    page = _load_my_files()
+    after = page.replace(_CODE_B.encode(), b"zzzzzzzzzzzz")
+    fake = SeqFake({_PAGE123: [page, after], "https://filespace.com/": b"<html>ok</html>"})
+
+    result = FilespaceFileManagerClient(fake).move([_CODE_A, _CODE_B], "33018", folder_id="123")
+
+    assert result.succeeded == [_CODE_B]
+    assert result.failed == [(_CODE_A, "still listed in this folder on Filespace after move")]
+    post = [c for c in fake.calls if c[0] == "POST"][0]
+    assert "fld_id=123" in post[2]["body"].decode()
+    assert not _page_gets(fake, _PAGE0)
+
+
+def test_move_readback_signed_out_fails_unchecked():
+    fake = SeqFake({_PAGE123: [_load_my_files(), _LOGIN_PAGE],
+                    "https://filespace.com/": b"<html>ok</html>"})
+
+    result = FilespaceFileManagerClient(fake).move([_CODE_A], "33018", folder_id="123")
+
+    assert result.succeeded == []
+    assert result.failed == [
+        (_CODE_A, "moved, but couldn't check: the folder page didn't load (signed out?)")]
+
+
+def test_move_into_the_same_folder_is_not_read_back():
+    fake = SeqFake({_PAGE0: _load_my_files(), "https://filespace.com/": b"<html>ok</html>"})
+
+    result = FilespaceFileManagerClient(fake).move([_CODE_A], "/", folder_id="/")
+
+    assert result.succeeded == [_CODE_A]
+    assert len(_page_gets(fake, _PAGE0)) == 1
+
+
+def test_copy_has_no_readback():
+    fake = SeqFake({_PAGE0: _load_my_files(), "https://filespace.com/": b"<html>ok</html>"})
+
+    result = FilespaceFileManagerClient(fake).copy([_CODE_A], "33018")
+
+    assert result.succeeded == [_CODE_A]
+    assert len(_page_gets(fake, "https://filespace.com/?op=my_files")) == 1

@@ -185,3 +185,31 @@ def test_status_line_unchanged_without_batch_message(qtbot):
     from src.network.file_manager.client import BatchResult
     args, kwargs = _batch_status(BatchResult(["a", "b"]))
     assert args[0] == "2 item(s) deleted"
+
+
+def _controller_in_folder(folder):
+    c = _make_controller()
+    c._current_folder = folder
+    c._submit = MagicMock()
+    c._dialog.file_list.get_selected_files.return_value = [
+        FileInfo(id="abc", name="a.jpg", is_folder=False)]
+    return c
+
+
+def test_delete_submission_carries_the_open_folder():
+    from PyQt6.QtWidgets import QMessageBox
+    c = _controller_in_folder("123")
+    with patch("src.gui.file_manager_controller.QMessageBox.question",
+               return_value=QMessageBox.StandardButton.Yes):
+        c.delete_selected()
+    c._submit.assert_called_once_with("delete", {"item_ids": ["abc"], "folder_id": "123"})
+
+
+def test_move_submissions_carry_the_open_folder():
+    c = _controller_in_folder("123")
+    with patch("src.gui.file_manager_controller.QInputDialog.getText",
+               return_value=("9", True)):
+        c.move_selected()
+    c.on_files_dropped("9")
+    assert [call.args[1] for call in c._submit.call_args_list] == [
+        {"item_ids": ["abc"], "dest_folder_id": "9", "folder_id": "123"}] * 2

@@ -172,15 +172,25 @@ class FileManagerWorker(QThread):
         result = client.rename(item_id=op["item_id"], new_name=op["new_name"])
         self.operation_complete.emit(op_id, result)
 
+    @staticmethod
+    def _folder_kwargs(op: dict) -> dict:
+        """The open folder, for the session hosts whose clients are built fresh
+        per operation and so don't know it. Other hosts don't take it."""
+        if op.get("host_id") in SESSION_HOSTS and op.get("folder_id") is not None:
+            return {"folder_id": op["folder_id"]}
+        return {}
+
     def _do_move(self, client: FileManagerClient, op_id: str, op: dict):
+        kwargs = self._folder_kwargs(op)
         result = client.move(
             item_ids=op["item_ids"],
             dest_folder_id=op["dest_folder_id"],
+            **kwargs,
         )
         self.operation_complete.emit(op_id, result)
 
     def _do_delete(self, client: FileManagerClient, op_id: str, op: dict):
-        result = client.delete(item_ids=op["item_ids"])
+        result = client.delete(item_ids=op["item_ids"], **self._folder_kwargs(op))
         self.operation_complete.emit(op_id, result)
 
     def _do_get_info(self, client: FileManagerClient, op_id: str, op: dict):

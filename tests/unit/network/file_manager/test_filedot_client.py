@@ -15,7 +15,8 @@ from src.network.file_manager.filedot_client import FiledotFileManagerClient
 
 class FakeFileHostClient:
     def __init__(self, responses: Dict[str, bytes]):
-        # responses: url-prefix -> body bytes
+        # responses: url-prefix -> body bytes, or a list of them served in order
+        # (the last one repeats) — a folder page before and after an action.
         self.responses = responses
         self.calls: List[Tuple[str, str, Dict]] = []  # (method, url, kwargs)
 
@@ -33,6 +34,8 @@ class FakeFileHostClient:
         self.calls.append((method, url, {"headers": headers, "body": body, "timeout": timeout}))
         for prefix, resp in self.responses.items():
             if url.startswith(prefix):
+                if isinstance(resp, list):
+                    resp = resp.pop(0) if len(resp) > 1 else resp[0]
                 return 200, {}, resp
         return 404, {}, b""
 
@@ -40,6 +43,10 @@ class FakeFileHostClient:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+# A file-list page with no rows, as the read-back after a delete or move sees it.
+_EMPTY_LIST = b'<html><form><input type="hidden" name="op" value="my_files"></form></html>'
+
 
 def _load_sample_html() -> bytes:
     """Return the bytes of the saved Filedot file-listing page, or skip."""
@@ -181,7 +188,8 @@ def test_filedot_move_posts_numeric_ids_and_to_folder_move():
     """move POSTs the action form with repeated file_id= and to_folder_move."""
     html_bytes = _load_sample_html()
     fake = FakeFileHostClient({
-        "https://filedot.to/files/?fld_id=0": html_bytes,
+        # list_files, then the source folder read back with both files gone
+        "https://filedot.to/files/?fld_id=0": [html_bytes, _EMPTY_LIST],
         "https://filedot.to/": b"<html>ok</html>",
     })
     client = FiledotFileManagerClient(fake)
@@ -233,7 +241,7 @@ def test_filedot_delete_folder_uses_del_folder_url():
     """delete on a known folder id issues GET with del_folder= and token."""
     html_bytes = _load_sample_html()
     fake = FakeFileHostClient({
-        "https://filedot.to/files/?fld_id=0": html_bytes,
+        "https://filedot.to/files/?fld_id=0": [html_bytes, _EMPTY_LIST],
         "https://filedot.to/files?fld_id=0": b"<html>ok</html>",
     })
     client = FiledotFileManagerClient(fake)
@@ -259,7 +267,7 @@ def test_filedot_delete_mixed_files_and_folders():
     """delete handles a list containing both a file_code and a folder id."""
     html_bytes = _load_sample_html()
     fake = FakeFileHostClient({
-        "https://filedot.to/files/?fld_id=0": html_bytes,
+        "https://filedot.to/files/?fld_id=0": [html_bytes, _EMPTY_LIST],
         "https://filedot.to/files?del_code=": b"<html>ok</html>",
         "https://filedot.to/files?fld_id=0": b"<html>ok</html>",
     })
@@ -610,7 +618,7 @@ def test_filedot_delete_uses_cached_token():
     """delete() should use the token scraped by the preceding list_files call."""
     html_bytes = _load_sample_html()
     fake = FakeFileHostClient({
-        "https://filedot.to/files/?fld_id=0": html_bytes,
+        "https://filedot.to/files/?fld_id=0": [html_bytes, _EMPTY_LIST],
         "https://filedot.to/files?del_code=": b"<html>ok</html>",
     })
     client = FiledotFileManagerClient(fake)
@@ -686,3 +694,36 @@ def test_download_link_uses_live_domain(monkeypatch):
     client = FiledotFileManagerClient(file_host_client=object())
 
     assert client.get_download_link("abc123") == "https://filedot.sc/abc123"
+
+
+def test_filedot_delete_in_subfolder_with_fresh_client_reads_that_folder_back():
+    """Production builds a new client per operation: delete scrapes the folder
+    it is given (token and ids come from it), then reads the same folder back."""
+    html_bytes = _load_sample_html()
+    fake = FakeFileHostClient({
+        "https://filedot.to/files/?fld_id=14264": [html_bytes, _EMPTY_LIST],
+        "https://filedot.to/files?del_code=": b"<html>ok</html>",
+    })
+
+    result = FiledotFileManagerClient(fake).delete(["7qz9r9pkumql"], folder_id="14264")
+
+    assert result.succeeded == ["7qz9r9pkumql"]
+    urls = [u for _m, u, _ in fake.calls]
+    assert [u.startswith("https://filedot.to/files/?fld_id=14264") for u in urls] == [True, False, True]
+    assert "token=a8ea1b794ae9b74e79471c0a98e8d2fa" in urls[1]
+
+
+def test_filedot_delete_readback_signed_out_fails_unchecked():
+    html_bytes = _load_sample_html()
+    login = b'<html><form><input type="hidden" name="op" value="login"></form></html>'
+    fake = FakeFileHostClient({
+        "https://filedot.to/files/?fld_id=14264": [html_bytes, login],
+        "https://filedot.to/files?del_code=": b"<html>ok</html>",
+    })
+
+    result = FiledotFileManagerClient(fake).delete(["7qz9r9pkumql"], folder_id="14264")
+
+    assert result.succeeded == []
+    assert result.failed == [(
+        "7qz9r9pkumql",
+        "deleted, but couldn't check: the folder page didn't load (signed out?)")]

@@ -43,6 +43,10 @@ class FilespaceFileManagerClient(XFSWebFileManagerBase):
     USES_CSRF_TOKEN = False
     PER_PAGE_MAX = 500
 
+    # The search form every my_files page opens with (empty folder included);
+    # the login page's form posts op=login.
+    _LIST_PAGE_MARKER = 'name="op" value="my_files"'
+
     # File row: <TR align=center class="hi"> ... file_id value="\d+" ...
     # href="https://filespace.com/<code>">name</a> ... <TD align=right>size</TD>
     _FILE_ROW_START = '<TR align=center class="hi">'

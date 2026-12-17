@@ -46,6 +46,10 @@ class FiledotFileManagerClient(XFSWebFileManagerBase):
     USES_CSRF_TOKEN = True
     PER_PAGE_MAX = 5000
 
+    # The search form every files page opens with (empty folder included);
+    # the login page's form posts op=login.
+    _LIST_PAGE_MARKER = 'name="op" value="my_files"'
+
     # Filedot rotates its domain (.to, .xyz, .st, ...); the listing links
     # file rows on whichever one is current, so accept any TLD.
     _FILE_ROW_START = '<tr class="filerow">'

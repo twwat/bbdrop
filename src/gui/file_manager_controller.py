@@ -616,6 +616,7 @@ class FileManagerController(QObject):
         self._submit("move", {
             "item_ids": ids,
             "dest_folder_id": dest_folder_id,
+            "folder_id": self._current_folder,
         })
 
     def create_folder(self):
@@ -663,7 +664,7 @@ class FileManagerController(QObject):
         )
         if reply == QMessageBox.StandardButton.Yes:
             ids = [fi.id for fi in selected]
-            self._submit("delete", {"item_ids": ids})
+            self._submit("delete", {"item_ids": ids, "folder_id": self._current_folder})
 
     def move_selected(self):
         """Move selected items — prompt for destination folder."""
@@ -680,6 +681,7 @@ class FileManagerController(QObject):
             self._submit("move", {
                 "item_ids": ids,
                 "dest_folder_id": dest.strip(),
+                "folder_id": self._current_folder,
             })
 
     def copy_link(self):

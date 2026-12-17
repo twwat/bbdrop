@@ -31,7 +31,10 @@ def page(name: str) -> bytes:
 
 
 class FakeFileHostClient:
-    """Answers GETs by URL prefix; records every request. No network."""
+    """Answers GETs by URL prefix; records every request. No network.
+
+    An answer is bytes, (status, bytes), or a list of those served in order
+    (the last one repeats): a folder page before and after an action."""
 
     def __init__(self, responses: Dict[str, bytes], user_info=None):
         self.responses = responses
@@ -43,6 +46,10 @@ class FakeFileHostClient:
         self.calls.append((method, url, body))
         for prefix, resp in self.responses.items():
             if url.startswith(prefix):
+                if isinstance(resp, list):
+                    resp = resp.pop(0) if len(resp) > 1 else resp[0]
+                if isinstance(resp, tuple):
+                    return resp[0], {}, resp[1]
                 return 200, {}, resp
         return 200, {}, b"<html></html>"
 
@@ -157,22 +164,26 @@ class TestActions:
             "op": "fld_edit", "fld_id": "74003", "fld_name": "renamed"}.items()
 
     def test_move(self, client, http):
+        http.responses[ROOT] = page("files_root").replace(b"kpgo12qzh1xc", b"xxxxxxxxxxxx")
+
         result = client.move(["kpgo12qzh1xc"], "74003")
 
         assert result.succeeded == ["kpgo12qzh1xc"]
-        method, url, body = http.calls[-1]
+        method, url, body = [c for c in http.calls if c[0] == "POST"][-1]
         assert (method, url) == ("POST", "https://filejoker.net/")
         assert sorted(parse_qsl(body.decode())) == sorted([
             ("op", "files"), ("fld_id", "0"), ("to_folder", "74003"),
             ("op_spec", "move"), ("move_copy_action", "1"), ("file_id", "118967904")])
 
     def test_delete_file(self, client, http):
+        http.responses[ROOT] = page("files_root").replace(b"kpgo12qzh1xc", b"xxxxxxxxxxxx")
         assert client.delete(["kpgo12qzh1xc"]).succeeded == ["kpgo12qzh1xc"]
-        assert http.calls[-1][:2] == ("GET", "https://filejoker.net/?op=files&del_code=kpgo12qzh1xc")
+        assert ("GET", "https://filejoker.net/?op=files&del_code=kpgo12qzh1xc") in [c[:2] for c in http.calls]
 
     def test_delete_folder(self, client, http):
+        http.responses[ROOT] = page("files_root").replace(b'/files/74003"', b'/files/74999"')
         assert client.delete(["74003"]).succeeded == ["74003"]
-        assert http.calls[-1][:2] == ("GET", "https://filejoker.net/a/files/fld_id=0&del_folder=74003")
+        assert ("GET", "https://filejoker.net/a/files/fld_id=0&del_folder=74003") in [c[:2] for c in http.calls]
 
     def test_download_link(self, client):
         assert client.get_download_link("kpgo12qzh1xc") == "https://filejoker.net/kpgo12qzh1xc"
@@ -226,3 +237,113 @@ def test_row_gap_default_unchanged():
     from src.network.file_manager.xfs_web_client import ROW_GAP, row_gap
     assert ROW_GAP == r'(?:(?!</tr>).)*?'
     assert row_gap("</tr>") == ROW_GAP
+
+
+# ---------------------------------------------------------------------------
+# delete / move read-back, in the user's folder, with a fresh client
+# (production builds a new client per operation: nothing is scraped yet)
+# ---------------------------------------------------------------------------
+
+DEL_FILE = "https://filejoker.net/?op=files&del_code="
+DEL_FOLDER = "https://filejoker.net/a/files/fld_id=0&del_folder="
+POST_ROOT = "https://filejoker.net/"
+NO_FILES_IN_FOLDER = page("files_folder").replace(b"foirrwtug31o", b"xxxxxxxxxxxx")
+
+
+def folder_gets(http, prefix):
+    return [c[1] for c in http.calls if c[0] == "GET" and c[1].startswith(prefix)]
+
+
+@pytest.mark.unit
+class TestReadBack:
+
+    def test_delete_in_subfolder_scrapes_that_folder_before_and_after(self):
+        http = FakeFileHostClient({
+            FOLDER: [page("files_folder"), NO_FILES_IN_FOLDER], DEL_FILE: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(
+            ["foirrwtug31o"], folder_id="74003")
+
+        assert result.succeeded == ["foirrwtug31o"]
+        urls = [c[1] for c in http.calls]
+        assert [u.startswith(FOLDER) for u in urls] == [True, False, True]
+        assert not folder_gets(http, ROOT)
+
+    def test_delete_reports_items_still_listed_as_failed(self):
+        http = FakeFileHostClient({FOLDER: page("files_folder"), DEL_FILE: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(
+            ["foirrwtug31o"], folder_id="74003")
+
+        assert result.succeeded == []
+        assert result.failed == [("foirrwtug31o", "still listed on FileJoker after delete")]
+
+    def test_delete_folder_uses_del_folder_with_fresh_client(self):
+        gone = page("files_root").replace(b'/files/74003"', b'/files/74999"')
+        http = FakeFileHostClient({ROOT: [page("files_root"), gone], DEL_FOLDER: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(["74003"], folder_id="/")
+
+        assert result.succeeded == ["74003"]
+        assert any(c[1] == DEL_FOLDER + "74003" for c in http.calls)
+        assert not any("del_code=74003" in c[1] for c in http.calls)
+
+    def test_delete_folder_still_listed_fails(self):
+        http = FakeFileHostClient({ROOT: page("files_root"), DEL_FOLDER: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(["74003"], folder_id="/")
+
+        assert result.failed == [("74003", "still listed on FileJoker after delete")]
+
+    def test_delete_readback_signed_out_page_fails_unchecked(self):
+        http = FakeFileHostClient({
+            FOLDER: [page("files_folder"), page("files_logged_out")], DEL_FILE: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(
+            ["foirrwtug31o"], folder_id="74003")
+
+        assert result.succeeded == []
+        assert result.failed == [(
+            "foirrwtug31o",
+            "deleted, but couldn't check: the folder page didn't load (signed out?)")]
+
+    def test_delete_readback_http_error_fails_unchecked(self):
+        http = FakeFileHostClient({
+            FOLDER: [page("files_folder"), (503, b"<html></html>")], DEL_FILE: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(
+            ["foirrwtug31o"], folder_id="74003")
+
+        assert result.failed == [("foirrwtug31o", "deleted, but couldn't check: HTTP 503")]
+
+    def test_empty_account_page_counts_as_a_file_list(self):
+        """The marker is on a page with no file rows, so an emptied folder reads as gone."""
+        http = FakeFileHostClient({
+            ROOT: [page("files_root"), page("files_empty")], DEL_FILE: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).delete(
+            ["kpgo12qzh1xc"], folder_id="/")
+
+        assert result.succeeded == ["kpgo12qzh1xc"]
+
+    def test_move_reports_items_still_in_source_as_failed(self):
+        after = page("files_folder")  # still has foirrwtug31o
+        http = FakeFileHostClient({FOLDER: [page("files_folder"), after], POST_ROOT: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).move(
+            ["foirrwtug31o"], "60001", folder_id="74003")
+
+        assert result.succeeded == []
+        assert result.failed == [(
+            "foirrwtug31o", "still listed in this folder on FileJoker after move")]
+        post = [c for c in http.calls if c[0] == "POST"][0]
+        assert ("fld_id", "74003") in parse_qsl(post[2].decode())
+
+    def test_move_succeeds_when_the_source_no_longer_lists_it(self):
+        http = FakeFileHostClient({
+            FOLDER: [page("files_folder"), NO_FILES_IN_FOLDER], POST_ROOT: b"ok"})
+
+        result = FilejokerFileManagerClient(file_host_client=http).move(
+            ["foirrwtug31o"], "60001", folder_id="74003")
+
+        assert result.succeeded == ["foirrwtug31o"]
